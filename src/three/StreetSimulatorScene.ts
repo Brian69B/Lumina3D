@@ -188,6 +188,8 @@ interface AnimatedActorState {
   walkProgressAnchorX?: number;
   walkProgressAnchorZ?: number;
   walkArcDist?: number;
+  steerDirX?: number;
+  steerDirZ?: number;
   crossingWaypoints?: CrossingWaypoint[];
   crossingStepIdx?: number;
   crossingCurbPaused?: boolean;
@@ -270,6 +272,7 @@ function steerPedestrianAroundObb(
   hl: number,
   steerPad: number,
   lookAhead: number,
+  sideBias = 1,
 ): void {
   const ew = hw + steerPad;
   const el = hl + steerPad;
@@ -351,11 +354,13 @@ function steerPedestrianAroundObb(
   if (penX < penZ) {
     nLocalX = refLx >= 0 ? 1 : -1;
     pen = penX;
-    tLocalZ = refLz + glz >= 0 ? 1 : -1;
+    const sumZ = refLz + glz;
+    tLocalZ = Math.abs(sumZ) < 0.28 ? sideBias : sumZ >= 0 ? 1 : -1;
   } else {
     nLocalZ = refLz >= 0 ? 1 : -1;
     pen = penZ;
-    tLocalX = refLx + glx >= 0 ? 1 : -1;
+    const sumX = refLx + glx;
+    tLocalX = Math.abs(sumX) < 0.28 ? sideBias : sumX >= 0 ? 1 : -1;
   }
 
   const nx = nLocalX * cosR + nLocalZ * sinR;
@@ -370,8 +375,8 @@ function steerPedestrianAroundObb(
     out.x -= nx * mDotN * cancelScale;
     out.z -= nz * mDotN * cancelScale;
   }
-  if (insideNow) {
-    const outBias = Math.min(0.68, 0.22 + (pen / Math.max(steerPad, 0.1)) * 0.45);
+  if (insideNow && pen > steerPad * 0.35) {
+    const outBias = Math.min(0.45, ((pen - steerPad * 0.35) / Math.max(steerPad, 0.1)) * 0.45);
     out.x += nx * outBias;
     out.z += nz * outBias;
   }
@@ -396,6 +401,7 @@ function steerPedestrianAroundCircle(
   lookAhead: number,
   goalX?: number,
   goalZ?: number,
+  sideBias = 1,
 ): void {
   const toObsX = cx - actorX;
   const toObsZ = cz - actorZ;
@@ -403,7 +409,7 @@ function steerPedestrianAroundCircle(
   if (dNow > lookAhead + steerR) return;
 
   const proj = toObsX * dirX + toObsZ * dirZ;
-  if (proj < -steerR && dNow >= steerR) return;
+  if (proj < -steerR * 0.4 && dNow >= steerR) return;
 
   const tClamped = clamp(proj, 0, lookAhead);
   const perpX = actorX + dirX * tClamped - cx;
@@ -415,8 +421,10 @@ function steerPedestrianAroundCircle(
     goalX !== undefined &&
     goalZ !== undefined &&
     Math.hypot(goalX - cx, goalZ - cz) < steerR;
-  const tx = dClosest > 0.05 ? perpX / dClosest : -dirZ;
-  const tz = dClosest > 0.05 ? perpZ / dClosest : dirX;
+  const fallbackTx = -dirZ * sideBias;
+  const fallbackTz = dirX * sideBias;
+  const tx = dClosest > 0.14 ? perpX / dClosest : fallbackTx;
+  const tz = dClosest > 0.14 ? perpZ / dClosest : fallbackTz;
 
   if (dNow < steerR) {
     const nx = dNow > 1e-3 ? (actorX - cx) / dNow : tx;
@@ -426,8 +434,9 @@ function steerPedestrianAroundCircle(
       out.x -= nx * mDotN;
       out.z -= nz * mDotN;
     }
-    const outPush = ((steerR - dNow) / steerR) * 0.85;
-    const tangBias = goalInsideCircle ? 0.16 : 0.52;
+    const inwardness = mDotN < 0 ? Math.min(1, -mDotN) : 0;
+    const outPush = ((steerR - dNow) / steerR) * (0.28 + 0.42 * inwardness);
+    const tangBias = goalInsideCircle ? 0.16 : 0.56;
     out.x += nx * outPush + tx * tangBias;
     out.z += nz * outPush + tz * tangBias;
   } else {
@@ -1968,6 +1977,7 @@ export class StreetSimulatorScene {
   private lastTickTime = performance.now();
   private disposed = false;
   private pressedKeys = new Set<string>();
+  private touchMoveInput = { forward: 0, right: 0, up: 0 };
   private cameraControlMode: CameraControlMode = 'orbit';
   private isFreeLooking = false;
   private isFreePanning = false;
@@ -3563,9 +3573,26 @@ export class StreetSimulatorScene {
 
   private onWindowBlur = () => {
     this.pressedKeys.clear();
+    this.touchMoveInput.forward = 0;
+    this.touchMoveInput.right = 0;
+    this.touchMoveInput.up = 0;
     this.isFreeLooking = false;
     this.isFreePanning = false;
   };
+
+  public setTouchMoveInput(forward: number, right: number, up: number): void {
+    this.touchMoveInput.forward = clamp(forward, -1, 1);
+    this.touchMoveInput.right = clamp(right, -1, 1);
+    this.touchMoveInput.up = clamp(up, -1, 1);
+    if (
+      this.touchMoveInput.forward !== 0 ||
+      this.touchMoveInput.right !== 0 ||
+      this.touchMoveInput.up !== 0
+    ) {
+      this.cameraTransition.active = false;
+      this.requestRender();
+    }
+  }
 
   private onContextMenu = (e: MouseEvent) => {
     e.preventDefault();
@@ -6748,6 +6775,8 @@ export class StreetSimulatorScene {
     actor.crosswalkCommitted = false;
     actor.crossingCurbPaused = false;
     actor.seekingSidewalk = false;
+    actor.steerDirX = undefined;
+    actor.steerDirZ = undefined;
 
     const onSidewalk = isPointOnSidewalkSegment(actor.x, actor.z, this.currentTargets);
     const onRoadNow = this.isOnCrosswalkArea(actor.x, actor.z);
@@ -7031,7 +7060,7 @@ export class StreetSimulatorScene {
     if (segLen > 2.2) {
       const perpX = -segDz / segLen;
       const perpZ = segDx / segLen;
-      const jitterMag = chosen.isCrosswalk ? 0.34 : 0.42;
+      const jitterMag = chosen.isCrosswalk ? 0.85 : 0.48;
       const rawOffset = (Math.random() - 0.5) * 2 * jitterMag;
       for (const offset of [rawOffset, -rawOffset * 0.65, 0]) {
         const cx = nextNode.x + perpX * offset;
@@ -7077,8 +7106,15 @@ export class StreetSimulatorScene {
       return false;
     }
 
-    // Wait behind the curb at roads with traffic lights unless the crossing light is GREEN
-    if (this.trafficControllers.length > 0 && (actor.walkIsCrosswalk || stepLen > 1.0)) {
+    // Wait behind the curb at roads with traffic lights only when crossing or heading across the road
+    const goalInsideRoadway =
+      actor.walkGoalX !== undefined &&
+      actor.walkGoalZ !== undefined &&
+      this.isOnCrosswalkArea(actor.walkGoalX, actor.walkGoalZ);
+    const midAcrossRoad =
+      stepLen > 1.2 &&
+      this.isOnCrosswalkArea(actor.x + dirX * Math.min(stepLen * 0.5, 2.2), actor.z + dirZ * Math.min(stepLen * 0.5, 2.2));
+    if (this.trafficControllers.length > 0 && (actor.walkIsCrosswalk || goalInsideRoadway || midAcrossRoad)) {
       const dNear = Math.min(stepLen, 1.35);
       const dMid = Math.min(stepLen, 1.75);
       const dFar = Math.min(stepLen, 2.25);
@@ -7117,6 +7153,27 @@ export class StreetSimulatorScene {
       return false;
     }
 
+    // If peers directly ahead are already crossing in the same direction, follow as a cohesive platoon
+    // unless a fast vehicle is immediately bearing down on this curb spot.
+    let platoonCrossingAhead = false;
+    for (const otherActor of this.animatedActors.values()) {
+      if (otherActor === actor || otherActor.motion !== 'walk') continue;
+      if (otherActor.buildingVisitPhase === 'inside') continue;
+      if (!otherActor.crosswalkCommitted && !this.isOnCrosswalkArea(otherActor.x, otherActor.z)) continue;
+      const rx = otherActor.x - actor.x;
+      const rz = otherActor.z - actor.z;
+      const distAhead = rx * dirX + rz * dirZ;
+      const latSep = Math.abs(rx * -dirZ + rz * dirX);
+      if (distAhead > 0.25 && distAhead < 3.2 && latSep < 2.2) {
+        const oFx = Math.sin(otherActor.rotationY);
+        const oFz = Math.cos(otherActor.rotationY);
+        if (oFx * dirX + oFz * dirZ > 0.45) {
+          platoonCrossingAhead = true;
+          break;
+        }
+      }
+    }
+
     const perpX = -dirZ;
     const perpZ = dirX;
     const safeZoneAcross = 1.55;
@@ -7125,13 +7182,19 @@ export class StreetSimulatorScene {
     for (const other of this.animatedActors.values()) {
       if (other.motion !== 'drive') continue;
       // Do not yield to vehicles already braking/stopped for the crosswalk (prevents deadlock)
-      if (other.isYielding || other.currentSpeed < 1.8) continue;
+      if (other.isYielding || other.currentSpeed < 1.65) continue;
 
       const fx = Math.cos(other.rotationY);
       const fz = -Math.sin(other.rotationY);
 
       const relX = other.x - actor.x;
       const relZ = other.z - actor.z;
+      if (platoonCrossingAhead) {
+        // When following a committed crossing platoon, only hold if a fast vehicle is dangerously close
+        const dVeh = Math.hypot(relX, relZ);
+        if (dVeh > other.halfLen + 3.4 || other.currentSpeed < 2.6) continue;
+      }
+
       const aheadCross = relX * dirX + relZ * dirZ;
       const alongVehicleFlow = fx * perpX + fz * perpZ;
 
@@ -8192,9 +8255,21 @@ export class StreetSimulatorScene {
         (kb.moveDown === 'ShiftLeft' && this.pressedKeys.has('ShiftRight')) ||
         (!this.isAnyActionBoundTo('KeyQ') && this.pressedKeys.has('KeyQ'));
 
-      const moveFwd = (hasBoundFwd ? 1 : 0) - (hasBoundBack ? 1 : 0);
-      const moveRight = (hasBoundRight ? 1 : 0) - (hasBoundLeft ? 1 : 0);
-      const moveUp = (hasBoundUp ? 1 : 0) - (hasBoundDown ? 1 : 0);
+      const moveFwd = clamp(
+        (hasBoundFwd ? 1 : 0) - (hasBoundBack ? 1 : 0) + this.touchMoveInput.forward,
+        -1,
+        1,
+      );
+      const moveRight = clamp(
+        (hasBoundRight ? 1 : 0) - (hasBoundLeft ? 1 : 0) + this.touchMoveInput.right,
+        -1,
+        1,
+      );
+      const moveUp = clamp(
+        (hasBoundUp ? 1 : 0) - (hasBoundDown ? 1 : 0) + this.touchMoveInput.up,
+        -1,
+        1,
+      );
 
       if (moveFwd !== 0 || moveRight !== 0 || moveUp !== 0) {
         const speed = 15.5 * this.controlsConfig.moveSpeed * Math.max(delta, 0.016);
@@ -8568,19 +8643,25 @@ export class StreetSimulatorScene {
                 }
               }
 
-              const isStrictWaypoint =
-                inDoorway ||
-                actor.walkIsCrosswalk ||
-                activeCrossingStep?.action === 'pause-at-curb';
-              const arrivalRadius = isStrictWaypoint
+              const arrivalRadius = inDoorway
                 ? step + 0.14
-                : actor.buildingVisitPhase === 'approaching-building'
-                  ? goalCrowdCount >= 2 || nearbyPeerCount >= 3
-                    ? 1.25
-                    : 0.78
-                  : goalCrowdCount >= 2 || nearbyPeerCount >= 3
-                    ? 1.25
-                    : 0.62;
+                : activeCrossingStep?.action === 'pause-at-curb'
+                  ? !onRoadNow
+                    ? clamp(0.68 + Math.max(goalCrowdCount, nearbyPeerCount) * 0.24, 0.68, 2.05)
+                    : step + 0.14
+                  : actor.walkIsCrosswalk
+                    ? onRoadNow
+                      ? step + 0.14
+                      : goalCrowdCount >= 1 || nearbyPeerCount >= 2
+                        ? 1.65
+                        : 0.65
+                    : actor.buildingVisitPhase === 'approaching-building'
+                      ? goalCrowdCount >= 2 || nearbyPeerCount >= 3
+                        ? 1.25
+                        : 0.78
+                      : goalCrowdCount >= 2 || nearbyPeerCount >= 3
+                        ? 1.25
+                        : 0.62;
 
               if (
                 dist <= arrivalRadius ||
@@ -8710,8 +8791,11 @@ export class StreetSimulatorScene {
                     !actor.crossingCurbPaused
                   ) {
                     actor.crossingCurbPaused = true;
+                    const pauseBase = activeCrossingStep.pauseSec ?? 1.4;
                     actor.walkPauseTimer =
-                      (activeCrossingStep.pauseSec ?? 1.4) * (0.85 + Math.random() * 0.3);
+                      nearbyPeerCount >= 1
+                        ? pauseBase * (0.28 + Math.random() * 0.22)
+                        : pauseBase * (0.85 + Math.random() * 0.3);
                     actor.currentSpeed = 0;
                   } else {
                     const nextIdx = cIdx + 1;
@@ -8778,6 +8862,7 @@ export class StreetSimulatorScene {
                 const dirZ = dz / dist;
                 const rightX = -dirZ;
                 const rightZ = dirX;
+                const sideBias = Math.sin(walkSeed * 13.7 + 1.1) >= 0 ? 1 : -1;
                 let moveX = dirX;
                 let moveZ = dirZ;
 
@@ -8792,6 +8877,8 @@ export class StreetSimulatorScene {
                 // Predictive keep-right passing & personal-space steering around other pedestrians
                 if (!inDoorway) {
                   const goalPassAtten = clamp((dist - 0.7) / 1.3, 0, 1);
+                  const pushRange = committedToCross ? 0.58 : 0.72;
+                  const pushMax = committedToCross ? 0.18 : 0.34;
                   for (const [otherId, otherActor] of this.animatedActors.entries()) {
                     if (otherId === id || otherActor.motion !== 'walk') continue;
                     if (otherActor.buildingVisitPhase === 'inside') continue;
@@ -8815,13 +8902,13 @@ export class StreetSimulatorScene {
                         const steerSign = oncoming ? 1 : latOffset >= 0 ? -1 : 1;
                         const passStrength =
                           ((1.9 - d) / 1.9) *
-                          (oncoming ? 0.44 : 0.28) *
+                          (oncoming ? 0.42 : 0.24) *
                           goalPassAtten;
                         moveX += rightX * steerSign * passStrength;
                         moveZ += rightZ * steerSign * passStrength;
                       }
-                      if (d < 0.72) {
-                        const push = ((0.72 - d) / 0.72) * 0.36;
+                      if (d < pushRange) {
+                        const push = ((pushRange - d) / pushRange) * pushMax;
                         moveX += (rx / d) * push;
                         moveZ += (rz / d) * push;
                       }
@@ -8852,6 +8939,7 @@ export class StreetSimulatorScene {
                     propLookAhead,
                     goalX,
                     goalZ,
+                    sideBias,
                   );
                 }
 
@@ -8880,6 +8968,7 @@ export class StreetSimulatorScene {
                     vHalfW,
                     vehSteerPad,
                     vehLookAhead,
+                    sideBias,
                   );
                 }
 
@@ -8922,6 +9011,7 @@ export class StreetSimulatorScene {
                         propLookAhead,
                         goalX,
                         goalZ,
+                        sideBias,
                       );
                     }
                     continue;
@@ -8949,6 +9039,7 @@ export class StreetSimulatorScene {
                       hl,
                       0.56,
                       Math.min(dist, 1.45),
+                      sideBias,
                     );
                     continue;
                   }
@@ -8970,6 +9061,7 @@ export class StreetSimulatorScene {
                       hl,
                       0.46,
                       propLookAhead,
+                      sideBias,
                     );
                     continue;
                   }
@@ -8986,6 +9078,7 @@ export class StreetSimulatorScene {
                     propLookAhead,
                     goalX,
                     goalZ,
+                    sideBias,
                   );
                 }
 
@@ -8994,15 +9087,49 @@ export class StreetSimulatorScene {
 
                 const mLen = Math.hypot(moveX, moveZ);
                 if (mLen > 1e-4) {
-                  const stepX = moveX / mLen;
-                  const stepZ = moveZ / mLen;
-                  actor.x += stepX * step;
-                  actor.z += stepZ * step;
-                  faceDirX = stepX;
-                  faceDirZ = stepZ;
+                  const targetStepX = moveX / mLen;
+                  const targetStepZ = moveZ / mLen;
+                  if (
+                    actor.steerDirX === undefined ||
+                    actor.steerDirZ === undefined ||
+                    actor.steerDirX * targetStepX + actor.steerDirZ * targetStepZ < 0.15
+                  ) {
+                    actor.steerDirX = targetStepX;
+                    actor.steerDirZ = targetStepZ;
+                  } else {
+                    const steerBlend = 1 - Math.exp(-(committedToCross ? 14 : 10) * stepDelta);
+                    const sx = actor.steerDirX + (targetStepX - actor.steerDirX) * steerBlend;
+                    const sz = actor.steerDirZ + (targetStepZ - actor.steerDirZ) * steerBlend;
+                    const sLen = Math.hypot(sx, sz);
+                    if (sLen > 1e-4) {
+                      actor.steerDirX = sx / sLen;
+                      actor.steerDirZ = sz / sLen;
+                    }
+                  }
+                  actor.x += actor.steerDirX * step;
+                  actor.z += actor.steerDirZ * step;
+                  faceDirX = actor.steerDirX;
+                  faceDirZ = actor.steerDirZ;
                 }
 
-                // Hard non-penetration clamps (ordered: vehicles -> peers -> poles/props -> buildings)
+                // Soft peer separation FIRST so peers never push a walker inside static colliders
+                if (!inDoorway) {
+                  const minPeerSep = committedToCross ? 0.34 : 0.38;
+                  for (const [otherId, otherActor] of this.animatedActors.entries()) {
+                    if (otherId === id || otherActor.motion !== 'walk') continue;
+                    if (otherActor.buildingVisitPhase === 'inside') continue;
+                    const rx = actor.x - otherActor.x;
+                    const rz = actor.z - otherActor.z;
+                    const d = Math.hypot(rx, rz);
+                    if (d > 1e-4 && d < minPeerSep) {
+                      const sep = (minPeerSep - d) * 0.34;
+                      actor.x += (rx / d) * sep;
+                      actor.z += (rz / d) * sep;
+                    }
+                  }
+                }
+
+                // Hard non-penetration clamps LAST (vehicles -> poles -> props -> buildings)
                 for (const t of this.vehicleTargets) {
                   const animVeh = this.animatedActors.get(t.id);
                   const vx = animVeh ? animVeh.x : t.position.x;
@@ -9012,21 +9139,6 @@ export class StreetSimulatorScene {
                   const vHalfL = animVeh ? animVeh.halfLen : getActorHalfLength(t.kind);
                   const vHalfW = getActorHalfWidth(t.kind);
                   clampActorOutsideObb(actor, vx, vz, vRotY, vHalfL + 0.22, vHalfW + 0.22);
-                }
-
-                if (!inDoorway) {
-                  for (const [otherId, otherActor] of this.animatedActors.entries()) {
-                    if (otherId === id || otherActor.motion !== 'walk') continue;
-                    if (otherActor.buildingVisitPhase === 'inside') continue;
-                    const rx = actor.x - otherActor.x;
-                    const rz = actor.z - otherActor.z;
-                    const d = Math.hypot(rx, rz);
-                    if (d > 1e-4 && d < 0.4) {
-                      const sep = (0.4 - d) * 0.5;
-                      actor.x += (rx / d) * sep;
-                      actor.z += (rz / d) * sep;
-                    }
-                  }
                 }
 
                 for (const f of this.currentFixtures) {
@@ -9101,7 +9213,13 @@ export class StreetSimulatorScene {
                   actor.walkProgressTimer = (actor.walkProgressTimer ?? 0) + stepDelta;
                   actor.walkArcDist =
                     (actor.walkArcDist ?? 0) + Math.hypot(actor.x - prevPedX, actor.z - prevPedZ);
-                  if (actor.walkProgressTimer >= 2.2) {
+                  const stallWindow =
+                    actor.walkIsCrosswalk || activeCrossingStep
+                      ? nearbyPeerCount >= 1
+                        ? 3.8
+                        : 2.6
+                      : 2.2;
+                  if (actor.walkProgressTimer >= stallWindow) {
                     const netProgress = Math.hypot(
                       actor.x - actor.walkProgressAnchorX,
                       actor.z - actor.walkProgressAnchorZ,
@@ -9123,8 +9241,36 @@ export class StreetSimulatorScene {
                         } else {
                           this.tryAssignBuildingVisit(id, actor);
                         }
+                      } else if (committedToCross) {
+                        // Already on the crosswalk/roadway: keep pushing to destination instead of restarting
                       } else if (activeCrossingStep) {
-                        this.initPedestrianWalk(actor);
+                        if (
+                          activeCrossingStep.action === 'pause-at-curb' &&
+                          !onRoadNow &&
+                          dist < 3.0
+                        ) {
+                          // Stalled in a curb crowd: join the curb wait instead of resetting step 0
+                          actor.crossingCurbPaused = true;
+                          actor.walkPauseTimer = 0.2;
+                          actor.currentSpeed = 0;
+                        } else if (
+                          activeCrossingStep.action === 'cross' &&
+                          !onRoadNow &&
+                          dist < 2.6
+                        ) {
+                          const nextIdx = cIdx + 1;
+                          if (activeCrossingSteps && nextIdx < activeCrossingSteps.length) {
+                            actor.crossingStepIdx = nextIdx;
+                            actor.crossingCurbPaused = false;
+                            actor.walkGoalX = activeCrossingSteps[nextIdx].x;
+                            actor.walkGoalZ = activeCrossingSteps[nextIdx].z;
+                            actor.walkIsCrosswalk = activeCrossingSteps[nextIdx].action === 'cross';
+                          } else {
+                            this.transitionAfterCrossingPath(actor);
+                          }
+                        } else {
+                          this.initPedestrianWalk(actor);
+                        }
                       } else if (actor.walkCurrNodeId !== undefined) {
                         // Escape any local crowd vortex by picking a neighbor node >2.2m away
                         const currNode = this.walkGraph.nodes[actor.walkCurrNodeId];
@@ -9182,9 +9328,16 @@ export class StreetSimulatorScene {
               actor.walkArcDist = 0;
               actor.walkProgressAnchorX = actor.x;
               actor.walkProgressAnchorZ = actor.z;
+              actor.steerDirX = undefined;
+              actor.steerDirZ = undefined;
             }
 
-            if (Math.hypot(faceDirX, faceDirZ) > 1e-4) {
+            const movedThisTick = Math.hypot(actor.x - prevPedX, actor.z - prevPedZ);
+            const allowRotate =
+              actor.crossingCurbPaused ||
+              waiting ||
+              movedThisTick > Math.max(0.002, actor.currentSpeed * stepDelta * 0.14);
+            if (allowRotate && Math.hypot(faceDirX, faceDirZ) > 1e-4) {
               // Smoothly turn body toward actual travel direction (or crosswalk when waiting at curb)
               const targetRotY = Math.atan2(faceDirX, faceDirZ);
               let angleDiff = targetRotY - actor.rotationY;

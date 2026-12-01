@@ -1,6 +1,16 @@
 import { memo } from 'react';
-import { Moon, Sun, Sunrise, Sunset } from 'lucide-react';
 import {
+  CloudFog,
+  CloudLightning,
+  CloudRain,
+  Moon,
+  Snowflake,
+  Sun,
+  Sunrise,
+  Sunset,
+} from 'lucide-react';
+import {
+  AmbientMode,
   formatTimeOfDay,
   getTimeOfDayKelvin,
   getTimeOfDayPhaseLabel,
@@ -8,6 +18,8 @@ import {
   MAX_TIME_OF_DAY,
   MIN_TIME_OF_DAY,
   PhotometricStats,
+  WEATHER_OPTIONS,
+  WeatherMode,
 } from '../types/lighting';
 import { getFixtureHex } from '../utils/photometrics';
 
@@ -20,8 +32,19 @@ interface TopTelemetryBarProps {
   moveSpeed: number;
   speedHighlighted: boolean;
   timeOfDay: number;
+  ambientMode: AmbientMode;
+  weather: WeatherMode;
   onTimeOfDayChange: (timeOfDay: number) => void;
+  onWeatherChange: (weather: WeatherMode) => void;
 }
+
+const WEATHER_SHORT_LABELS: Record<WeatherMode, string> = {
+  clear: 'Clear',
+  foggy: 'Fog',
+  rainy: 'Rain',
+  stormy: 'Storm',
+  snowing: 'Snow',
+};
 
 export const TopTelemetryBar = memo(function TopTelemetryBar({
   activeFixture,
@@ -32,7 +55,10 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
   moveSpeed,
   speedHighlighted,
   timeOfDay,
+  ambientMode,
+  weather,
   onTimeOfDayChange,
+  onWeatherChange,
 }: TopTelemetryBarProps) {
   const activeColor = activeFixture ? getFixtureHex(activeFixture) : '#f59e0b';
   const thresholdLabel = Number.isInteger(luxThreshold)
@@ -62,54 +88,44 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
           : 'text-indigo-300';
 
   return (
-    <header className="pointer-events-auto relative z-20 flex h-12 w-full items-center justify-between gap-4 border-b border-slate-800/90 bg-[#0b0e17]/95 px-4 sm:px-6">
-      <div className="flex items-center gap-4 min-w-0">
+    <header className="pointer-events-auto relative z-20 flex h-12 w-full items-center justify-between gap-3 border-b border-slate-800/90 bg-[#0b0e17]/95 px-3 sm:px-5">
+      {/* Zone 1: Brand & Active Fixture Summary */}
+      <div className="flex items-center gap-3 min-w-0">
         <span className="text-sm font-semibold tracking-tight text-slate-100 whitespace-nowrap shrink-0">
           LuminaStreet 3D
         </span>
         {activeFixture && (
-          <div className="hidden lg:flex items-center gap-2 text-xs text-slate-400 whitespace-nowrap truncate">
+          <div className="hidden 2xl:flex items-center gap-2 border-l border-slate-800/90 pl-3 text-xs text-slate-400 whitespace-nowrap min-w-0">
             <span
-              className="inline-block h-2.5 w-2.5 rounded-sm border border-white/20 shrink-0"
+              className="inline-block h-2.5 w-2.5 rounded-xs border border-white/20 shrink-0"
               style={{ backgroundColor: activeColor }}
               aria-hidden="true"
             />
-            <span className="text-slate-200 font-medium">{activeFixture.name}</span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono-tabular">
-              {activeFixture.height.toFixed(1)} m
+            <span className="font-medium text-slate-200 truncate max-w-[140px]">
+              {activeFixture.name}
             </span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono-tabular">
-              {activeFixture.angleRange}° spread
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono-tabular">
-              {activeFixture.useCustomColor ? activeFixture.customColor.toUpperCase() : `${activeFixture.kelvin} K`}
+            <span className="font-mono-tabular text-slate-400">
+              {activeFixture.height.toFixed(1)}m · {activeFixture.angleRange}° ·{' '}
+              {activeFixture.useCustomColor
+                ? activeFixture.customColor.toUpperCase()
+                : `${activeFixture.kelvin}K`}
             </span>
             {fixtureCount > 1 && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>{fixtureCount} fixtures</span>
-              </>
+              <span className="font-mono-tabular text-[11px] text-slate-500">
+                ({fixtureCount} lights)
+              </span>
             )}
           </div>
         )}
       </div>
 
-      <div className="flex items-center gap-4 lg:gap-6 shrink-0">
-        {/* Time-of-Day Ambient Slider */}
+      {/* Zone 2: Atmosphere Controls (Time of Day + Weather) */}
+      <div className="flex items-center gap-2.5 shrink-0">
         <div
-          className="flex items-center gap-2.5 whitespace-nowrap border-r border-slate-800/90 pr-4"
+          className="flex items-center gap-2 rounded-md border border-slate-800/90 bg-slate-900/70 px-2.5 py-1 whitespace-nowrap"
           title={`Time of day: ${formattedTime} (${phaseLabel}, ~${ambientKelvin} K ambient)`}
         >
           <TimeIcon className={`h-3.5 w-3.5 shrink-0 ${iconTone}`} aria-hidden="true" />
-          <label
-            htmlFor="top-time-of-day-slider"
-            className="hidden sm:inline text-[11px] font-medium text-slate-400"
-          >
-            Time
-          </label>
           <input
             id="top-time-of-day-slider"
             type="range"
@@ -120,42 +136,66 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
             onChange={(e) => onTimeOfDayChange(parseFloat(e.target.value))}
             aria-label="Time of day"
             aria-valuetext={`${formattedTime} ${phaseLabel}, ${ambientKelvin} Kelvin`}
-            className="instrument-slider time-of-day-slider w-24 sm:w-28"
+            className="instrument-slider time-of-day-slider w-20 sm:w-24"
           />
-          <div className="flex items-baseline gap-1.5 min-w-[88px]">
+          <div className="flex items-baseline gap-1 min-w-[78px]">
             <span className="font-mono-tabular text-xs font-semibold text-slate-100">
               {formattedTime}
             </span>
             <span className="text-[11px] font-medium text-slate-400">
               {phaseLabel}
             </span>
-            <span className="hidden xl:inline font-mono-tabular text-[10px] text-slate-500">
-              {ambientKelvin}K
-            </span>
           </div>
         </div>
 
-        {/* Camera Fly Speed (1-9 hotkeys) */}
         <div
-          className="hidden sm:flex items-baseline gap-1.5 whitespace-nowrap"
-          title="Camera fly & pan speed (press keys 1–9)"
+          className="hidden md:flex items-center gap-0.5 rounded-md border border-slate-800/90 bg-slate-900/70 p-0.5"
+          role="group"
+          aria-label="Weather"
         >
-          <span className="text-[11px] font-medium text-slate-400">Fly</span>
-          <span
-            className={`font-mono-tabular text-sm font-semibold transition-colors ${
-              speedHighlighted ? 'text-amber-400' : 'text-slate-200'
-            }`}
-          >
-            {moveSpeed.toFixed(1)}×
-          </span>
+          {WEATHER_OPTIONS.map((opt) => {
+            const active = weather === opt.id;
+            const Icon =
+              opt.id === 'clear'
+                ? ambientMode === 'night' || ambientMode === 'twilight'
+                  ? Moon
+                  : Sun
+                : opt.id === 'foggy'
+                  ? CloudFog
+                  : opt.id === 'rainy'
+                    ? CloudRain
+                    : opt.id === 'stormy'
+                      ? CloudLightning
+                      : Snowflake;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                aria-pressed={active}
+                title={`Weather: ${opt.label}`}
+                onClick={() => onWeatherChange(opt.id)}
+                className={`flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  active
+                    ? 'bg-cyan-500/20 text-cyan-200 ring-1 ring-inset ring-cyan-500/50'
+                    : 'text-slate-400 hover:bg-slate-800/80 hover:text-slate-100'
+                }`}
+              >
+                <Icon className="h-3 w-3 shrink-0" />
+                <span className="hidden lg:inline">{WEATHER_SHORT_LABELS[opt.id]}</span>
+              </button>
+            );
+          })}
         </div>
+      </div>
 
+      {/* Zone 3: Live Photometric Telemetry */}
+      <div className="flex items-center gap-3.5 lg:gap-4 shrink-0">
         {/* Live Cursor Lux Probe */}
-        <div className="flex items-baseline gap-2 whitespace-nowrap">
-          <span className="text-[11px] font-medium text-slate-400">Cursor Probe</span>
+        <div className="flex items-baseline gap-1.5 whitespace-nowrap">
+          <span className="text-[11px] font-medium text-slate-400">Probe</span>
           {stats.cursorLux !== null && stats.cursorWorld ? (
             <span
-              className={`font-mono-tabular text-sm font-semibold ${
+              className={`font-mono-tabular text-xs sm:text-sm font-semibold ${
                 meetsThreshold ? 'text-cyan-400' : 'text-slate-300'
               }`}
             >
@@ -163,26 +203,19 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
                 ? stats.cursorLux.toFixed(0)
                 : stats.cursorLux.toFixed(1)}{' '}
               <span className="text-[11px] font-normal text-slate-400">lx</span>
-              <span
-                className={`ml-1.5 text-[10px] font-medium ${
-                  meetsThreshold ? 'text-cyan-300' : 'text-slate-500'
-                }`}
-              >
-                {meetsThreshold ? `≥${thresholdLabel}` : `<${thresholdLabel}`}
-              </span>
-              <span className="hidden lg:inline ml-2 text-[11px] font-normal text-slate-500">
-                ({stats.cursorWorld.x.toFixed(1)}, {stats.cursorWorld.z.toFixed(1)} m)
+              <span className="hidden xl:inline ml-1.5 text-[10px] font-normal text-slate-500">
+                ({stats.cursorWorld.x.toFixed(1)}, {stats.cursorWorld.z.toFixed(1)}m)
               </span>
             </span>
           ) : (
-            <span className="font-mono-tabular text-xs text-slate-500">Hover street</span>
+            <span className="font-mono-tabular text-xs text-slate-500">— lx</span>
           )}
         </div>
 
         {/* Peak Ground Lux */}
-        <div className="hidden sm:flex items-baseline gap-2 whitespace-nowrap">
+        <div className="hidden sm:flex items-baseline gap-1.5 whitespace-nowrap border-l border-slate-800/80 pl-3.5">
           <span className="text-[11px] font-medium text-slate-400">Peak</span>
-          <span className="font-mono-tabular text-sm font-semibold text-amber-400">
+          <span className="font-mono-tabular text-xs sm:text-sm font-semibold text-amber-400">
             {stats.peakGroundLux >= 100
               ? stats.peakGroundLux.toFixed(0)
               : stats.peakGroundLux.toFixed(1)}{' '}
@@ -191,34 +224,47 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
         </div>
 
         {/* Lit Footprint Area */}
-        <div className="hidden md:flex items-baseline gap-2 whitespace-nowrap">
+        <div className="hidden lg:flex items-baseline gap-1.5 whitespace-nowrap border-l border-slate-800/80 pl-3.5">
           <span className="text-[11px] font-medium text-slate-400">
-            Lit Area ≥{thresholdLabel} lx
+            Area ≥{thresholdLabel}
           </span>
-          <span className="font-mono-tabular text-sm font-semibold text-slate-200">
+          <span className="font-mono-tabular text-xs sm:text-sm font-semibold text-slate-200">
             {stats.footprintAreaSqM.toLocaleString()}{' '}
             <span className="text-[11px] font-normal text-slate-400">m²</span>
           </span>
         </div>
 
         {/* Beam Center Throw */}
-        <div className="hidden lg:flex items-baseline gap-2 whitespace-nowrap">
+        <div className="hidden xl:flex items-baseline gap-1.5 whitespace-nowrap border-l border-slate-800/80 pl-3.5">
           <span className="text-[11px] font-medium text-slate-400">Throw</span>
-          <span className="font-mono-tabular text-sm font-semibold text-slate-200">
+          <span className="font-mono-tabular text-xs sm:text-sm font-semibold text-slate-200">
             {stats.centerThrowDistM !== null
-              ? `${stats.centerThrowDistM.toFixed(1)} `
-              : 'Above horizon'}
-            {stats.centerThrowDistM !== null && (
-              <span className="text-[11px] font-normal text-slate-400">m</span>
-            )}
+              ? `${stats.centerThrowDistM.toFixed(1)} m`
+              : 'Horizon+'}
           </span>
         </div>
 
+        {/* Camera Fly Speed */}
+        <div
+          className="hidden sm:flex items-baseline gap-1.5 whitespace-nowrap border-l border-slate-800/80 pl-3.5"
+          title="Camera fly & pan speed (press keys 1–9)"
+        >
+          <span className="text-[11px] font-medium text-slate-400">Fly</span>
+          <span
+            className={`font-mono-tabular text-xs sm:text-sm font-semibold transition-colors ${
+              speedHighlighted ? 'text-amber-400' : 'text-slate-200'
+            }`}
+          >
+            {moveSpeed.toFixed(1)}×
+          </span>
+        </div>
+
+        {/* Lux Isoline Legend */}
         {showLuxHeatmap && (
-          <div className="hidden xl:flex items-center gap-1.5 text-[11px] text-slate-400 whitespace-nowrap border-l border-slate-800 pl-4">
-            <span>{thresholdLabel} lx</span>
+          <div className="hidden 2xl:flex items-center gap-1.5 text-[10px] font-mono-tabular text-slate-400 whitespace-nowrap border-l border-slate-800/80 pl-3.5">
+            <span>{thresholdLabel}</span>
             <div
-              className="h-2 w-20 rounded-sm"
+              className="h-2 w-16 rounded-sm"
               style={{
                 background:
                   'linear-gradient(90deg, #0f6be0 0%, #0ac7e6 25%, #24d67a 50%, #faa814 75%, #fff2c7 100%)',

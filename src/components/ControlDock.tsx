@@ -11,6 +11,8 @@ import {
   Camera,
   Car,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   CircleDot,
   CloudFog,
@@ -714,16 +716,16 @@ export const ControlDock = memo(function ControlDock({
       {!collapsed && (
         <section
           aria-label="Photometric lighting controls"
-          className="pointer-events-auto flex max-h-[min(350px,44vh)] w-full max-w-[1040px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0b0e17]/96 shadow-2xl"
+          className="pointer-events-auto flex max-h-[min(376px,46vh)] w-full max-w-[1080px] flex-col overflow-hidden rounded-xl border border-slate-800/95 bg-[#0b0e17]/95 backdrop-blur-md shadow-2xl"
         >
-          {/* Tab Bar + Quick Fixture Switcher */}
+          {/* Tab Bar + Scalable Fixture Switcher + Overlays */}
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800/90 px-3 py-1.5">
             <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-900/90 p-0.5">
               {(
                 [
                   { id: 'lighting', label: 'Beam & Optics', icon: Sliders },
                   { id: 'builder', label: 'Builder', icon: Hammer },
-                  { id: 'fixtures', label: 'Lights & Targets', icon: Lightbulb },
+                  { id: 'fixtures', label: 'Lights & Objects', icon: Lightbulb },
                   { id: 'presets', label: 'Presets & View', icon: Camera },
                   { id: 'controls', label: 'Controls', icon: Keyboard },
                 ] as const
@@ -735,7 +737,7 @@ export const ControlDock = memo(function ControlDock({
                     key={tab.id}
                     type="button"
                     onClick={() => setActiveTab(tab.id)}
-                    className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                       isActive
                         ? tab.id === 'builder'
                           ? 'bg-cyan-400 text-slate-950 font-semibold'
@@ -750,39 +752,71 @@ export const ControlDock = memo(function ControlDock({
               })}
             </div>
 
-            {/* Active fixture selector when multiple lights exist */}
-            <div className="flex items-center gap-1.5">
-              {fixtures.length > 1 && (
-                <div className="flex items-center gap-1">
-                  {fixtures.map((f, idx) => (
+            <div className="flex items-center gap-2">
+              {/* Scalable Active Fixture Switcher (handles unlimited lights cleanly) */}
+              {fixtures.length > 1 && (() => {
+                const activeIdx = Math.max(
+                  0,
+                  fixtures.findIndex((f) => f.id === activeFixture.id),
+                );
+                const prevFixture =
+                  fixtures[(activeIdx - 1 + fixtures.length) % fixtures.length];
+                const nextFixture = fixtures[(activeIdx + 1) % fixtures.length];
+                return (
+                  <div className="flex items-center rounded-md border border-slate-800 bg-slate-900/90 p-0.5">
                     <button
-                      key={f.id}
                       type="button"
-                      onClick={() => onSelectFixture(f.id)}
-                      className={`flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                        f.id === activeFixture.id
-                          ? 'border-amber-500/70 bg-amber-500/15 text-amber-200'
-                          : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200'
-                      }`}
+                      onClick={() => onSelectFixture(prevFixture.id)}
+                      aria-label="Previous light fixture"
+                      title="Previous light fixture"
+                      className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
                     >
+                      <ChevronLeft className="h-3 w-3" />
+                    </button>
+                    <div className="flex items-center gap-1.5 px-1.5">
                       <span
                         className="h-2 w-2 rounded-xs shrink-0"
-                        style={{ backgroundColor: getFixtureHex(f) }}
+                        style={{ backgroundColor: getFixtureHex(activeFixture) }}
                       />
-                      <span>L{idx + 1}</span>
+                      <select
+                        aria-label="Select active light fixture"
+                        value={activeFixture.id}
+                        onChange={(e) => onSelectFixture(e.target.value)}
+                        className="max-w-[150px] bg-transparent text-[11px] font-medium text-slate-100 outline-none cursor-pointer truncate"
+                      >
+                        {fixtures.map((f, idx) => (
+                          <option
+                            key={f.id}
+                            value={f.id}
+                            className="bg-slate-900 text-slate-100"
+                          >
+                            L{idx + 1} · {f.name} ({f.height.toFixed(1)}m)
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onSelectFixture(nextFixture.id)}
+                      aria-label="Next light fixture"
+                      title="Next light fixture"
+                      className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                    >
+                      <ChevronRight className="h-3 w-3" />
                     </button>
-                  ))}
-                </div>
-              )}
+                  </div>
+                );
+              })()}
 
-              {/* Quick overlay toggles */}
+              {/* Unified Viewport Overlay Toggles */}
               <div className="hidden sm:flex items-center gap-1 border-l border-slate-800 pl-2">
                 <button
                   type="button"
+                  aria-pressed={settings.showBeamEnvelope}
                   onClick={() =>
                     onUpdateSettings({ showBeamEnvelope: !settings.showBeamEnvelope })
                   }
-                  className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                     settings.showBeamEnvelope
                       ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200'
                       : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200'
@@ -792,10 +826,11 @@ export const ControlDock = memo(function ControlDock({
                 </button>
                 <button
                   type="button"
+                  aria-pressed={settings.showLuxHeatmap}
                   onClick={() =>
                     onUpdateSettings({ showLuxHeatmap: !settings.showLuxHeatmap })
                   }
-                  className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                     settings.showLuxHeatmap
                       ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200'
                       : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200'
@@ -803,93 +838,121 @@ export const ControlDock = memo(function ControlDock({
                 >
                   Lux Isolines
                 </button>
+                <button
+                  type="button"
+                  aria-pressed={settings.showGrid}
+                  onClick={() =>
+                    onUpdateSettings({ showGrid: !settings.showGrid })
+                  }
+                  className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    settings.showGrid
+                      ? 'border-slate-600 bg-slate-800 text-slate-100'
+                      : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  1m Grid
+                </button>
               </div>
             </div>
           </div>
 
           {/* Tab Content */}
-          <div className="dock-scroll min-h-0 flex-1 overflow-y-auto p-2.5 sm:p-3">
+          <div className="dock-scroll min-h-0 flex-1 overflow-y-auto p-3">
             {activeTab === 'lighting' && (
-              <div className="grid grid-cols-1 gap-2.5 md:grid-cols-12 md:items-start">
-                <div className="flex flex-col justify-between gap-2 md:col-span-8">
-                  <div className="grid grid-cols-1 gap-x-3 gap-y-1.5 sm:grid-cols-2 lg:grid-cols-3">
-                    {/* 1. Pole Mounting Height */}
-                    <div className="space-y-0.5">
-                      <div className="flex items-baseline justify-between">
-                        <label
-                          htmlFor="slider-height"
-                          className="text-[11px] font-medium text-slate-300"
-                        >
-                          Light Height
-                        </label>
-                        <span className="font-mono-tabular text-xs font-semibold text-amber-400">
-                          {activeFixture.height.toFixed(1)} m
-                        </span>
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+                {/* Card 1: Fixture Geometry & Aim */}
+                <div className="flex flex-col justify-between gap-2.5 rounded-lg border border-slate-800/90 bg-slate-950/60 p-3 lg:col-span-4">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">
+                      Geometry & Aim
+                    </span>
+                    <span className="font-mono-tabular text-[11px] text-slate-400 truncate max-w-[140px]">
+                      {activeFixture.name}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-1">
+                    {/* Height + Tilt Row */}
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <div className="flex items-baseline justify-between">
+                          <label
+                            htmlFor="slider-height"
+                            className="text-[11px] font-medium text-slate-300"
+                          >
+                            Height
+                          </label>
+                          <span className="font-mono-tabular text-xs font-semibold text-amber-400">
+                            {activeFixture.height.toFixed(1)} m
+                          </span>
+                        </div>
+                        <input
+                          id="slider-height"
+                          type="range"
+                          min={0.5}
+                          max={15}
+                          step={0.1}
+                          value={activeFixture.height}
+                          onChange={(e) =>
+                            onUpdateFixture(activeFixture.id, {
+                              height: parseFloat(e.target.value),
+                            })
+                          }
+                          className="instrument-slider"
+                        />
+                        <div className="flex justify-between text-[10px] font-mono-tabular text-slate-500">
+                          <span>0.5m</span>
+                          <span>15m</span>
+                        </div>
                       </div>
-                      <input
-                        id="slider-height"
-                        type="range"
-                        min={0.5}
-                        max={15}
-                        step={0.1}
-                        value={activeFixture.height}
-                        onChange={(e) =>
-                          onUpdateFixture(activeFixture.id, {
-                            height: parseFloat(e.target.value),
-                          })
-                        }
-                        className="instrument-slider"
-                      />
-                      <div className="flex justify-between text-[10px] font-mono-tabular text-slate-500">
-                        <span>0.5 m bollard</span>
-                        <span>15 m mast</span>
+
+                      <div className="space-y-1">
+                        <div className="flex items-baseline justify-between">
+                          <label
+                            htmlFor="slider-tilt"
+                            className="text-[11px] font-medium text-slate-300"
+                          >
+                            Tilt Angle
+                          </label>
+                          <span className="font-mono-tabular text-xs font-semibold text-amber-400">
+                            {activeFixture.tiltAngle}°
+                          </span>
+                        </div>
+                        <input
+                          id="slider-tilt"
+                          type="range"
+                          min={0}
+                          max={180}
+                          step={1}
+                          value={activeFixture.tiltAngle}
+                          onChange={(e) =>
+                            onUpdateFixture(activeFixture.id, {
+                              tiltAngle: parseInt(e.target.value, 10),
+                            })
+                          }
+                          className="instrument-slider"
+                        />
+                        <div className="flex justify-between text-[10px] font-mono-tabular text-slate-500">
+                          <span>0° down</span>
+                          <span>90°</span>
+                          <span>180° up</span>
+                        </div>
                       </div>
                     </div>
 
-                    {/* 2. Light Tilt Angle */}
-                    <div className="space-y-0.5">
-                      <div className="flex items-baseline justify-between">
-                        <label
-                          htmlFor="slider-tilt"
-                          className="text-[11px] font-medium text-slate-300"
-                        >
-                          Light Tilt Angle
-                        </label>
-                        <span className="font-mono-tabular text-xs font-semibold text-amber-400">
-                          {activeFixture.tiltAngle}°
-                        </span>
-                      </div>
-                      <input
-                        id="slider-tilt"
-                        type="range"
-                        min={0}
-                        max={180}
-                        step={1}
-                        value={activeFixture.tiltAngle}
-                        onChange={(e) =>
-                          onUpdateFixture(activeFixture.id, {
-                            tiltAngle: parseInt(e.target.value, 10),
-                          })
-                        }
-                        className="instrument-slider"
-                      />
-                      <div className="flex justify-between text-[10px] font-mono-tabular text-slate-500">
-                        <span>0° down</span>
-                        <span>90° horiz</span>
-                        <span>180° up</span>
-                      </div>
-                    </div>
-
-                    {/* 3. Beam Angle Range */}
-                    <div className="space-y-0.5">
-                      <div className="flex items-baseline justify-between">
+                    {/* Beam Spread + Quick Stops */}
+                    <div className="space-y-1 border-t border-slate-800/70 pt-2">
+                      <div className="flex items-baseline justify-between gap-2">
                         <label
                           htmlFor="slider-range"
                           className="text-[11px] font-medium text-slate-300"
                         >
-                          Angle Range
+                          Beam Spread
                         </label>
-                        <span className="font-mono-tabular text-xs font-semibold text-cyan-400">
+                        <span className="text-[10px] text-slate-400 truncate">
+                          {spreadDescription}
+                        </span>
+                        <span className="font-mono-tabular text-xs font-semibold text-cyan-400 shrink-0">
                           {activeFixture.angleRange}°
                         </span>
                       </div>
@@ -907,19 +970,34 @@ export const ControlDock = memo(function ControlDock({
                         }
                         className="instrument-slider"
                       />
-                      <div className="text-[10px] text-slate-400 truncate">
-                        {spreadDescription}
+                      <div className="grid grid-cols-5 gap-1 pt-0.5">
+                        {ANGLE_QUICK_STOPS.map((stop) => (
+                          <button
+                            key={stop.value}
+                            type="button"
+                            onClick={() =>
+                              onUpdateFixture(activeFixture.id, { angleRange: stop.value })
+                            }
+                            className={`rounded border py-0.5 text-[10px] font-medium transition-colors whitespace-nowrap ${
+                              activeFixture.angleRange === stop.value
+                                ? 'border-cyan-500 bg-cyan-500/20 text-cyan-200'
+                                : 'border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                            }`}
+                          >
+                            {stop.value}°
+                          </button>
+                        ))}
                       </div>
                     </div>
 
-                    {/* 4. Azimuth / Yaw + Position */}
-                    <div className="space-y-0.5">
+                    {/* Aim Yaw & Pole Coordinates */}
+                    <div className="space-y-1.5 border-t border-slate-800/70 pt-2">
                       <div className="flex items-baseline justify-between">
                         <label
                           htmlFor="slider-yaw"
                           className="text-[11px] font-medium text-slate-300"
                         >
-                          Aim Direction (Yaw)
+                          Aim Yaw
                         </label>
                         <span className="font-mono-tabular text-xs font-semibold text-slate-200">
                           {activeFixture.yawAngle}°
@@ -939,117 +1017,171 @@ export const ControlDock = memo(function ControlDock({
                         }
                         className="instrument-slider"
                       />
-                      <div className="flex items-center gap-1 pt-0.5">
-                        <span className="text-[10px] text-slate-500 whitespace-nowrap">
-                          X/Z:
+                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                        <span className="text-[11px] text-slate-400 whitespace-nowrap">
+                          Pole Coordinates
                         </span>
-                        <input
-                          type="number"
-                          aria-label="Pole X position in meters"
-                          min={-FIXTURE_MAX_X}
-                          max={FIXTURE_MAX_X}
-                          step={0.5}
-                          value={activeFixture.position.x}
-                          onChange={(e) =>
-                            onUpdateFixture(activeFixture.id, {
-                              position: {
-                                ...activeFixture.position,
-                                x: Number(e.target.value) || 0,
-                              },
-                            })
-                          }
-                          className="w-12 rounded border border-slate-700 bg-slate-900 px-1 py-0.5 font-mono-tabular text-[11px] text-slate-200"
-                        />
-                        <input
-                          type="number"
-                          aria-label="Pole Z position in meters"
-                          min={-FIXTURE_MAX_Z}
-                          max={FIXTURE_MAX_Z}
-                          step={0.5}
-                          value={activeFixture.position.z}
-                          onChange={(e) =>
-                            onUpdateFixture(activeFixture.id, {
-                              position: {
-                                ...activeFixture.position,
-                                z: Number(e.target.value) || 0,
-                              },
-                            })
-                          }
-                          className="w-12 rounded border border-slate-700 bg-slate-900 px-1 py-0.5 font-mono-tabular text-[11px] text-slate-200"
-                        />
+                        <div className="flex items-center gap-1.5">
+                          <label className="flex items-center gap-1 text-[10px] text-slate-400">
+                            <span>X</span>
+                            <input
+                              type="number"
+                              aria-label="Pole X position in meters"
+                              min={-FIXTURE_MAX_X}
+                              max={FIXTURE_MAX_X}
+                              step={0.5}
+                              value={activeFixture.position.x}
+                              onChange={(e) =>
+                                onUpdateFixture(activeFixture.id, {
+                                  position: {
+                                    ...activeFixture.position,
+                                    x: Number(e.target.value) || 0,
+                                  },
+                                })
+                              }
+                              className="w-14 rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono-tabular text-[11px] text-slate-200"
+                            />
+                          </label>
+                          <label className="flex items-center gap-1 text-[10px] text-slate-400">
+                            <span>Z</span>
+                            <input
+                              type="number"
+                              aria-label="Pole Z position in meters"
+                              min={-FIXTURE_MAX_Z}
+                              max={FIXTURE_MAX_Z}
+                              step={0.5}
+                              value={activeFixture.position.z}
+                              onChange={(e) =>
+                                onUpdateFixture(activeFixture.id, {
+                                  position: {
+                                    ...activeFixture.position,
+                                    z: Number(e.target.value) || 0,
+                                  },
+                                })
+                              }
+                              className="w-14 rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono-tabular text-[11px] text-slate-200"
+                            />
+                          </label>
+                        </div>
                       </div>
                     </div>
+                  </div>
+                </div>
 
-                    {/* 5. Luminous Flux */}
-                    <div className="space-y-0.5">
-                      <div className="flex items-baseline justify-between">
-                        <label
-                          htmlFor="slider-lumens"
-                          className="text-[11px] font-medium text-slate-300"
-                        >
-                          Luminous Flux
-                        </label>
-                        <span className="font-mono-tabular text-xs font-semibold text-amber-400">
-                          {activeFixture.lumens.toLocaleString()} lm
-                        </span>
-                      </div>
-                      <input
-                        id="slider-lumens"
-                        type="range"
-                        min={500}
-                        max={30000}
-                        step={250}
-                        value={activeFixture.lumens}
-                        onChange={(e) =>
+                {/* Card 2: Output, Color & Lux Threshold */}
+                <div className="flex flex-col justify-between gap-2.5 rounded-lg border border-slate-800/90 bg-slate-950/60 p-3 lg:col-span-4">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">
+                      Output & Color
+                    </span>
+                    <div className="flex items-center gap-1 rounded border border-slate-800 bg-slate-900 p-0.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateFixture(activeFixture.id, { useCustomColor: false })
+                        }
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                          !activeFixture.useCustomColor
+                            ? 'bg-amber-500/20 text-amber-200'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        Kelvin
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
                           onUpdateFixture(activeFixture.id, {
-                            lumens: parseInt(e.target.value, 10),
+                            useCustomColor: true,
+                            customColor: activeFixture.useCustomColor
+                              ? activeFixture.customColor
+                              : rgbToHex(kelvinToRgb(activeFixture.kelvin)),
                           })
                         }
-                        className="instrument-slider"
-                      />
-                      <div className="flex justify-between text-[10px] font-mono-tabular text-slate-500">
-                        <span>500 lm</span>
-                        <span>15k</span>
-                        <span>30,000 lm</span>
-                      </div>
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                          activeFixture.useCustomColor
+                            ? 'bg-amber-500/20 text-amber-200'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        Custom RGB
+                      </button>
                     </div>
+                  </div>
 
-                    {/* 6. Color Temperature (Kelvin) */}
-                    <div className="space-y-0.5">
-                      <div className="flex items-baseline justify-between">
-                        <label
-                          htmlFor="slider-kelvin"
-                          className="text-[11px] font-medium text-slate-300"
-                        >
-                          Color Temp
-                        </label>
-                        <span className="font-mono-tabular text-xs font-semibold text-slate-100">
-                          {activeFixture.kelvin} K
-                        </span>
-                      </div>
-                      <input
-                        id="slider-kelvin"
-                        type="range"
-                        min={1800}
-                        max={10000}
-                        step={100}
-                        value={activeFixture.kelvin}
-                        onChange={(e) =>
-                          onUpdateFixture(activeFixture.id, {
-                            kelvin: parseInt(e.target.value, 10),
-                            useCustomColor: false,
-                          })
-                        }
-                        className="instrument-slider"
-                      />
-                      <div
-                        className="h-1 w-full rounded-full"
-                        style={{
-                          background:
-                            'linear-gradient(90deg, #ff7e2e 0%, #ffb46b 25%, #fff2dc 50%, #dceaff 75%, #a8c9ff 100%)',
-                        }}
-                      />
-                      <div className="flex flex-wrap gap-1 pt-0.5">
+                  {/* Luminous Flux */}
+                  <div className="space-y-1">
+                    <div className="flex items-baseline justify-between">
+                      <label
+                        htmlFor="slider-lumens"
+                        className="text-[11px] font-medium text-slate-300"
+                      >
+                        Luminous Flux
+                      </label>
+                      <span className="font-mono-tabular text-xs font-semibold text-amber-400">
+                        {activeFixture.lumens.toLocaleString()} lm
+                      </span>
+                    </div>
+                    <input
+                      id="slider-lumens"
+                      type="range"
+                      min={500}
+                      max={30000}
+                      step={250}
+                      value={activeFixture.lumens}
+                      onChange={(e) =>
+                        onUpdateFixture(activeFixture.id, {
+                          lumens: parseInt(e.target.value, 10),
+                        })
+                      }
+                      className="instrument-slider"
+                    />
+                    <div className="flex justify-between text-[10px] font-mono-tabular text-slate-500">
+                      <span>500 lm</span>
+                      <span>15,000</span>
+                      <span>30,000 lm</span>
+                    </div>
+                  </div>
+
+                  {/* Color Temperature & Custom Swatches */}
+                  <div className="space-y-1.5 border-t border-slate-800/70 pt-2">
+                    <div className="flex items-baseline justify-between">
+                      <label
+                        htmlFor="slider-kelvin"
+                        className="text-[11px] font-medium text-slate-300"
+                      >
+                        Color Temperature
+                      </label>
+                      <span className="font-mono-tabular text-xs font-semibold text-slate-100">
+                        {activeFixture.useCustomColor
+                          ? activeFixture.customColor.toUpperCase()
+                          : `${activeFixture.kelvin} K`}
+                      </span>
+                    </div>
+                    <input
+                      id="slider-kelvin"
+                      type="range"
+                      min={1800}
+                      max={10000}
+                      step={100}
+                      value={activeFixture.kelvin}
+                      onChange={(e) =>
+                        onUpdateFixture(activeFixture.id, {
+                          kelvin: parseInt(e.target.value, 10),
+                          useCustomColor: false,
+                        })
+                      }
+                      className="instrument-slider"
+                    />
+                    <div
+                      className="h-1 w-full rounded-full"
+                      style={{
+                        background:
+                          'linear-gradient(90deg, #ff7e2e 0%, #ffb46b 25%, #fff2dc 50%, #dceaff 75%, #a8c9ff 100%)',
+                      }}
+                    />
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
+                      <div className="flex items-center gap-1">
                         {KELVIN_STOPS.map((k) => (
                           <button
                             key={k.value}
@@ -1060,7 +1192,7 @@ export const ControlDock = memo(function ControlDock({
                                 useCustomColor: false,
                               })
                             }
-                            className={`rounded border px-1 py-0.5 text-[10px] font-mono-tabular transition-colors whitespace-nowrap shrink-0 ${
+                            className={`rounded border px-1.5 py-0.5 text-[10px] font-mono-tabular transition-colors whitespace-nowrap ${
                               !activeFixture.useCustomColor &&
                               Math.abs(activeFixture.kelvin - k.value) <= 150
                                 ? 'border-amber-500 bg-amber-500/20 text-amber-200'
@@ -1068,133 +1200,11 @@ export const ControlDock = memo(function ControlDock({
                             }`}
                             title={k.label}
                           >
-                            {k.value}K
+                            {k.value / 1000}k
                           </button>
                         ))}
                       </div>
-                    </div>
-                  </div>
-
-                  {/* Lux Threshold Slider + Quick Presets + Live Coverage Info */}
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-slate-800/80 pt-1.5">
-                    <div className="flex min-w-[180px] flex-1 items-center gap-2">
-                      <label
-                        htmlFor="slider-lux-threshold"
-                        className="text-[11px] font-medium text-slate-300 whitespace-nowrap shrink-0"
-                      >
-                        Lux Threshold
-                      </label>
-                      <input
-                        id="slider-lux-threshold"
-                        type="range"
-                        min={0.5}
-                        max={50}
-                        step={0.5}
-                        value={settings.luxThreshold}
-                        onChange={(e) =>
-                          onUpdateSettings({
-                            luxThreshold: parseFloat(e.target.value),
-                          })
-                        }
-                        className="instrument-slider flex-1"
-                      />
-                      <span className="font-mono-tabular text-xs font-semibold text-cyan-400 whitespace-nowrap w-14 text-right">
-                        {settings.luxThreshold.toFixed(1)} lx
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1">
-                      {LUX_THRESHOLD_STOPS.map((val) => (
-                        <button
-                          key={val}
-                          type="button"
-                          onClick={() => onUpdateSettings({ luxThreshold: val })}
-                          className={`rounded border px-1.5 py-0.5 text-[10px] font-mono-tabular transition-colors whitespace-nowrap shrink-0 ${
-                            Math.abs(settings.luxThreshold - val) < 0.05
-                              ? 'border-cyan-500 bg-cyan-500/20 text-cyan-200'
-                              : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200'
-                          }`}
-                        >
-                          {val} lx
-                        </button>
-                      ))}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateSettings({ showLuxHeatmap: !settings.showLuxHeatmap })
-                        }
-                        className={`ml-1 rounded border px-2 py-0.5 text-[10px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                          settings.showLuxHeatmap
-                            ? 'border-cyan-500/70 bg-cyan-500/20 text-cyan-200'
-                            : 'border-slate-700 bg-slate-900 text-slate-300 hover:text-white'
-                        }`}
-                        title="Toggle 3D Lux Isolines overlay clipped at the lux threshold"
-                      >
-                        {settings.showLuxHeatmap ? 'Overlay On' : 'Show Overlay'}
-                      </button>
-                      <span
-                        className="ml-1.5 border-l border-slate-800 pl-2 font-mono-tabular text-[11px] text-slate-300 whitespace-nowrap shrink-0"
-                        title="Total corridor ground area at or above the active lux threshold, and peak ground illuminance"
-                      >
-                        Area{' '}
-                        <strong className="text-cyan-300">
-                          {stats.footprintAreaSqM.toLocaleString()} m²
-                        </strong>
-                        {' · Peak '}
-                        <strong className="text-amber-300">
-                          {stats.peakGroundLux >= 100
-                            ? stats.peakGroundLux.toFixed(0)
-                            : stats.peakGroundLux.toFixed(1)}{' '}
-                          lx
-                        </strong>
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Unified Bottom Controls Strip: Spread Presets, Custom Tint & Environment */}
-                  <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-800/80 pt-1.5">
-                    <div className="flex flex-wrap items-center gap-1">
-                      <span className="mr-0.5 text-[10px] font-medium text-slate-400">
-                        Spread:
-                      </span>
-                      {ANGLE_QUICK_STOPS.map((stop) => (
-                        <button
-                          key={stop.value}
-                          type="button"
-                          onClick={() =>
-                            onUpdateFixture(activeFixture.id, { angleRange: stop.value })
-                          }
-                          className={`rounded border px-1.5 py-0.5 text-[10px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                            activeFixture.angleRange === stop.value
-                              ? 'border-cyan-500 bg-cyan-500/20 text-cyan-200'
-                              : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700 hover:text-white'
-                          }`}
-                        >
-                          {stop.label}
-                        </button>
-                      ))}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUpdateFixture(activeFixture.id, {
-                              useCustomColor: !activeFixture.useCustomColor,
-                              customColor: activeFixture.useCustomColor
-                                ? activeFixture.customColor
-                                : rgbToHex(kelvinToRgb(activeFixture.kelvin)),
-                            })
-                          }
-                          className={`rounded border px-2 py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                            activeFixture.useCustomColor
-                              ? 'border-amber-500 bg-amber-500/20 text-amber-200'
-                              : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'
-                          }`}
-                        >
-                          {activeFixture.useCustomColor ? 'Custom Tint' : 'Kelvin Tint'}
-                        </button>
+                      <div className="flex items-center gap-1">
                         <input
                           type="color"
                           aria-label="Custom beam RGB color"
@@ -1205,94 +1215,87 @@ export const ControlDock = memo(function ControlDock({
                               customColor: e.target.value,
                             })
                           }
-                          className="h-6 w-7 cursor-pointer rounded border border-slate-700 bg-slate-900 p-0.5"
+                          className="h-5 w-6 cursor-pointer rounded border border-slate-700 bg-slate-900 p-0.5"
                         />
-                        <div className="flex items-center gap-1">
-                          {CUSTOM_SWATCHES.map((hex) => (
-                            <button
-                              key={hex}
-                              type="button"
-                              aria-label={`Select color ${hex}`}
-                              onClick={() =>
-                                onUpdateFixture(activeFixture.id, {
-                                  useCustomColor: true,
-                                  customColor: hex,
-                                })
-                              }
-                              className="h-4 w-4 rounded border border-white/20 transition-transform hover:scale-110"
-                              style={{ backgroundColor: hex }}
-                            />
-                          ))}
-                        </div>
+                        {CUSTOM_SWATCHES.map((hex) => (
+                          <button
+                            key={hex}
+                            type="button"
+                            aria-label={`Select color ${hex}`}
+                            onClick={() =>
+                              onUpdateFixture(activeFixture.id, {
+                                useCustomColor: true,
+                                customColor: hex,
+                              })
+                            }
+                            className="h-3.5 w-3.5 rounded border border-white/20 transition-transform hover:scale-110"
+                            style={{ backgroundColor: hex }}
+                          />
+                        ))}
                       </div>
+                    </div>
+                  </div>
 
-                      <div className="flex items-center gap-1 border-l border-slate-800 pl-2">
+                  {/* Lux Threshold & Ground Coverage */}
+                  <div className="space-y-1.5 border-t border-slate-800/70 pt-2">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <label
+                        htmlFor="slider-lux-threshold"
+                        className="text-[11px] font-medium text-slate-300 whitespace-nowrap"
+                      >
+                        Isoline Threshold
+                      </label>
+                      <span className="font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap">
+                        <strong className="text-cyan-300">
+                          {stats.footprintAreaSqM.toLocaleString()} m²
+                        </strong>
+                        {' · '}
+                        <strong className="text-amber-300">
+                          {stats.peakGroundLux >= 100
+                            ? stats.peakGroundLux.toFixed(0)
+                            : stats.peakGroundLux.toFixed(1)}{' '}
+                          lx
+                        </strong>
+                      </span>
+                      <span className="font-mono-tabular text-xs font-semibold text-cyan-400 shrink-0">
+                        {settings.luxThreshold.toFixed(1)} lx
+                      </span>
+                    </div>
+                    <input
+                      id="slider-lux-threshold"
+                      type="range"
+                      min={0.5}
+                      max={50}
+                      step={0.5}
+                      value={settings.luxThreshold}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          luxThreshold: parseFloat(e.target.value),
+                        })
+                      }
+                      className="instrument-slider"
+                    />
+                    <div className="grid grid-cols-6 gap-1 pt-0.5">
+                      {LUX_THRESHOLD_STOPS.map((val) => (
                         <button
+                          key={val}
                           type="button"
-                          onClick={() =>
-                            onUpdateSettings({ showGrid: !settings.showGrid })
-                          }
-                          className={`rounded border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap shrink-0 ${
-                            settings.showGrid
-                              ? 'border-slate-600 bg-slate-800 text-slate-100'
-                              : 'border-slate-800 bg-slate-900 text-slate-400'
+                          onClick={() => onUpdateSettings({ luxThreshold: val })}
+                          className={`rounded border py-0.5 text-[10px] font-mono-tabular transition-colors whitespace-nowrap ${
+                            Math.abs(settings.luxThreshold - val) < 0.05
+                              ? 'border-cyan-500 bg-cyan-500/20 text-cyan-200'
+                              : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200'
                           }`}
                         >
-                          1m Grid
+                          {val} lx
                         </button>
-                        <label className="flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] font-medium text-slate-300 whitespace-nowrap shrink-0">
-                          <span className="text-slate-400">Time:</span>
-                          <select
-                            aria-label="Time of day"
-                            value={settings.ambientMode}
-                            onChange={(e) =>
-                              onUpdateSettings({
-                                ambientMode: e.target.value as ViewportSettings['ambientMode'],
-                              })
-                            }
-                            className="bg-transparent text-slate-100 outline-none cursor-pointer"
-                          >
-                            {TIME_OF_DAY_OPTIONS.map((opt) => (
-                              <option
-                                key={opt.id}
-                                value={opt.id}
-                                className="bg-slate-900 text-slate-100"
-                              >
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                        <label className="flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] font-medium text-slate-300 whitespace-nowrap shrink-0">
-                          <span className="text-slate-400">Weather:</span>
-                          <select
-                            aria-label="Weather"
-                            value={settings.weather}
-                            onChange={(e) =>
-                              onUpdateSettings({
-                                weather: e.target.value as WeatherMode,
-                              })
-                            }
-                            className="bg-transparent text-slate-100 outline-none cursor-pointer"
-                          >
-                            {WEATHER_OPTIONS.map((opt) => (
-                              <option
-                                key={opt.id}
-                                value={opt.id}
-                                className="bg-slate-900 text-slate-100"
-                              >
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                      </div>
+                      ))}
                     </div>
                   </div>
                 </div>
 
-                {/* 360-degree Interactive Light Shield Circle */}
-                <div className="md:col-span-4 flex flex-col">
+                {/* Card 3: 360-degree Interactive Light Shield Dial */}
+                <div className="lg:col-span-4">
                   <LightShieldDial
                     fixture={activeFixture}
                     onChangeMask={(mask) =>
@@ -1307,9 +1310,9 @@ export const ControlDock = memo(function ControlDock({
             )}
 
             {activeTab === 'builder' && (
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-800/80 pb-1.5">
-                  <div className="flex flex-wrap items-center gap-1">
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2">
+                  <div className="flex flex-wrap items-center gap-1 rounded-md border border-slate-800 bg-slate-900/80 p-0.5">
                     {(
                       [
                         'All',
@@ -1323,21 +1326,21 @@ export const ControlDock = memo(function ControlDock({
                         key={filter}
                         type="button"
                         onClick={() => setBuilderFilter(filter)}
-                        className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        className={`rounded px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                           builderFilter === filter
-                            ? 'border-cyan-500/70 bg-cyan-500/15 text-cyan-200'
-                            : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200'
+                            ? 'bg-cyan-500/20 text-cyan-200 ring-1 ring-inset ring-cyan-500/50'
+                            : 'text-slate-400 hover:text-slate-200'
                         }`}
                       >
                         {filter}
                       </button>
                     ))}
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => onSelectBuilderTool(null)}
-                      className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                         builderTool === null
                           ? 'border-amber-500/70 bg-amber-500/15 text-amber-200'
                           : 'border-slate-700 bg-slate-900 text-slate-300 hover:text-white'
@@ -1349,35 +1352,37 @@ export const ControlDock = memo(function ControlDock({
                     <button
                       type="button"
                       onClick={onRotateBuilderTool}
-                      className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-cyan-500/60 hover:text-white whitespace-nowrap shrink-0"
+                      className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:border-cyan-500/60 hover:text-white whitespace-nowrap shrink-0"
                       title="Rotate placement heading 45° (R)"
                     >
                       <RotateCw className="h-3.5 w-3.5 text-cyan-400" />
                       <span className="font-mono-tabular">Rotate ({builderAngleDeg}°)</span>
                     </button>
-                    <button
-                      type="button"
-                      disabled={!hasRemovableSidewalk}
-                      onClick={onRemoveAllSidewalks}
-                      className="flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-300 hover:border-amber-500/50 hover:text-amber-200 disabled:opacity-40 whitespace-nowrap shrink-0"
-                      title="Remove all sidewalks and concrete paths across the map"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      <span>Remove Sidewalks</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={targets.length === 0}
-                      onClick={onClearTargets}
-                      className="flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-400 hover:border-rose-500/50 hover:text-rose-300 disabled:opacity-40 whitespace-nowrap shrink-0"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      <span>Clear ({targets.length})</span>
-                    </button>
+                    <div className="flex items-center gap-1 border-l border-slate-800 pl-1.5">
+                      <button
+                        type="button"
+                        disabled={!hasRemovableSidewalk}
+                        onClick={onRemoveAllSidewalks}
+                        className="flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-300 hover:border-amber-500/50 hover:text-amber-200 disabled:opacity-40 whitespace-nowrap shrink-0"
+                        title="Remove all sidewalks and concrete paths across the map"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>Remove Sidewalks</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={targets.length === 0}
+                        onClick={onClearTargets}
+                        className="flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-400 hover:border-rose-500/50 hover:text-rose-300 disabled:opacity-40 whitespace-nowrap shrink-0"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>Clear ({targets.length})</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
 
-                <div className="space-y-2.5">
+                <div className="space-y-3">
                   {(
                     [
                       'Roads & Paths',
@@ -1394,9 +1399,9 @@ export const ControlDock = memo(function ControlDock({
                           ? rawItems.filter((i) => i.buildingGroup === buildingSubFilter)
                           : rawItems;
                       return (
-                        <div key={category} className="space-y-1">
+                        <div key={category} className="space-y-1.5">
                           <div className="flex flex-wrap items-center justify-between gap-1.5">
-                            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                               {category}
                             </div>
                             {category === 'Buildings & Scenery' && (
@@ -1415,7 +1420,7 @@ export const ControlDock = memo(function ControlDock({
                                     key={sub}
                                     type="button"
                                     onClick={() => setBuildingSubFilter(sub)}
-                                    className={`rounded border px-1.5 py-0.5 text-[10px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                                    className={`rounded border px-2 py-0.5 text-[10px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                                       buildingSubFilter === sub
                                         ? 'border-amber-500/70 bg-amber-500/15 text-amber-200'
                                         : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200'
@@ -1449,24 +1454,24 @@ export const ControlDock = memo(function ControlDock({
                                   onClick={() =>
                                     onSelectBuilderTool(isArmed ? null : item.id)
                                   }
-                                  className={`flex items-start gap-1.5 rounded-lg border p-1.5 text-left transition-colors cursor-grab active:cursor-grabbing ${
+                                  className={`flex items-start gap-2 rounded-lg border p-2 text-left transition-colors cursor-grab active:cursor-grabbing ${
                                     isArmed
                                       ? 'border-cyan-400 bg-cyan-500/15 text-white'
-                                      : 'border-slate-800 bg-slate-900/80 text-slate-200 hover:border-slate-700 hover:bg-slate-900'
+                                      : 'border-slate-800 bg-slate-900/75 text-slate-200 hover:border-slate-700 hover:bg-slate-900'
                                   }`}
                                   title={`Drag onto 3D street or click to place ${item.label}`}
                                 >
-                                    <Icon
-                                      className={`mt-0.5 h-4 w-4 shrink-0 ${
-                                        isArmed
-                                          ? 'text-cyan-300'
-                                          : item.id === 'light'
-                                            ? 'text-amber-400'
-                                            : item.id === 'traffic-light'
-                                              ? 'text-emerald-400'
-                                              : 'text-slate-400'
-                                      }`}
-                                    />
+                                  <Icon
+                                    className={`mt-0.5 h-4 w-4 shrink-0 ${
+                                      isArmed
+                                        ? 'text-cyan-300'
+                                        : item.id === 'light'
+                                          ? 'text-amber-400'
+                                          : item.id === 'traffic-light'
+                                            ? 'text-emerald-400'
+                                            : 'text-slate-400'
+                                    }`}
+                                  />
                                   <div className="min-w-0">
                                     <div className="text-xs font-semibold truncate">
                                       {item.label}
@@ -1487,24 +1492,26 @@ export const ControlDock = memo(function ControlDock({
                 </div>
 
                 <p className="text-[11px] text-slate-400">
-                  Tip: Drag any road, path, building, vehicle, or light pole onto the 176×120m map. Click any road, sidewalk, or object and press <span className="font-mono-tabular text-slate-200">R</span> to rotate 45° or <span className="font-mono-tabular text-slate-200">Del</span> to remove it.
+                  Drag any item onto the 176×120m map or click to arm placement. Press{' '}
+                  <span className="font-mono-tabular text-slate-200">R</span> to rotate 45° or{' '}
+                  <span className="font-mono-tabular text-slate-200">Del</span> to remove selected objects.
                 </p>
               </div>
             )}
 
             {activeTab === 'fixtures' && (
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                {/* Multiple Lights Column */}
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-200">
+                {/* Light Fixtures Card */}
+                <div className="flex flex-col gap-2.5 rounded-lg border border-slate-800/90 bg-slate-950/60 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">
                       Light Fixtures ({fixtures.length})
                     </span>
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => onDuplicateFixture(activeFixture.id)}
-                        className="flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
+                        className="flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
                       >
                         <Copy className="h-3 w-3" />
                         <span>Duplicate</span>
@@ -1512,7 +1519,7 @@ export const ControlDock = memo(function ControlDock({
                       <button
                         type="button"
                         onClick={onAddFixture}
-                        className="flex items-center gap-1 rounded bg-amber-500 px-2 py-0.5 text-[11px] font-semibold text-slate-950 hover:bg-amber-400 whitespace-nowrap shrink-0"
+                        className="flex items-center gap-1 rounded bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 hover:bg-amber-400 whitespace-nowrap shrink-0"
                       >
                         <Plus className="h-3 w-3" />
                         <span>Add Light</span>
@@ -1520,16 +1527,16 @@ export const ControlDock = memo(function ControlDock({
                     </div>
                   </div>
 
-                  <div className="dock-scroll space-y-1 max-h-36 overflow-y-auto pr-1">
+                  <div className="dock-scroll space-y-1 max-h-44 overflow-y-auto pr-1">
                     {fixtures.map((f) => {
                       const isSel = f.id === activeFixture.id;
                       return (
                         <div
                           key={f.id}
-                          className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 ${
+                          className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 ${
                             isSel
                               ? 'border-amber-500/60 bg-amber-500/10'
-                              : 'border-slate-800 bg-slate-900/70'
+                              : 'border-slate-800/90 bg-slate-900/70'
                           }`}
                         >
                           <button
@@ -1589,10 +1596,10 @@ export const ControlDock = memo(function ControlDock({
                   </div>
                 </div>
 
-                {/* Movable Shadow-Casting Targets Column */}
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-slate-200">
+                {/* Scene Objects Card */}
+                <div className="flex flex-col gap-2.5 rounded-lg border border-slate-800/90 bg-slate-950/60 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">
                       Scene Objects ({targets.length})
                     </span>
                     <div className="flex flex-wrap items-center gap-1">
@@ -1618,7 +1625,7 @@ export const ControlDock = memo(function ControlDock({
                     </div>
                   </div>
 
-                  <div className="dock-scroll space-y-1 max-h-36 overflow-y-auto pr-1">
+                  <div className="dock-scroll space-y-1 max-h-44 overflow-y-auto pr-1">
                     {targets.map((t) => {
                       const isSel = t.id === selectedTargetId;
                       const deg =
@@ -1629,10 +1636,10 @@ export const ControlDock = memo(function ControlDock({
                       return (
                         <div
                           key={t.id}
-                          className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 ${
+                          className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 ${
                             isSel
                               ? 'border-cyan-500/60 bg-cyan-500/10'
-                              : 'border-slate-800 bg-slate-900/70'
+                              : 'border-slate-800/90 bg-slate-900/70'
                           }`}
                         >
                           <button
@@ -1644,12 +1651,8 @@ export const ControlDock = memo(function ControlDock({
                             <span className="text-xs font-medium text-slate-100 truncate">
                               {t.label}
                             </span>
-                            {t.routeId === 'Crossing' && (
-                              <span className="rounded border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300 shrink-0">
-                                Crossing
-                              </span>
-                            )}
                             <span className="font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap">
+                              {t.routeId === 'Crossing' ? 'Crossing · ' : ''}
                               {bldgH ? `${bldgH.toFixed(1)}m · ` : ''}({t.position.x.toFixed(1)}, {t.position.z.toFixed(1)}) · {deg}°
                             </span>
                           </button>
@@ -1678,25 +1681,23 @@ export const ControlDock = memo(function ControlDock({
                       );
                     })}
                     {targets.length === 0 && (
-                      <div className="rounded-lg border border-dashed border-slate-800 py-4 text-center text-xs text-slate-500">
+                      <div className="rounded-lg border border-dashed border-slate-800 py-6 text-center text-xs text-slate-500">
                         No objects placed. Use Builder or the quick-add buttons above.
                       </div>
                     )}
                   </div>
-                  <p className="text-[11px] text-slate-400">
-                    Tip: Click any pole, road, sidewalk, building, person, car, or prop in 3D to select, drag, rotate (<span className="font-mono-tabular text-slate-200">R</span>), or delete (<span className="font-mono-tabular text-slate-200">Del</span>).
-                  </p>
                 </div>
               </div>
             )}
 
             {activeTab === 'presets' && (
-              <div className="space-y-2.5">
-                <div>
-                  <div className="mb-1.5 text-xs font-semibold text-slate-300">
+              <div className="space-y-3">
+                {/* Lighting Presets */}
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                     Street Lighting Presets
                   </div>
-                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-5">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
                     {SCENE_PRESETS.map((preset) => {
                       const active = preset.id === activePresetId;
                       return (
@@ -1704,10 +1705,10 @@ export const ControlDock = memo(function ControlDock({
                           key={preset.id}
                           type="button"
                           onClick={() => onApplyPreset(preset.id)}
-                          className={`rounded-lg border p-2 text-left transition-colors ${
+                          className={`rounded-lg border p-2.5 text-left transition-colors ${
                             active
                               ? 'border-amber-500 bg-amber-500/15'
-                              : 'border-slate-800 bg-slate-900/80 hover:border-slate-700 hover:bg-slate-900'
+                              : 'border-slate-800 bg-slate-900/75 hover:border-slate-700 hover:bg-slate-900'
                           }`}
                         >
                           <div className="text-xs font-semibold text-slate-100 truncate">
@@ -1722,103 +1723,119 @@ export const ControlDock = memo(function ControlDock({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2">
-                  <span className="text-xs font-semibold text-slate-300">
-                    Time of Day
-                  </span>
-                  <div className="flex flex-wrap items-center gap-1">
-                    {TIME_OF_DAY_OPTIONS.map((opt) => {
-                      const active = settings.ambientMode === opt.id;
-                      const Icon =
-                        opt.id === 'dawn'
-                          ? Sunrise
-                          : opt.id === 'morning' || opt.id === 'noon'
-                            ? Sun
-                            : opt.id === 'sunset'
-                              ? Sunset
-                              : Moon;
-                      return (
+                {/* Camera Views & Atmosphere */}
+                <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+                  {/* Camera Presets Card */}
+                  <div className="flex flex-col justify-between gap-2 rounded-lg border border-slate-800/90 bg-slate-950/60 p-3 lg:col-span-5">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">
+                      Camera Views
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(
+                        [
+                          { id: 'perspective', label: 'Perspective Street' },
+                          { id: 'top', label: 'Top-Down Footprint' },
+                          { id: 'side', label: 'Side Elevation' },
+                          { id: 'closeup', label: 'Pole Close-Up' },
+                        ] as const
+                      ).map((cam) => (
                         <button
-                          key={opt.id}
+                          key={cam.id}
                           type="button"
-                          onClick={() => onUpdateSettings({ ambientMode: opt.id })}
-                          className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                            active
-                              ? 'border-amber-500 bg-amber-500/20 text-amber-200'
-                              : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-600 hover:bg-slate-800'
-                          }`}
+                          onClick={() => onCameraPreset(cam.id)}
+                          className="rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 transition-colors hover:border-cyan-500/60 hover:bg-slate-800 whitespace-nowrap"
                         >
-                          <Icon className="h-3 w-3" />
-                          <span>{opt.label}</span>
-                          <span className="font-mono-tabular text-[10px] text-slate-400">
-                            {opt.timeLabel}
-                          </span>
+                          {cam.label}
                         </button>
-                      );
-                    })}
+                      ))}
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      {formatMouseButton(controlsConfig.rotateMouseButton)} rotate ·{' '}
+                      {formatMouseButton(controlsConfig.panMouseButton)} pan ·{' '}
+                      {formatKeyCode(controlsConfig.keybinds.moveForward)}/
+                      {formatKeyCode(controlsConfig.keybinds.moveLeft)}/
+                      {formatKeyCode(controlsConfig.keybinds.moveBackward)}/
+                      {formatKeyCode(controlsConfig.keybinds.moveRight)} move · Scroll zoom
+                    </p>
                   </div>
-                </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2">
-                  <span className="text-xs font-semibold text-slate-300">
-                    Weather
-                  </span>
-                  <div className="flex flex-wrap items-center gap-1">
-                    {WEATHER_OPTIONS.map((opt) => {
-                      const active = settings.weather === opt.id;
-                      const Icon =
-                        opt.id === 'clear'
-                          ? settings.ambientMode === 'night' || settings.ambientMode === 'twilight'
-                            ? Moon
-                            : Sun
-                          : opt.id === 'foggy'
-                            ? CloudFog
-                            : opt.id === 'rainy'
-                              ? CloudRain
-                              : opt.id === 'stormy'
-                                ? CloudLightning
-                                : Snowflake;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => onUpdateSettings({ weather: opt.id })}
-                          className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                            active
-                              ? 'border-cyan-500 bg-cyan-500/20 text-cyan-200'
-                              : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-600 hover:bg-slate-800'
-                          }`}
-                        >
-                          <Icon className="h-3 w-3" />
-                          <span>{opt.label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+                  {/* Atmosphere & Time Presets Card */}
+                  <div className="flex flex-col justify-between gap-2.5 rounded-lg border border-slate-800/90 bg-slate-950/60 p-3 lg:col-span-7">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">
+                      Atmosphere & Sky
+                    </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2">
-                  <span className="text-[11px] font-semibold text-slate-300">
-                    Camera: {formatMouseButton(controlsConfig.rotateMouseButton)} rotate · {formatMouseButton(controlsConfig.panMouseButton)} pan · {formatKeyCode(controlsConfig.keybinds.moveForward)}/{formatKeyCode(controlsConfig.keybinds.moveLeft)}/{formatKeyCode(controlsConfig.keybinds.moveBackward)}/{formatKeyCode(controlsConfig.keybinds.moveRight)} move · {formatKeyCode(controlsConfig.keybinds.moveUp)} up · {formatKeyCode(controlsConfig.keybinds.moveDown)} down · Scroll zoom
-                  </span>
-                  <div className="flex flex-wrap items-center gap-1">
-                    {(
-                      [
-                        { id: 'perspective', label: 'Perspective Street' },
-                        { id: 'top', label: 'Top-Down Footprint' },
-                        { id: 'side', label: 'Side Elevation' },
-                        { id: 'closeup', label: 'Pole Close-Up' },
-                      ] as const
-                    ).map((cam) => (
-                      <button
-                        key={cam.id}
-                        type="button"
-                        onClick={() => onCameraPreset(cam.id)}
-                        className="rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition-colors hover:border-cyan-500/60 hover:bg-slate-800 whitespace-nowrap shrink-0"
-                      >
-                        {cam.label}
-                      </button>
-                    ))}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-slate-300">Time Phase</span>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {TIME_OF_DAY_OPTIONS.map((opt) => {
+                          const active = settings.ambientMode === opt.id;
+                          const Icon =
+                            opt.id === 'dawn'
+                              ? Sunrise
+                              : opt.id === 'morning' || opt.id === 'noon'
+                                ? Sun
+                                : opt.id === 'sunset'
+                                  ? Sunset
+                                  : Moon;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => onUpdateSettings({ ambientMode: opt.id })}
+                              className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                                active
+                                  ? 'border-amber-500 bg-amber-500/20 text-amber-200'
+                                  : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-600 hover:bg-slate-800'
+                              }`}
+                            >
+                              <Icon className="h-3 w-3" />
+                              <span>{opt.label}</span>
+                              <span className="font-mono-tabular text-[10px] text-slate-400">
+                                {opt.timeLabel}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/70 pt-2">
+                      <span className="text-xs font-medium text-slate-300">Weather</span>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {WEATHER_OPTIONS.map((opt) => {
+                          const active = settings.weather === opt.id;
+                          const Icon =
+                            opt.id === 'clear'
+                              ? settings.ambientMode === 'night' ||
+                                settings.ambientMode === 'twilight'
+                                ? Moon
+                                : Sun
+                              : opt.id === 'foggy'
+                                ? CloudFog
+                                : opt.id === 'rainy'
+                                  ? CloudRain
+                                  : opt.id === 'stormy'
+                                    ? CloudLightning
+                                    : Snowflake;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => onUpdateSettings({ weather: opt.id })}
+                              className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                                active
+                                  ? 'border-cyan-500 bg-cyan-500/20 text-cyan-200'
+                                  : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-600 hover:bg-slate-800'
+                              }`}
+                            >
+                              <Icon className="h-3 w-3" />
+                              <span>{opt.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>

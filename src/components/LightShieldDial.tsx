@@ -200,26 +200,26 @@ export function LightShieldDial({
     : 0;
 
   return (
-    <div className="flex flex-col justify-between gap-1.5 rounded-lg border border-slate-800/90 bg-slate-950/70 p-2">
+    <div className="flex h-full flex-col justify-between gap-2 rounded-lg border border-slate-800/90 bg-slate-950/60 p-3">
       <div className="flex items-center justify-between gap-1.5">
         <div className="flex items-center gap-1.5">
           {blockedDeg > 0 ? (
-            <Shield className="h-3 w-3 text-rose-400 shrink-0" />
+            <Shield className="h-3.5 w-3.5 text-rose-400 shrink-0" />
           ) : (
-            <ShieldOff className="h-3 w-3 text-slate-400 shrink-0" />
+            <ShieldOff className="h-3.5 w-3.5 text-slate-400 shrink-0" />
           )}
-          <span className="text-[11px] font-medium text-slate-200 whitespace-nowrap">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-300 whitespace-nowrap">
             360° Light Shield
           </span>
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1.5">
           {customCount > 0 && (
-            <span className="rounded bg-cyan-500/15 px-1 py-0.5 font-mono-tabular text-[10px] font-medium text-cyan-300 whitespace-nowrap">
-              {customCount} angled
+            <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono-tabular text-[10px] font-medium text-cyan-300 whitespace-nowrap">
+              {customCount} custom
             </span>
           )}
           <span
-            className={`font-mono-tabular text-[10px] font-semibold whitespace-nowrap ${
+            className={`font-mono-tabular text-[11px] font-semibold whitespace-nowrap ${
               blockedDeg > 0 ? 'text-rose-400' : 'text-cyan-400'
             }`}
           >
@@ -229,13 +229,13 @@ export function LightShieldDial({
       </div>
 
       {/* Ring click mode toggle */}
-      <div className="grid grid-cols-2 gap-1 rounded border border-slate-800 bg-slate-900/90 p-0.5">
+      <div className="grid grid-cols-2 gap-1 rounded-md border border-slate-800 bg-slate-900/90 p-0.5">
         <button
           type="button"
           onClick={() => setDialTool('shield')}
-          className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors whitespace-nowrap ${
+          className={`rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
             dialTool === 'shield'
-              ? 'bg-rose-500/20 text-rose-200 shadow-sm'
+              ? 'bg-rose-500/20 text-rose-200'
               : 'text-slate-400 hover:text-slate-200'
           }`}
         >
@@ -244,9 +244,9 @@ export function LightShieldDial({
         <button
           type="button"
           onClick={() => setDialTool('angle')}
-          className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors whitespace-nowrap ${
+          className={`rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
             dialTool === 'angle'
-              ? 'bg-cyan-500/20 text-cyan-200 shadow-sm'
+              ? 'bg-cyan-500/20 text-cyan-200'
               : 'text-slate-400 hover:text-slate-200'
           }`}
         >
@@ -254,11 +254,11 @@ export function LightShieldDial({
         </button>
       </div>
 
-      <div className="flex items-center justify-center gap-2.5">
+      <div className="flex items-center justify-center gap-3">
         <svg
           ref={svgRef}
           viewBox="-64 -64 128 128"
-          className="h-[92px] w-[92px] shrink-0 cursor-crosshair select-none touch-none"
+          className="h-[98px] w-[98px] shrink-0 cursor-crosshair select-none touch-none"
           aria-label="360 degree light shield dial"
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
@@ -448,11 +448,11 @@ export function LightShieldDial({
           </text>
         </svg>
 
-        <div className="flex flex-col gap-1 min-w-[76px]">
+        <div className="flex flex-col gap-1 min-w-[88px]">
           <button
             type="button"
             onClick={handleShieldBackHalf}
-            className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] font-medium text-slate-200 hover:border-rose-500/60 hover:text-white whitespace-nowrap"
+            className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[10px] font-medium text-slate-200 hover:border-rose-500/60 hover:text-white whitespace-nowrap"
             title="Shield the 180° side behind the luminaire aim"
           >
             Back 180°
@@ -460,7 +460,7 @@ export function LightShieldDial({
           <button
             type="button"
             onClick={() => onChangeMask(mask ^ ALL_SECTORS_MASK)}
-            className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] font-medium text-slate-200 hover:border-cyan-500/60 hover:text-white whitespace-nowrap"
+            className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[10px] font-medium text-slate-200 hover:border-cyan-500/60 hover:text-white whitespace-nowrap"
             title="Invert shielded and open sectors"
           >
             Flip Mask
@@ -469,7 +469,7 @@ export function LightShieldDial({
             type="button"
             disabled={!customAnglesActive}
             onClick={() => onChangeSectorAngles(undefined)}
-            className="rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 text-[10px] font-medium text-slate-400 hover:border-cyan-500/50 hover:text-cyan-200 disabled:opacity-35 whitespace-nowrap"
+            className="rounded border border-slate-800 bg-slate-900 px-2 py-1 text-[10px] font-medium text-slate-400 hover:border-cyan-500/50 hover:text-cyan-200 disabled:opacity-35 whitespace-nowrap"
             title="Reset all shield part beam angles back to fixture Angle Range"
           >
             Reset Angles
@@ -478,7 +478,7 @@ export function LightShieldDial({
             type="button"
             disabled={mask === 0}
             onClick={() => onChangeMask(0)}
-            className="rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 text-[10px] font-medium text-slate-400 hover:border-slate-600 hover:text-slate-200 disabled:opacity-35 whitespace-nowrap"
+            className="rounded border border-slate-800 bg-slate-900 px-2 py-1 text-[10px] font-medium text-slate-400 hover:border-slate-600 hover:text-slate-200 disabled:opacity-35 whitespace-nowrap"
             title="Remove all shields for full 360° output"
           >
             Clear Shields
@@ -487,7 +487,7 @@ export function LightShieldDial({
       </div>
 
       {/* Selected Shield Part Beam Angle Control */}
-      <div className="space-y-1 rounded border border-slate-800/80 bg-slate-900/60 p-1.5">
+      <div className="space-y-1.5 rounded-md border border-slate-800/80 bg-slate-900/60 p-2">
         <div className="flex items-center justify-between gap-1.5">
           <div className="flex items-center gap-1 min-w-0">
             <button
@@ -510,8 +510,8 @@ export function LightShieldDial({
             >
               <ChevronRight className="h-3 w-3" />
             </button>
-            <span className="ml-0.5 text-[11px] font-medium text-slate-300 truncate">
-              Part #{selectedSector + 1} · {formatSectorCompass(selectedSector)}
+            <span className="ml-0.5 text-[11px] font-medium text-slate-200 truncate">
+              #{selectedSector + 1} · {formatSectorCompass(selectedSector)}
             </span>
           </div>
           <div className="flex items-center gap-1 shrink-0">
@@ -546,7 +546,7 @@ export function LightShieldDial({
             htmlFor={`slider-sector-angle-${fixture.id}`}
             className="text-[11px] text-slate-400 whitespace-nowrap"
           >
-            Beam
+            Sector Beam
           </label>
           <input
             id={`slider-sector-angle-${fixture.id}`}
@@ -571,12 +571,6 @@ export function LightShieldDial({
           </span>
         </div>
       </div>
-
-      <p className="text-[10px] leading-tight text-slate-400 truncate">
-        {dialTool === 'angle'
-          ? 'Drag ring sectors to paint beam angle.'
-          : 'Click sector to tune angle; drag to toggle shields.'}
-      </p>
     </div>
   );
 }

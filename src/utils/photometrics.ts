@@ -666,30 +666,30 @@ const CORRIDOR_SCENERY_TARGETS: StreetTarget[] = [
   // --- NORTH OUTER BLOCKS (z: -60.0 .. -43.5) ---
   // Block W-NO (Far West North Outer: x -88..-71)
   { id: 'env-bldg-wno-1', kind: 'building-warehouse', label: 'West Depot Hall A', position: { x: -83.8, z: -56.0 }, rotationY: 0, width: 6.6, length: 5.2, height: 7.4 },
-  { id: 'env-bldg-wno-2', kind: 'building-apartments', label: '1st Ave North Flats', position: { x: -75.2, z: -56.0 }, rotationY: Math.PI / 2, width: 5.4, length: 6.4, height: 13.8 },
+  { id: 'env-bldg-wno-2', kind: 'building-apartments', label: '1st Ave North Flats', position: { x: -75.2, z: -55.8 }, rotationY: Math.PI / 2, width: 6.8, length: 5.4, height: 11.8 },
   { id: 'env-bldg-wno-3', kind: 'building-gas-station', label: 'North Blvd Fuel Station', position: { x: -83.8, z: -48.0 }, rotationY: 0, width: 7.0, length: 5.0, height: 4.6 },
   { id: 'env-bldg-wno-4', kind: 'building-commercial', label: 'North Blvd West Market', position: { x: -75.2, z: -48.0 }, rotationY: 0, width: 6.6, length: 4.8, height: 4.9 },
 
   // Block WM-NO (West-Mid North Outer: x -56..-35)
-  { id: 'env-bldg-wmno-1', kind: 'building-warehouse', label: 'North Logistics Terminal', position: { x: -50.6, z: -56.0 }, rotationY: -Math.PI / 2, width: 5.4, length: 7.4, height: 7.6 },
-  { id: 'env-bldg-wmno-2', kind: 'building-townhouse', label: 'West Central Townhouses', position: { x: -40.4, z: -56.0 }, rotationY: Math.PI / 2, width: 5.2, length: 7.0, height: 8.8 },
+  { id: 'env-bldg-wmno-1', kind: 'building-warehouse', label: 'North Logistics Terminal', position: { x: -50.6, z: -55.8 }, rotationY: -Math.PI / 2, width: 7.4, length: 4.8, height: 5.6 },
+  { id: 'env-bldg-wmno-2', kind: 'building-townhouse', label: 'West Central Townhouses', position: { x: -40.4, z: -55.8 }, rotationY: Math.PI / 2, width: 7.0, length: 5.0, height: 8.8 },
   { id: 'env-bldg-wmno-3', kind: 'building-school', label: 'Westgate Public School', position: { x: -50.6, z: -48.0 }, rotationY: 0, width: 7.8, length: 5.4, height: 8.8 },
   { id: 'env-bldg-wmno-4', kind: 'building-apartments', label: 'North Blvd Park Residences', position: { x: -40.4, z: -48.0 }, rotationY: 0, width: 7.6, length: 5.6, height: 15.2 },
 
   // Block C-NO (Central Civic North Outer: x -20..+20, clear of Roundabout N arm)
-  { id: 'env-bldg-cno-1', kind: 'building-fire-station', label: 'Central Fire Station', position: { x: -10.5, z: -56.8 }, rotationY: -Math.PI / 2, width: 5.4, length: 8.4, height: 7.8 },
-  { id: 'env-bldg-cno-2', kind: 'building-civic', label: 'North Civic Hall', position: { x: 10.5, z: -56.8 }, rotationY: Math.PI / 2, width: 5.4, length: 8.4, height: 10.6 },
+  { id: 'env-bldg-cno-1', kind: 'building-fire-station', label: 'Central Fire Station', position: { x: -11.4, z: -55.8 }, rotationY: -Math.PI / 2, width: 7.4, length: 5.2, height: 6.6 },
+  { id: 'env-bldg-cno-2', kind: 'building-civic', label: 'North Civic Hall', position: { x: 11.4, z: -55.8 }, rotationY: Math.PI / 2, width: 7.8, length: 5.2, height: 8.0 },
   { id: 'env-bldg-6', kind: 'building-cafe', label: 'Roundabout Corner Cafe', position: { x: -13.8, z: -48.8 }, rotationY: 0, width: 5.8, length: 4.8, height: 4.8 },
   { id: 'env-bldg-7', kind: 'building-tall', label: 'Roundabout North-E Plaza', position: { x: 13.8, z: -48.8 }, rotationY: 0, width: 6.8, length: 5.2, height: 13.4 },
 
   // Block EM-NO (East-Mid North Outer: x +35..+56)
-  { id: 'env-bldg-emno-1', kind: 'building-townhouse', label: 'East Central Townhouses', position: { x: 40.4, z: -56.0 }, rotationY: -Math.PI / 2, width: 5.2, length: 7.2, height: 8.8 },
-  { id: 'env-bldg-emno-2', kind: 'building-warehouse', label: 'East Depot Storage', position: { x: 50.6, z: -56.0 }, rotationY: Math.PI / 2, width: 5.4, length: 7.4, height: 7.4 },
+  { id: 'env-bldg-emno-1', kind: 'building-townhouse', label: 'East Central Townhouses', position: { x: 40.4, z: -55.8 }, rotationY: -Math.PI / 2, width: 7.0, length: 5.0, height: 8.8 },
+  { id: 'env-bldg-emno-2', kind: 'building-warehouse', label: 'East Depot Storage', position: { x: 50.6, z: -55.8 }, rotationY: Math.PI / 2, width: 7.4, length: 4.8, height: 5.6 },
   { id: 'env-bldg-emno-3', kind: 'building-apartments', label: 'North Blvd East Commons', position: { x: 40.4, z: -48.0 }, rotationY: 0, width: 7.6, length: 5.4, height: 14.6 },
   { id: 'env-bldg-emno-4', kind: 'building-office', label: '4th Ave Glass Office', position: { x: 50.6, z: -48.0 }, rotationY: 0, width: 7.4, length: 5.4, height: 14.2 },
 
   // Block E-NO (Far East North Outer: x +71..+88)
-  { id: 'env-bldg-eno-1', kind: 'building-tall', label: '4th Ave North Corner', position: { x: 75.2, z: -56.0 }, rotationY: -Math.PI / 2, width: 5.4, length: 6.4, height: 12.2 },
+  { id: 'env-bldg-eno-1', kind: 'building-tall', label: '4th Ave North Corner', position: { x: 75.2, z: -55.8 }, rotationY: -Math.PI / 2, width: 5.8, length: 5.6, height: 12.2 },
   { id: 'env-bldg-eno-2', kind: 'building-warehouse', label: 'Northeast Freight Depot', position: { x: 83.8, z: -56.0 }, rotationY: 0, width: 6.6, length: 5.2, height: 7.2 },
   { id: 'env-bldg-eno-3', kind: 'building-cafe', label: 'North Ave Bakery Cafe', position: { x: 75.2, z: -48.0 }, rotationY: 0, width: 6.0, length: 4.8, height: 4.8 },
   { id: 'env-bldg-eno-4', kind: 'building-small', label: 'Outer East Workshop', position: { x: 83.8, z: -48.0 }, rotationY: 0, width: 6.2, length: 5.0, height: 6.6 },
@@ -762,13 +762,13 @@ const CORRIDOR_SCENERY_TARGETS: StreetTarget[] = [
   { id: 'env-bldg-wso-1', kind: 'building-commercial', label: 'South Blvd West Strip', position: { x: -83.8, z: 48.0 }, rotationY: Math.PI, width: 6.8, length: 4.8, height: 5.0 },
   { id: 'env-bldg-wso-2', kind: 'building-gas-station', label: 'South Blvd Service Station', position: { x: -75.2, z: 48.0 }, rotationY: Math.PI, width: 7.0, length: 5.0, height: 4.6 },
   { id: 'env-bldg-wso-3', kind: 'building-warehouse', label: 'Southwest Freight Hall', position: { x: -83.8, z: 56.0 }, rotationY: 0, width: 6.6, length: 5.2, height: 7.4 },
-  { id: 'env-bldg-sw', kind: 'building-apartments', label: 'Westgate Outer Residences', position: { x: -75.2, z: 56.0 }, rotationY: Math.PI / 2, width: 5.4, length: 6.4, height: 14.6 },
+  { id: 'env-bldg-sw', kind: 'building-apartments', label: 'Westgate Outer Residences', position: { x: -75.2, z: 55.8 }, rotationY: Math.PI / 2, width: 6.8, length: 5.4, height: 11.8 },
 
   // Block WM-SO (West-Mid South Outer: x -56..-35)
   { id: 'env-bldg-ws', kind: 'building-commercial', label: 'South Blvd Retail Plaza', position: { x: -50.6, z: 48.0 }, rotationY: Math.PI, width: 7.8, length: 4.8, height: 5.2 },
   { id: 'env-bldg-wmso-2', kind: 'building-apartments', label: 'South Gate Residences', position: { x: -40.4, z: 48.0 }, rotationY: Math.PI, width: 7.6, length: 5.4, height: 14.8 },
-  { id: 'env-bldg-wmso-3', kind: 'building-warehouse', label: 'South Westside Warehouse', position: { x: -50.6, z: 56.0 }, rotationY: -Math.PI / 2, width: 5.4, length: 7.2, height: 7.4 },
-  { id: 'env-bldg-wmso-4', kind: 'building-townhouse', label: 'West Central Brownstones', position: { x: -40.4, z: 56.0 }, rotationY: Math.PI / 2, width: 5.2, length: 7.2, height: 8.8 },
+  { id: 'env-bldg-wmso-3', kind: 'building-warehouse', label: 'South Westside Warehouse', position: { x: -50.6, z: 55.8 }, rotationY: -Math.PI / 2, width: 7.4, length: 4.8, height: 5.6 },
+  { id: 'env-bldg-wmso-4', kind: 'building-townhouse', label: 'West Central Brownstones', position: { x: -40.4, z: 55.8 }, rotationY: Math.PI / 2, width: 7.0, length: 5.0, height: 8.8 },
 
   // Block C-SO (Central Civic South Outer: x -20..+20, includes South Promenade Parking Lot)
   { id: 'env-bldg-9', kind: 'building-rowhouse', label: 'South District Townhomes', position: { x: -13.8, z: 48.2 }, rotationY: Math.PI, width: 8.4, length: 4.8, height: 8.8 },
@@ -780,13 +780,13 @@ const CORRIDOR_SCENERY_TARGETS: StreetTarget[] = [
   // Block EM-SO (East-Mid South Outer: x +35..+56)
   { id: 'env-bldg-es', kind: 'building-apartments', label: 'South Blvd East Lofts', position: { x: 40.4, z: 48.0 }, rotationY: Math.PI, width: 7.6, length: 5.4, height: 15.0 },
   { id: 'env-bldg-emso-2', kind: 'building-fire-station', label: '4th Ave Fire Station #2', position: { x: 50.6, z: 48.0 }, rotationY: Math.PI, width: 8.0, length: 5.6, height: 7.6 },
-  { id: 'env-bldg-emso-3', kind: 'building-rowhouse', label: 'East Central South Mews', position: { x: 40.4, z: 56.0 }, rotationY: -Math.PI / 2, width: 5.4, length: 7.2, height: 8.4 },
-  { id: 'env-bldg-emso-4', kind: 'building-small', label: 'South East Studio', position: { x: 50.6, z: 56.0 }, rotationY: Math.PI / 2, width: 5.2, length: 6.8, height: 6.8 },
+  { id: 'env-bldg-emso-3', kind: 'building-rowhouse', label: 'East Central South Mews', position: { x: 40.4, z: 55.8 }, rotationY: -Math.PI / 2, width: 7.8, length: 4.0, height: 7.0 },
+  { id: 'env-bldg-emso-4', kind: 'building-small', label: 'South East Studio', position: { x: 50.6, z: 55.8 }, rotationY: Math.PI / 2, width: 6.0, length: 5.6, height: 7.8 },
 
   // Block E-SO (Far East South Outer: x +71..+88)
   { id: 'env-bldg-eso-1', kind: 'building-school', label: 'Eastside Academy', position: { x: 75.2, z: 48.0 }, rotationY: Math.PI, width: 7.2, length: 5.2, height: 8.8 },
   { id: 'env-bldg-se', kind: 'building-commercial', label: '4th Ave East Market', position: { x: 83.8, z: 48.0 }, rotationY: Math.PI, width: 6.8, length: 4.8, height: 5.0 },
-  { id: 'env-bldg-eso-3', kind: 'building-apartments', label: 'Eastgate Outer Residences', position: { x: 75.2, z: 56.0 }, rotationY: -Math.PI / 2, width: 5.4, length: 6.4, height: 14.2 },
+  { id: 'env-bldg-eso-3', kind: 'building-apartments', label: 'Eastgate Outer Residences', position: { x: 75.2, z: 55.8 }, rotationY: -Math.PI / 2, width: 6.8, length: 5.4, height: 11.8 },
   { id: 'env-bldg-eso-4', kind: 'building-warehouse', label: 'Southeast Depot Hall', position: { x: 83.8, z: 56.0 }, rotationY: 0, width: 6.6, length: 5.2, height: 7.4 },
 
   // 6. Symmetrical Street Trees & Park Plazas (clear of all buildings, roads, & parking aprons)
@@ -1207,7 +1207,12 @@ export function generatePedestrianCrossingPath(
 
     const startSide = pedLz <= 0 ? -1 : 1;
     const destSide = -startSide;
-    const laneLx = clamp(pedLx, -1.65, 1.65);
+    const lateralJitter = (Math.random() - 0.5) * 1.1;
+    const laneLx = clamp(
+      Math.abs(pedLx) > 1.85 ? Math.sign(pedLx) * 0.85 + lateralJitter : pedLx + lateralJitter * 0.65,
+      -1.95,
+      1.95,
+    );
 
     const toWorld = (lx: number, lz: number) => ({
       x: Math.round((cw.position.x + lx * cos + lz * sin) * 100) / 100,
