@@ -4,7 +4,10 @@ import {
   formatKeyCode,
   InputControlsConfig,
   KeybindAction,
+  MAX_MOVE_SPEED,
+  MIN_MOVE_SPEED,
   MouseDragButton,
+  MOVE_SPEED_PRESETS,
 } from '../types/lighting';
 
 interface ControlsTabPanelProps {
@@ -163,7 +166,7 @@ export function ControlsTabPanel({
                 htmlFor="ctrl-move-speed"
                 className="text-[11px] font-medium text-slate-300"
               >
-                Movement & Pan Speed
+                Movement & Pan Speed (Keys 1–9)
               </label>
               <span className="font-mono-tabular text-xs font-semibold text-amber-400">
                 {controlsConfig.moveSpeed.toFixed(1)}×
@@ -172,8 +175,8 @@ export function ControlsTabPanel({
             <input
               id="ctrl-move-speed"
               type="range"
-              min={0.4}
-              max={2.5}
+              min={MIN_MOVE_SPEED}
+              max={MAX_MOVE_SPEED}
               step={0.1}
               value={controlsConfig.moveSpeed}
               onChange={(e) =>
@@ -184,6 +187,31 @@ export function ControlsTabPanel({
               }
               className="instrument-slider"
             />
+            <div className="grid grid-cols-9 gap-1 pt-0.5">
+              {MOVE_SPEED_PRESETS.map((spd, idx) => {
+                const active = Math.abs(controlsConfig.moveSpeed - spd) < 0.05;
+                return (
+                  <button
+                    key={spd}
+                    type="button"
+                    onClick={() =>
+                      onUpdateControlsConfig({
+                        ...controlsConfig,
+                        moveSpeed: spd,
+                      })
+                    }
+                    title={`Key ${idx + 1}: ${spd.toFixed(1)}× camera fly & pan speed`}
+                    className={`rounded border py-0.5 font-mono-tabular text-[10px] transition-colors ${
+                      active
+                        ? 'border-amber-400 bg-amber-500/20 text-amber-300 font-semibold'
+                        : 'border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                    }`}
+                  >
+                    {idx + 1}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div className="space-y-1">
@@ -320,7 +348,7 @@ export function ControlsTabPanel({
         </div>
 
         <p className="text-[11px] text-slate-400">
-          Changes save automatically and apply immediately to the 3D viewport. Arrow keys also work when unbound.
+          Changes save automatically and apply immediately to the 3D viewport. Keys 1–9 switch fly speed (0.4×–4.0×); Arrow keys work when unbound.
         </p>
       </div>
     </div>

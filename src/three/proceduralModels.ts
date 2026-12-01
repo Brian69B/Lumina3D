@@ -1,5 +1,11 @@
 import * as THREE from 'three';
-import { BuilderTool, isRoadOrPathKind, SHIELD_SECTORS, TargetKind } from '../types/lighting';
+import {
+  BuilderTool,
+  isBuildingKind,
+  isRoadOrPathKind,
+  SHIELD_SECTORS,
+  TargetKind,
+} from '../types/lighting';
 import {
   clamp,
   degToRad,
@@ -133,6 +139,22 @@ function getSharedRoadSurfaceMat(
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
+}
+
+export function setRoadSurfaceWetness(wetness: number): void {
+  const w = clamp(wetness, 0, 1);
+  for (const [key, mat] of stdMatCache.entries()) {
+    if (key.startsWith('roadSurface:')) {
+      mat.roughness = 0.84 - w * 0.62; // 0.84 dry -> 0.22 slick wet asphalt
+      mat.metalness = 0.04 + w * 0.24;
+    } else if (key === 'parking:asphalt') {
+      mat.roughness = 0.9 - w * 0.66;
+      mat.metalness = 0.02 + w * 0.22;
+    } else if (key === 'road:curb' || key === 'path:edge' || key === 'bike:curb') {
+      mat.roughness = 0.78 - w * 0.42;
+      mat.metalness = 0.06 + w * 0.1;
+    }
+  }
 }
 
 export function disposeObject3DResources(root: THREE.Object3D): void {
@@ -1253,6 +1275,21 @@ export function createStreetTargetGroup(
     'building-civic': { sx: 12.0, sz: 8.2, ringR: 6.4 },
     'building-apartments': { sx: 10.6, sz: 8.4, ringR: 6.0 },
     'building-skyscraper': { sx: 9.4, sz: 7.6, ringR: 5.2 },
+    'building-hospital': { sx: 11.2, sz: 7.8, ringR: 6.1 },
+    'building-fire-station': { sx: 10.2, sz: 7.4, ringR: 5.6 },
+    'building-school': { sx: 11.8, sz: 7.4, ringR: 6.2 },
+    'building-hotel': { sx: 9.0, sz: 7.2, ringR: 5.0 },
+    'building-theater': { sx: 10.0, sz: 7.6, ringR: 5.5 },
+    'building-bank': { sx: 10.4, sz: 7.4, ringR: 5.6 },
+    'building-office': { sx: 9.4, sz: 7.0, ringR: 5.1 },
+    'building-garage': { sx: 11.2, sz: 7.8, ringR: 6.1 },
+    'building-cafe': { sx: 6.2, sz: 5.8, ringR: 3.4 },
+    'building-gas-station': { sx: 10.8, sz: 7.2, ringR: 5.7 },
+    'building-library': { sx: 10.8, sz: 7.2, ringR: 5.7 },
+    'building-townhouse': { sx: 8.2, sz: 6.2, ringR: 4.5 },
+    'building-curtain-tower': { sx: 8.6, sz: 7.4, ringR: 4.9 },
+    'building-supertall': { sx: 9.2, sz: 7.8, ringR: 5.3 },
+    'building-mixed-use': { sx: 9.6, sz: 7.8, ringR: 5.5 },
     tree: { sx: 2.8, sz: 2.8, ringR: 1.35 },
     hedge: { sx: 3.1, sz: 1.5, ringR: 1.45 },
     bench: { sx: 2.6, sz: 1.6, ringR: 1.15 },
@@ -1695,12 +1732,19 @@ export function createStreetTargetGroup(
     headlight.position.set(0.68, 0.86, 0);
     group.add(headlight);
 
+    const tailMat = new THREE.MeshStandardMaterial({
+      color: 0x991b1b,
+      emissive: 0xef4444,
+      emissiveIntensity: 0.55,
+      roughness: 0.25,
+    });
     const taillight = new THREE.Mesh(
       new THREE.BoxGeometry(0.06, 0.08, 0.16),
-      new THREE.MeshStandardMaterial({ color: 0x991b1b, emissive: 0xef4444, emissiveIntensity: 0.55 }),
+      tailMat,
     );
     taillight.position.set(-0.74, 0.72, 0);
     group.add(taillight);
+    group.userData.tailMat = tailMat;
 
     // Full-gear motorcyclist rider seated on bike gripping bars
     const jacketMat = new THREE.MeshStandardMaterial({
@@ -1922,6 +1966,7 @@ export function createStreetTargetGroup(
     const tailBar = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.08, 1.48), tailMat);
     tailBar.position.set(-2.2, 0.66, 0);
     group.add(tailBar);
+    group.userData.tailMat = tailMat;
   } else if (kind === 'van') {
     const paintMat = new THREE.MeshPhysicalMaterial({
       color: customColor ? new THREE.Color(customColor) : 0xcbd5e1,
@@ -2021,12 +2066,14 @@ export function createStreetTargetGroup(
       color: 0x991b1b,
       emissive: 0xef4444,
       emissiveIntensity: 0.5,
+      roughness: 0.25,
     });
     for (const tz of [-0.76, 0.76]) {
       const tail = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.42, 0.16), tailMat);
       tail.position.set(-2.55, 0.95, tz);
       group.add(tail);
     }
+    group.userData.tailMat = tailMat;
   } else if (kind === 'truck') {
     const cabMat = new THREE.MeshPhysicalMaterial({
       color: customColor ? new THREE.Color(customColor) : 0x2b4c7e,
@@ -2129,12 +2176,14 @@ export function createStreetTargetGroup(
       color: 0x991b1b,
       emissive: 0xef4444,
       emissiveIntensity: 0.55,
+      roughness: 0.25,
     });
     for (const tz of [-0.88, 0.88]) {
       const tail = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.16, 0.34), tailMat);
       tail.position.set(-3.38, 0.68, tz);
       group.add(tail);
     }
+    group.userData.tailMat = tailMat;
   } else if (kind === 'bus') {
     const bodyMat = new THREE.MeshPhysicalMaterial({
       color: 0x1e40af,
@@ -2248,12 +2297,14 @@ export function createStreetTargetGroup(
       color: 0x991b1b,
       emissive: 0xef4444,
       emissiveIntensity: 0.55,
+      roughness: 0.25,
     });
     for (const tz of [-0.94, 0.94]) {
       const tail = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.48, 0.18), tailMat);
       tail.position.set(-4.56, 0.96, tz);
       group.add(tail);
     }
+    group.userData.tailMat = tailMat;
   } else if (kind === 'pedestrian') {
     // Deterministic per-person appearance hash so each pedestrian keeps consistent build, skin, hair, trousers & accessories
     let hash = 2166136261;
@@ -2562,7 +2613,7 @@ export function createStreetTargetGroup(
     const mastGeo = getSharedCylinderGeo(0.11, 0.15, 5.45, 14);
     const finialGeo = sharedGeo('tl:finial', () => new THREE.SphereGeometry(0.125, 12, 8));
     const topStubGeo = getSharedCylinderGeo(0.026, 0.034, 0.85, 8);
-    const armGeo = getSharedCylinderGeo(0.068, 0.095, 8.6, 12);
+    const armGeo = getSharedCylinderGeo(0.068, 0.095, 9.0, 12);
     const clampGeo = getSharedCylinderGeo(0.16, 0.16, 0.24, 12);
 
     const headBoxGeo = getSharedBoxGeo(0.36, 1.0, 0.28);
@@ -2686,8 +2737,8 @@ export function createStreetTargetGroup(
       parent.add(cd);
     };
 
-    // 4 intersection corners: SE (0,0), SW (-10.2,0), NW (-10.2,-10.2), NE (0,-10.2)
-    // Each pole connects to 1 single horizontal black cantilever bar over its approach roadway
+    // 4 intersection corners: SE (0,0), SW (-10.9,0), NW (-10.9,-10.9), NE (0,-10.9)
+    // Positioned 0.95m behind the ±4.5m curb corners so turning buses & trucks have generous clearance
     const cornerSpecs: Array<{
       x: number;
       z: number;
@@ -2695,9 +2746,9 @@ export function createStreetTargetGroup(
       bucket: TrafficSignalLensMaterials;
     }> = [
       { x: 0, z: 0, rotY: 0, bucket: signalMaterials.axisZ },
-      { x: -10.2, z: 0, rotY: -Math.PI / 2, bucket: signalMaterials.axisX },
-      { x: -10.2, z: -10.2, rotY: Math.PI, bucket: signalMaterials.axisZ },
-      { x: 0, z: -10.2, rotY: Math.PI / 2, bucket: signalMaterials.axisX },
+      { x: -10.9, z: 0, rotY: -Math.PI / 2, bucket: signalMaterials.axisX },
+      { x: -10.9, z: -10.9, rotY: Math.PI, bucket: signalMaterials.axisZ },
+      { x: 0, z: -10.9, rotY: Math.PI / 2, bucket: signalMaterials.axisX },
     ];
 
     for (const corner of cornerSpecs) {
@@ -2737,37 +2788,26 @@ export function createStreetTargetGroup(
 
       const armBar = new THREE.Mesh(armGeo, blackPoleMat);
       armBar.rotation.z = Math.PI / 2;
-      armBar.position.set(-4.3, 5.42, 0);
+      armBar.position.set(-4.5, 5.42, 0);
       armBar.castShadow = true;
       rig.add(armBar);
 
       // 4 single-sided black arrow heads + central digital countdown facing approaching drivers
       // From approaching driver's left to right: Left <- | Up | Countdown | Up | Right ->
-      addSignalHead(rig, -1.95, 4.9, 0, corner.bucket, 'left', 1.0, false, true);
-      addSignalHead(rig, -3.4, 4.9, 0, corner.bucket, 'up', 1.0, false, true);
-      addCountdownBox(rig, -4.75, 5.42, 0, corner.bucket.countdown);
-      addSignalHead(rig, -6.1, 4.9, 0, corner.bucket, 'up', 1.0, false, true);
-      addSignalHead(rig, -7.8, 4.9, 0, corner.bucket, 'right', 1.0, false, true);
+      addSignalHead(rig, -2.3, 4.9, 0, corner.bucket, 'left', 1.0, false, true);
+      addSignalHead(rig, -3.75, 4.9, 0, corner.bucket, 'up', 1.0, false, true);
+      addCountdownBox(rig, -5.45, 5.42, 0, corner.bucket.countdown);
+      addSignalHead(rig, -6.85, 4.9, 0, corner.bucket, 'up', 1.0, false, true);
+      addSignalHead(rig, -8.25, 4.9, 0, corner.bucket, 'right', 1.0, false, true);
 
-      // Secondary lower post-mounted head (single-sided facing approaching drivers)
-      addSignalHead(rig, 0, 2.9, -0.24, corner.bucket, 'up', 0.82, false, false);
+      // Secondary lower post-mounted head (tucked tightly on pole, clear of turning vehicle roofs)
+      addSignalHead(rig, 0, 3.15, -0.18, corner.bucket, 'up', 0.8, false, false);
 
       group.add(rig);
     }
 
     group.userData.trafficSignalMaterials = signalMaterials;
-  } else if (
-    kind === 'building-kiosk' ||
-    kind === 'building-small' ||
-    kind === 'building-tall' ||
-    kind === 'building-highrise' ||
-    kind === 'building-rowhouse' ||
-    kind === 'building-commercial' ||
-    kind === 'building-warehouse' ||
-    kind === 'building-civic' ||
-    kind === 'building-apartments' ||
-    kind === 'building-skyscraper'
-  ) {
+  } else if (isBuildingKind(kind)) {
     type DoorStyle = 'wood' | 'glass-metal' | 'steel' | 'civic-bronze' | 'artdeco';
     const addBuildingDoor = (
       parent: THREE.Group,
@@ -2796,22 +2836,22 @@ export function createStreetTargetGroup(
 
       const frameMat =
         opts.style === 'civic-bronze' || opts.style === 'artdeco'
-          ? getSharedStdMat('bdoor:frameBronze', { color: 0x4b3d2b, roughness: 0.42, metalness: 0.65 })
+          ? getSharedStdMat('bdoor:frameBronze', { color: 0x6b563a, roughness: 0.36, metalness: 0.68 })
           : opts.style === 'wood'
-            ? getSharedStdMat('bdoor:frameStone', { color: 0x2f343d, roughness: 0.72, metalness: 0.15 })
-            : getSharedStdMat('bdoor:frameDark', { color: 0x161d29, roughness: 0.44, metalness: 0.58 });
+            ? getSharedStdMat('bdoor:frameStone', { color: 0x475569, roughness: 0.55, metalness: 0.35 })
+            : getSharedStdMat('bdoor:frameAlum', { color: 0x475569, roughness: 0.36, metalness: 0.68 });
 
       const hardwareMat =
         opts.style === 'wood' || opts.style === 'civic-bronze' || opts.style === 'artdeco'
           ? getSharedStdMat('bdoor:brass', { color: 0xd4a853, roughness: 0.24, metalness: 0.88 })
-          : getSharedStdMat('bdoor:chrome', { color: 0xcbd5e1, roughness: 0.22, metalness: 0.9 });
+          : getSharedStdMat('bdoor:chrome', { color: 0xe2e8f0, roughness: 0.2, metalness: 0.92 });
 
       const glassMatDoor = getSharedStdMat(`bdoor:glass:${opts.style}`, {
-        color: 0x0e1a2b,
-        emissive: opts.style === 'steel' ? 0xfef3c7 : 0xfde68a,
-        emissiveIntensity: opts.style === 'steel' ? 0.12 : 0.28,
-        roughness: 0.09,
-        metalness: 0.86,
+        color: 0x162b46,
+        emissive: 0xfef3c7,
+        emissiveIntensity: 0.36,
+        roughness: 0.06,
+        metalness: 0.84,
       });
 
       const leafHex =
@@ -2997,24 +3037,15 @@ export function createStreetTargetGroup(
       frontGlass.position.set(-0.68, 1.52, 1.83);
       bodyGroup.add(frontGlass);
 
-      // Front cafe glazed entry door + rear service door
+      // Front cafe single glazed entry door
       addBuildingDoor(bodyGroup, {
         x: 0.88,
         y: 0.35,
         z: 1.83,
-        width: 0.96,
+        width: 0.98,
         height: 2.15,
         style: 'glass-metal',
         hasStep: true,
-      });
-      addBuildingDoor(bodyGroup, {
-        x: 0,
-        y: 0.35,
-        z: -1.83,
-        rotY: Math.PI,
-        width: 0.86,
-        height: 2.05,
-        style: 'steel',
       });
 
       const canopy = new THREE.Mesh(getSharedBoxGeo(4.28, 0.24, 4.42), roofMat);
@@ -3061,20 +3092,9 @@ export function createStreetTargetGroup(
         x: 1.08,
         y: 0.55,
         z: 2.19,
-        width: 0.96,
-        height: 1.96,
-        style: 'wood',
-        hasStep: true,
-        leafColorHex: 0x7c2d12,
-      });
-      addBuildingDoor(bodyGroup, {
-        x: 0,
-        y: 0.55,
-        z: -2.19,
-        rotY: Math.PI,
-        width: 0.92,
-        height: 2.05,
-        style: 'wood',
+        width: 0.98,
+        height: 1.98,
+        style: 'glass-metal',
         hasStep: true,
       });
 
@@ -3118,7 +3138,7 @@ export function createStreetTargetGroup(
       lobby.receiveShadow = true;
       bodyGroup.add(lobby);
 
-      // Front & rear glazed double lobby portals
+      // Front glazed double lobby portal
       addBuildingDoor(bodyGroup, {
         x: 0,
         y: 0,
@@ -3128,17 +3148,6 @@ export function createStreetTargetGroup(
         style: 'glass-metal',
         doubleLeaf: true,
         hasCanopy: true,
-        hasStep: true,
-      });
-      addBuildingDoor(bodyGroup, {
-        x: 0,
-        y: 0,
-        z: -2.68,
-        rotY: Math.PI,
-        width: 1.75,
-        height: 2.05,
-        style: 'glass-metal',
-        doubleLeaf: true,
         hasStep: true,
       });
 
@@ -3183,7 +3192,7 @@ export function createStreetTargetGroup(
       podium.receiveShadow = true;
       bodyGroup.add(podium);
 
-      // Main & rear high-rise glass lobby entrances
+      // Main high-rise double glass lobby entrance
       addBuildingDoor(bodyGroup, {
         x: 0,
         y: 0,
@@ -3193,17 +3202,6 @@ export function createStreetTargetGroup(
         style: 'glass-metal',
         doubleLeaf: true,
         hasCanopy: true,
-        hasStep: true,
-      });
-      addBuildingDoor(bodyGroup, {
-        x: 0,
-        y: 0,
-        z: -2.95,
-        rotY: Math.PI,
-        width: 1.95,
-        height: 2.4,
-        style: 'glass-metal',
-        doubleLeaf: true,
         hasStep: true,
       });
 
@@ -3240,7 +3238,6 @@ export function createStreetTargetGroup(
       let hIdx = 0;
       for (let i = 0; i < id.length; i++) hIdx = (hIdx * 31 + id.charCodeAt(i)) >>> 0;
       const bayPalettes = [0x7c3f34, 0x855a44, 0x5c473e, 0x6c4c48, 0x475569];
-      const doorPalettes = [0x2a1810, 0x1e3a2f, 0x1e293b, 0x5c231c, 0x3b2f26];
       const stoneMat = getSharedStdMat('brh:stone', { color: 0x3b3836, roughness: 0.88, metalness: 0.06 });
       const trimMat = getSharedStdMat('brh:trim', { color: 0x9ca3af, roughness: 0.72, metalness: 0.08 });
       const roofMat = getSharedStdMat('brh:roof', { color: 0x1e2430, roughness: 0.68, metalness: 0.2 });
@@ -3258,7 +3255,6 @@ export function createStreetTargetGroup(
         const bx = bayXs[b];
         const bh = bayHeights[b];
         const cHex = bayPalettes[(hIdx + b) % bayPalettes.length];
-        const doorHex = doorPalettes[(hIdx + b) % doorPalettes.length];
         const wallMat = getSharedStdMat(`brh:wall:${cHex}`, { color: cHex, roughness: 0.84, metalness: 0.04 });
 
         const plinth = new THREE.Mesh(getSharedBoxGeo(3.06, 0.75, 4.55), stoneMat);
@@ -3273,32 +3269,23 @@ export function createStreetTargetGroup(
         bayBody.receiveShadow = true;
         bodyGroup.add(bayBody);
 
-        // Front stoop, entry steps, & brownstone doorway
-        const stoop = new THREE.Mesh(getSharedBoxGeo(1.15, 0.55, 0.8), stoneMat);
-        stoop.position.set(bx - 0.65, 0.275, 2.45);
-        stoop.castShadow = true;
-        bodyGroup.add(stoop);
+        // Single central stoop & main glass entry door on center bay
+        if (b === 1) {
+          const stoop = new THREE.Mesh(getSharedBoxGeo(1.22, 0.55, 0.8), stoneMat);
+          stoop.position.set(bx - 0.65, 0.275, 2.45);
+          stoop.castShadow = true;
+          bodyGroup.add(stoop);
 
-        addBuildingDoor(bodyGroup, {
-          x: bx - 0.65,
-          y: 0.55,
-          z: 2.19,
-          width: 0.94,
-          height: 2.02,
-          style: 'wood',
-          hasCanopy: true,
-          leafColorHex: doorHex,
-        });
-        addBuildingDoor(bodyGroup, {
-          x: bx - 0.65,
-          y: 0.75,
-          z: -2.19,
-          rotY: Math.PI,
-          width: 0.88,
-          height: 1.96,
-          style: 'wood',
-          leafColorHex: doorHex,
-        });
+          addBuildingDoor(bodyGroup, {
+            x: bx - 0.65,
+            y: 0.55,
+            z: 2.19,
+            width: 1.02,
+            height: 2.04,
+            style: 'glass-metal',
+            hasCanopy: true,
+          });
+        }
 
         const cornice = new THREE.Mesh(getSharedBoxGeo(3.14, 0.28, 4.55), trimMat);
         cornice.position.set(bx, bh + 0.12, 0.04);
@@ -3311,11 +3298,11 @@ export function createStreetTargetGroup(
         roofSlope.castShadow = true;
         bodyGroup.add(roofSlope);
 
-        // Windows on 2 upper tiers + ground parlor right side
+        // Windows on 2 upper tiers + ground parlor
         for (const wy of [1.85, 3.85, 5.65]) {
           if (wy > bh - 0.4) continue;
           for (const wxOff of [-0.68, 0.68]) {
-            if (wy === 1.85 && wxOff < 0) continue;
+            if (b === 1 && wy === 1.85 && wxOff < 0) continue;
             const wF = new THREE.Mesh(getSharedBoxGeo(0.68, 1.12, 0.08), glassMat);
             wF.position.set(bx + wxOff, wy, 2.19);
             bodyGroup.add(wF);
@@ -3355,38 +3342,29 @@ export function createStreetTargetGroup(
       core.receiveShadow = true;
       bodyGroup.add(core);
 
-      // 3 wide retail storefront bays + glass entry doors
+      // 3 wide retail storefront display bays with 1 central double glass entry door
       for (const sx of [-3.3, 0, 3.3]) {
-        const bayGlass = new THREE.Mesh(getSharedBoxGeo(1.55, 2.45, 0.1), glassMat);
-        bayGlass.position.set(sx - 0.55, 1.6, 2.06);
-        bodyGroup.add(bayGlass);
-
-        addBuildingDoor(bodyGroup, {
-          x: sx + 0.78,
-          y: 0.3,
-          z: 2.07,
-          width: 0.98,
-          height: 2.25,
-          style: 'glass-metal',
-          hasStep: true,
-        });
+        if (sx === 0) {
+          addBuildingDoor(bodyGroup, {
+            x: 0,
+            y: 0.3,
+            z: 2.07,
+            width: 1.95,
+            height: 2.25,
+            style: 'glass-metal',
+            doubleLeaf: true,
+            hasStep: true,
+          });
+        } else {
+          const bayGlass = new THREE.Mesh(getSharedBoxGeo(2.55, 2.45, 0.1), glassMat);
+          bayGlass.position.set(sx, 1.6, 2.06);
+          bodyGroup.add(bayGlass);
+        }
 
         const signPanel = new THREE.Mesh(getSharedBoxGeo(2.5, 0.42, 0.12), woodMat);
         signPanel.position.set(sx, 3.45, 2.1);
         bodyGroup.add(signPanel);
       }
-
-      // Rear service exit door
-      addBuildingDoor(bodyGroup, {
-        x: 2.4,
-        y: 0.3,
-        z: -2.26,
-        rotY: Math.PI,
-        width: 0.95,
-        height: 2.15,
-        style: 'steel',
-        hasStep: true,
-      });
 
       // Overhanging cantilevered canopy
       const canopy = new THREE.Mesh(getSharedBoxGeo(10.6, 0.22, 1.35), woodMat);
@@ -3441,7 +3419,7 @@ export function createStreetTargetGroup(
         bodyGroup.add(pilaster);
       }
 
-      // Loading dock bays on front + front & rear steel personnel doors
+      // Loading dock bays on front + single front glass office door
       for (const dx of [-3.1, 0]) {
         const dock = new THREE.Mesh(getSharedBoxGeo(2.3, 2.8, 0.14), doorMat);
         dock.position.set(dx, 1.95, 3.02);
@@ -3451,20 +3429,9 @@ export function createStreetTargetGroup(
         x: 3.1,
         y: 0.55,
         z: 3.02,
-        width: 1.05,
+        width: 1.08,
         height: 2.2,
-        style: 'steel',
-        hasCanopy: true,
-        hasStep: true,
-      });
-      addBuildingDoor(bodyGroup, {
-        x: -3.1,
-        y: 0.55,
-        z: -3.02,
-        rotY: Math.PI,
-        width: 1.0,
-        height: 2.15,
-        style: 'steel',
+        style: 'glass-metal',
         hasCanopy: true,
         hasStep: true,
       });
@@ -3529,26 +3496,16 @@ export function createStreetTargetGroup(
       hall.receiveShadow = true;
       bodyGroup.add(hall);
 
-      // Grand front & rear bronze civic double portals
+      // Grand front double glass civic portal
       addBuildingDoor(bodyGroup, {
         x: 0,
         y: 0.84,
         z: 2.11,
-        width: 1.48,
+        width: 1.65,
         height: 2.6,
-        style: 'civic-bronze',
+        style: 'glass-metal',
         doubleLeaf: true,
         hasCanopy: true,
-      });
-      addBuildingDoor(bodyGroup, {
-        x: 0,
-        y: 0.84,
-        z: -2.81,
-        rotY: Math.PI,
-        width: 1.35,
-        height: 2.4,
-        style: 'civic-bronze',
-        doubleLeaf: true,
       });
 
       // Front classical colonnade pillars
@@ -3623,7 +3580,7 @@ export function createStreetTargetGroup(
       podium.receiveShadow = true;
       bodyGroup.add(podium);
 
-      // Front main apartment lobby double door, side retail door, & rear entrance
+      // Front main apartment lobby double glass door
       addBuildingDoor(bodyGroup, {
         x: 1.9,
         y: 0,
@@ -3633,26 +3590,6 @@ export function createStreetTargetGroup(
         style: 'glass-metal',
         doubleLeaf: true,
         hasCanopy: true,
-        hasStep: true,
-      });
-      addBuildingDoor(bodyGroup, {
-        x: -2.3,
-        y: 0,
-        z: 3.41,
-        width: 1.05,
-        height: 2.15,
-        style: 'glass-metal',
-        hasStep: true,
-      });
-      addBuildingDoor(bodyGroup, {
-        x: 0,
-        y: 0,
-        z: -3.41,
-        rotY: Math.PI,
-        width: 1.65,
-        height: 2.18,
-        style: 'glass-metal',
-        doubleLeaf: true,
         hasStep: true,
       });
 
@@ -3729,38 +3666,16 @@ export function createStreetTargetGroup(
       podium.receiveShadow = true;
       bodyGroup.add(podium);
 
-      // Grand front Art-Deco portal + Avenue side & rear entrances
+      // Grand front double glass skyscraper lobby portal
       addBuildingDoor(bodyGroup, {
         x: 0,
         y: 0,
         z: 3.11,
         width: 2.55,
         height: 3.1,
-        style: 'artdeco',
+        style: 'glass-metal',
         doubleLeaf: true,
         hasCanopy: true,
-        hasStep: true,
-      });
-      addBuildingDoor(bodyGroup, {
-        x: 3.91,
-        y: 0,
-        z: 0,
-        rotY: Math.PI / 2,
-        width: 1.85,
-        height: 2.85,
-        style: 'artdeco',
-        doubleLeaf: true,
-        hasCanopy: true,
-      });
-      addBuildingDoor(bodyGroup, {
-        x: 0,
-        y: 0,
-        z: -3.11,
-        rotY: Math.PI,
-        width: 2.1,
-        height: 2.85,
-        style: 'artdeco',
-        doubleLeaf: true,
         hasStep: true,
       });
 
@@ -3800,6 +3715,1184 @@ export function createStreetTargetGroup(
       spire.position.y = 28.5;
       spire.castShadow = true;
       bodyGroup.add(spire);
+    } else if (kind === 'building-hospital') {
+      // Medical Center / Hospital (9.6m W x 6.4m D x 15.8m H)
+      const bodyGroup = new THREE.Group();
+      bodyGroup.name = 'buildingBody';
+      group.userData.buildingBody = bodyGroup;
+      group.add(bodyGroup);
+
+      const baseMat = getSharedStdMat('bhosp:base', { color: 0x334155, roughness: 0.78, metalness: 0.14 });
+      const wallMat = getSharedStdMat('bhosp:wall', { color: 0xcbd5e1, roughness: 0.74, metalness: 0.06 });
+      const trimMat = getSharedStdMat('bhosp:trim', { color: 0x1e293b, roughness: 0.45, metalness: 0.45 });
+      const glassMat = getSharedStdMat('bhosp:glass', {
+        color: 0x0f2744,
+        emissive: 0xbae6fd,
+        emissiveIntensity: 0.24,
+        roughness: 0.08,
+        metalness: 0.88,
+      });
+      const redCrossMat = getSharedStdMat('bhosp:cross', {
+        color: 0xdc2626,
+        emissive: 0xef4444,
+        emissiveIntensity: 0.75,
+        roughness: 0.35,
+        metalness: 0.15,
+      });
+
+      const plinth = new THREE.Mesh(getSharedBoxGeo(9.6, 0.36, 6.4), baseMat);
+      plinth.position.y = 0.18;
+      plinth.castShadow = true;
+      plinth.receiveShadow = true;
+      bodyGroup.add(plinth);
+
+      // Ground emergency & diagnostic podium
+      const podium = new THREE.Mesh(getSharedBoxGeo(9.4, 3.0, 6.1), baseMat);
+      podium.position.y = 1.86;
+      podium.castShadow = true;
+      podium.receiveShadow = true;
+      bodyGroup.add(podium);
+
+      // Ambulance bay & glazed emergency canopy on front
+      const canopy = new THREE.Mesh(getSharedBoxGeo(4.4, 0.22, 1.45), trimMat);
+      canopy.position.set(0, 3.05, 3.55);
+      canopy.castShadow = true;
+      bodyGroup.add(canopy);
+
+      const pillarGeo = getSharedCylinderGeo(0.11, 0.12, 2.7, 10);
+      for (const px of [-1.85, 1.85]) {
+        const col = new THREE.Mesh(pillarGeo, trimMat);
+        col.position.set(px, 1.65, 4.1);
+        col.castShadow = true;
+        bodyGroup.add(col);
+      }
+
+      addBuildingDoor(bodyGroup, {
+        x: 0,
+        y: 0.36,
+        z: 3.06,
+        width: 2.3,
+        height: 2.45,
+        style: 'glass-metal',
+        doubleLeaf: true,
+        hasStep: true,
+      });
+
+      // Illuminated Emergency red cross sign over canopy
+      const crossH = new THREE.Mesh(getSharedBoxGeo(0.95, 0.28, 0.12), redCrossMat);
+      crossH.position.set(0, 3.45, 3.14);
+      bodyGroup.add(crossH);
+      const crossV = new THREE.Mesh(getSharedBoxGeo(0.28, 0.95, 0.12), redCrossMat);
+      crossV.position.set(0, 3.45, 3.14);
+      bodyGroup.add(crossV);
+
+      // Clinical main patient bed tower (two flanking wings + central atrium glass core)
+      const mainTower = new THREE.Mesh(getSharedBoxGeo(8.8, 10.8, 5.2), wallMat);
+      mainTower.position.y = 8.76;
+      mainTower.castShadow = true;
+      mainTower.receiveShadow = true;
+      bodyGroup.add(mainTower);
+
+      const atriumSpine = new THREE.Mesh(getSharedBoxGeo(2.4, 10.6, 5.45), glassMat);
+      atriumSpine.position.y = 8.76;
+      bodyGroup.add(atriumSpine);
+
+      for (const fy of [5.2, 7.6, 10.0, 12.4]) {
+        const band = new THREE.Mesh(getSharedBoxGeo(8.92, 1.05, 5.3), glassMat);
+        band.position.y = fy;
+        bodyGroup.add(band);
+      }
+
+      // Penthouse mechanical bay & rooftop helipad H-ring
+      const mech = new THREE.Mesh(getSharedBoxGeo(4.2, 1.4, 3.2), trimMat);
+      mech.position.set(-1.9, 14.86, -0.3);
+      mech.castShadow = true;
+      bodyGroup.add(mech);
+
+      const heliPad = new THREE.Mesh(getSharedCylinderGeo(1.75, 1.85, 0.22, 18), baseMat);
+      heliPad.position.set(2.1, 14.27, 0.2);
+      heliPad.castShadow = true;
+      bodyGroup.add(heliPad);
+
+      const heliCross = new THREE.Mesh(getSharedBoxGeo(1.3, 0.05, 0.22), redCrossMat);
+      heliCross.position.set(2.1, 14.4, 0.2);
+      bodyGroup.add(heliCross);
+      const heliCross2 = new THREE.Mesh(getSharedBoxGeo(0.22, 0.05, 1.3), redCrossMat);
+      heliCross2.position.set(2.1, 14.4, 0.2);
+      bodyGroup.add(heliCross2);
+    } else if (kind === 'building-fire-station') {
+      // Municipal Fire Station (8.6m W x 6.0m D x 7.6m H)
+      const bodyGroup = new THREE.Group();
+      bodyGroup.name = 'buildingBody';
+      group.userData.buildingBody = bodyGroup;
+      group.add(bodyGroup);
+
+      const brickMat = getSharedStdMat('bfs:brick', { color: 0x8b342a, roughness: 0.86, metalness: 0.04 });
+      const stoneMat = getSharedStdMat('bfs:stone', { color: 0x475569, roughness: 0.78, metalness: 0.1 });
+      const bayRedMat = getSharedStdMat('bfs:bayRed', { color: 0xb91c1c, roughness: 0.42, metalness: 0.25 });
+      const trimMat = getSharedStdMat('bfs:trim', { color: 0x1e293b, roughness: 0.48, metalness: 0.52 });
+      const glassMat = getSharedStdMat('bfs:glass', {
+        color: 0x17253b,
+        emissive: 0xfef08a,
+        emissiveIntensity: 0.24,
+        roughness: 0.12,
+        metalness: 0.8,
+      });
+      const sirenMat = getSharedStdMat('bfs:siren', {
+        color: 0xef4444,
+        emissive: 0xef4444,
+        emissiveIntensity: 0.8,
+        roughness: 0.22,
+        metalness: 0.2,
+      });
+
+      const apron = new THREE.Mesh(getSharedBoxGeo(8.6, 0.28, 6.0), stoneMat);
+      apron.position.y = 0.14;
+      apron.castShadow = true;
+      apron.receiveShadow = true;
+      bodyGroup.add(apron);
+
+      const stationHall = new THREE.Mesh(getSharedBoxGeo(8.2, 5.2, 5.5), brickMat);
+      stationHall.position.set(0, 2.88, -0.05);
+      stationHall.castShadow = true;
+      stationHall.receiveShadow = true;
+      bodyGroup.add(stationHall);
+
+      // Twin apparatus truck bays in fire-engine red + upper glass panels
+      for (const bx of [-2.45, 0.15]) {
+        const surround = new THREE.Mesh(getSharedBoxGeo(2.25, 3.25, 0.16), stoneMat);
+        surround.position.set(bx, 1.9, 2.74);
+        bodyGroup.add(surround);
+
+        const bayDoor = new THREE.Mesh(getSharedBoxGeo(1.98, 2.95, 0.18), bayRedMat);
+        bayDoor.position.set(bx, 1.76, 2.76);
+        bodyGroup.add(bayDoor);
+
+        const bayWin = new THREE.Mesh(getSharedBoxGeo(1.65, 0.58, 0.2), glassMat);
+        bayWin.position.set(bx, 2.45, 2.77);
+        bodyGroup.add(bayWin);
+
+        const beacon = new THREE.Mesh(getSharedCylinderGeo(0.1, 0.12, 0.18, 10), sirenMat);
+        beacon.position.set(bx, 3.7, 2.82);
+        bodyGroup.add(beacon);
+      }
+
+      // Crew dispatch side entrance door facing +Z
+      addBuildingDoor(bodyGroup, {
+        x: 2.75,
+        y: 0.28,
+        z: 2.72,
+        width: 1.15,
+        height: 2.2,
+        style: 'steel',
+        hasCanopy: true,
+        hasStep: true,
+      });
+
+      // Crew dorm second-story windows
+      for (const wx of [-2.45, 0.15, 2.75]) {
+        const uWin = new THREE.Mesh(getSharedBoxGeo(1.3, 1.05, 0.1), glassMat);
+        uWin.position.set(wx, 4.45, 2.72);
+        bodyGroup.add(uWin);
+      }
+
+      const cornice = new THREE.Mesh(getSharedBoxGeo(8.5, 0.34, 5.8), trimMat);
+      cornice.position.set(0, 5.65, -0.05);
+      cornice.castShadow = true;
+      bodyGroup.add(cornice);
+
+      // Hose-drying & watchtower rising on right wing (to 7.6m)
+      const tower = new THREE.Mesh(getSharedBoxGeo(2.0, 2.1, 2.0), brickMat);
+      tower.position.set(2.8, 6.65, -1.2);
+      tower.castShadow = true;
+      bodyGroup.add(tower);
+
+      const towerCap = new THREE.Mesh(getSharedBoxGeo(2.25, 0.28, 2.25), trimMat);
+      towerCap.position.set(2.8, 7.62, -1.2);
+      towerCap.castShadow = true;
+      bodyGroup.add(towerCap);
+    } else if (kind === 'building-school') {
+      // Public School / Academy (10.2m W x 6.0m D x 8.8m H)
+      const bodyGroup = new THREE.Group();
+      bodyGroup.name = 'buildingBody';
+      group.userData.buildingBody = bodyGroup;
+      group.add(bodyGroup);
+
+      const stoneMat = getSharedStdMat('bsch:stone', { color: 0x7c7870, roughness: 0.85, metalness: 0.05 });
+      const brickMat = getSharedStdMat('bsch:brick', { color: 0x9a4d3c, roughness: 0.84, metalness: 0.04 });
+      const roofMat = getSharedStdMat('bsch:roof', { color: 0x263244, roughness: 0.6, metalness: 0.25 });
+      const glassMat = getSharedStdMat('bsch:glass', {
+        color: 0x17253b,
+        emissive: 0xfef3c7,
+        emissiveIntensity: 0.18,
+        roughness: 0.12,
+        metalness: 0.8,
+      });
+      const clockMat = getSharedStdMat('bsch:clock', {
+        color: 0xf8fafc,
+        emissive: 0xfef9c3,
+        emissiveIntensity: 0.35,
+        roughness: 0.3,
+        metalness: 0.1,
+      });
+
+      const base = new THREE.Mesh(getSharedBoxGeo(10.2, 0.52, 6.0), stoneMat);
+      base.position.y = 0.26;
+      base.castShadow = true;
+      base.receiveShadow = true;
+      bodyGroup.add(base);
+
+      const body = new THREE.Mesh(getSharedBoxGeo(9.8, 5.8, 5.4), brickMat);
+      body.position.set(0, 3.42, -0.1);
+      body.castShadow = true;
+      body.receiveShadow = true;
+      bodyGroup.add(body);
+
+      // Central stone entrance projection & portico
+      const centerPavilion = new THREE.Mesh(getSharedBoxGeo(3.2, 6.1, 5.72), stoneMat);
+      centerPavilion.position.set(0, 3.55, 0.0);
+      centerPavilion.castShadow = true;
+      bodyGroup.add(centerPavilion);
+
+      addBuildingDoor(bodyGroup, {
+        x: 0,
+        y: 0.52,
+        z: 2.86,
+        width: 2.1,
+        height: 2.45,
+        style: 'civic-bronze',
+        doubleLeaf: true,
+        hasCanopy: true,
+      });
+
+      // Rhythmic classroom window bays on both wings
+      for (const wy of [1.85, 4.35]) {
+        for (const wx of [-3.75, -2.5, 2.5, 3.75]) {
+          const wF = new THREE.Mesh(getSharedBoxGeo(0.86, 1.4, 0.1), glassMat);
+          wF.position.set(wx, wy, 2.62);
+          bodyGroup.add(wF);
+          const wB = new THREE.Mesh(getSharedBoxGeo(0.86, 1.4, 0.1), glassMat);
+          wB.position.set(wx, wy, -2.82);
+          bodyGroup.add(wB);
+        }
+      }
+
+      const cornice = new THREE.Mesh(getSharedBoxGeo(10.1, 0.34, 5.75), stoneMat);
+      cornice.position.set(0, 6.45, -0.05);
+      cornice.castShadow = true;
+      bodyGroup.add(cornice);
+
+      const roof = new THREE.Mesh(getSharedBoxGeo(9.4, 0.72, 4.9), roofMat);
+      roof.position.set(0, 6.98, -0.1);
+      roof.castShadow = true;
+      bodyGroup.add(roof);
+
+      // Clock & bell cupola (up to 8.8m)
+      const cupola = new THREE.Mesh(getSharedBoxGeo(1.7, 1.25, 1.7), stoneMat);
+      cupola.position.set(0, 7.9, 0.05);
+      cupola.castShadow = true;
+      bodyGroup.add(cupola);
+
+      const clockAssembly = new THREE.Group();
+      clockAssembly.position.set(0, 7.95, 0.91);
+      const clockRim = new THREE.Mesh(getSharedCylinderGeo(0.47, 0.47, 0.08, 32), roofMat);
+      clockRim.rotation.x = Math.PI / 2;
+      clockAssembly.add(clockRim);
+
+      const clockFace = new THREE.Mesh(getSharedCylinderGeo(0.41, 0.41, 0.11, 32), clockMat);
+      clockFace.rotation.x = Math.PI / 2;
+      clockAssembly.add(clockFace);
+
+      const hourHand = new THREE.Mesh(getSharedBoxGeo(0.042, 0.22, 0.025), roofMat);
+      hourHand.position.set(0, 0.09, 0.062);
+      clockAssembly.add(hourHand);
+
+      const minuteHand = new THREE.Mesh(getSharedBoxGeo(0.28, 0.036, 0.025), roofMat);
+      minuteHand.position.set(0.11, 0.0, 0.066);
+      clockAssembly.add(minuteHand);
+
+      bodyGroup.add(clockAssembly);
+      group.userData.clockAssembly = clockAssembly;
+
+      const spireCap = new THREE.Mesh(getSharedCylinderGeo(0.05, 0.85, 0.9, 4), roofMat);
+      spireCap.rotation.y = Math.PI / 4;
+      spireCap.position.set(0, 8.95, 0.05);
+      spireCap.castShadow = true;
+      bodyGroup.add(spireCap);
+    } else if (kind === 'building-hotel') {
+      // Grand Boutique Hotel (7.4m W x 5.8m D x 19.5m H)
+      const bodyGroup = new THREE.Group();
+      bodyGroup.name = 'buildingBody';
+      group.userData.buildingBody = bodyGroup;
+      group.add(bodyGroup);
+
+      const podiumMat = getSharedStdMat('bhtl:podium', { color: 0x262936, roughness: 0.62, metalness: 0.28 });
+      const facadeMat = getSharedStdMat('bhtl:facade', { color: 0x4b4744, roughness: 0.72, metalness: 0.14 });
+      const brassMat = getSharedStdMat('bhtl:brass', { color: 0xb68b4c, roughness: 0.32, metalness: 0.76 });
+      const glassMat = getSharedStdMat('bhtl:glass', {
+        color: 0x152238,
+        emissive: 0xfde68a,
+        emissiveIntensity: 0.22,
+        roughness: 0.1,
+        metalness: 0.88,
+      });
+      const signMat = getSharedStdMat('bhtl:sign', {
+        color: 0xfef3c7,
+        emissive: 0xf59e0b,
+        emissiveIntensity: 0.72,
+        roughness: 0.3,
+        metalness: 0.15,
+      });
+
+      const base = new THREE.Mesh(getSharedBoxGeo(7.4, 0.36, 5.8), podiumMat);
+      base.position.y = 0.18;
+      base.castShadow = true;
+      base.receiveShadow = true;
+      bodyGroup.add(base);
+
+      const lobby = new THREE.Mesh(getSharedBoxGeo(7.2, 3.1, 5.5), podiumMat);
+      lobby.position.y = 1.91;
+      lobby.castShadow = true;
+      lobby.receiveShadow = true;
+      bodyGroup.add(lobby);
+
+      // Lit porte-cochère canopy & valet columns
+      const canopy = new THREE.Mesh(getSharedBoxGeo(3.8, 0.26, 1.55), brassMat);
+      canopy.position.set(0, 3.18, 3.25);
+      canopy.castShadow = true;
+      bodyGroup.add(canopy);
+
+      addBuildingDoor(bodyGroup, {
+        x: 0,
+        y: 0.36,
+        z: 2.76,
+        width: 2.25,
+        height: 2.55,
+        style: 'artdeco',
+        doubleLeaf: true,
+        hasStep: true,
+      });
+
+      const shaft = new THREE.Mesh(getSharedBoxGeo(6.8, 13.4, 5.0), facadeMat);
+      shaft.position.y = 10.16;
+      shaft.castShadow = true;
+      shaft.receiveShadow = true;
+      bodyGroup.add(shaft);
+
+      // Vertical brass corner mullions & warm suite window grid
+      for (const fl of [4.8, 7.1, 9.4, 11.7, 14.0, 16.1]) {
+        const winBand = new THREE.Mesh(getSharedBoxGeo(6.92, 1.15, 5.1), glassMat);
+        winBand.position.y = fl;
+        bodyGroup.add(winBand);
+      }
+
+      // Projecting illuminated vertical HOTEL blade sign
+      const bladeSign = new THREE.Mesh(getSharedBoxGeo(0.28, 7.2, 0.85), signMat);
+      bladeSign.position.set(-3.2, 10.2, 2.92);
+      bodyGroup.add(bladeSign);
+
+      // Penthouse terrace setback (up to 19.5m)
+      const setback = new THREE.Mesh(getSharedBoxGeo(5.2, 2.2, 3.8), podiumMat);
+      setback.position.y = 17.96;
+      setback.castShadow = true;
+      bodyGroup.add(setback);
+
+      const crownTrim = new THREE.Mesh(getSharedBoxGeo(5.4, 0.35, 4.0), brassMat);
+      crownTrim.position.y = 19.24;
+      crownTrim.castShadow = true;
+      bodyGroup.add(crownTrim);
+    } else if (kind === 'building-theater') {
+      // Art Deco Cinema & Theater (8.4m W x 6.2m D x 9.6m H)
+      const bodyGroup = new THREE.Group();
+      bodyGroup.name = 'buildingBody';
+      group.userData.buildingBody = bodyGroup;
+      group.add(bodyGroup);
+
+      const facadeMat = getSharedStdMat('bth:facade', { color: 0x3b2f38, roughness: 0.72, metalness: 0.16 });
+      const decoTrimMat = getSharedStdMat('bth:trim', { color: 0xd4a853, roughness: 0.32, metalness: 0.75 });
+      const darkMat = getSharedStdMat('bth:dark', { color: 0x18181b, roughness: 0.55, metalness: 0.4 });
+      const marqueeMat = getSharedStdMat('bth:marquee', {
+        color: 0xfef3c7,
+        emissive: 0xf59e0b,
+        emissiveIntensity: 0.85,
+        roughness: 0.25,
+        metalness: 0.1,
+      });
+      const posterMat = getSharedStdMat('bth:poster', {
+        color: 0xbae6fd,
+        emissive: 0x38bdf8,
+        emissiveIntensity: 0.55,
+        roughness: 0.22,
+        metalness: 0.2,
+      });
+
+      const base = new THREE.Mesh(getSharedBoxGeo(8.4, 0.32, 6.2), darkMat);
+      base.position.y = 0.16;
+      base.castShadow = true;
+      base.receiveShadow = true;
+      bodyGroup.add(base);
+
+      const auditorium = new THREE.Mesh(getSharedBoxGeo(8.2, 7.6, 5.8), facadeMat);
+      auditorium.position.y = 4.12;
+      auditorium.castShadow = true;
+      auditorium.receiveShadow = true;
+      bodyGroup.add(auditorium);
+
+      addBuildingDoor(bodyGroup, {
+        x: 0,
+        y: 0.32,
+        z: 2.91,
+        width: 2.35,
+        height: 2.6,
+        style: 'artdeco',
+        doubleLeaf: true,
+        hasStep: true,
+      });
+
+      // Glowing movie poster display cases flanking lobby doors
+      for (const px of [-2.45, 2.45]) {
+        const frame = new THREE.Mesh(getSharedBoxGeo(1.15, 1.7, 0.14), decoTrimMat);
+        frame.position.set(px, 1.55, 2.94);
+        bodyGroup.add(frame);
+
+        const poster = new THREE.Mesh(getSharedBoxGeo(0.92, 1.45, 0.16), posterMat);
+        poster.position.set(px, 1.55, 2.95);
+        bodyGroup.add(poster);
+      }
+
+      // Projecting illuminated theater marquee canopy
+      const marqueeBody = new THREE.Mesh(getSharedBoxGeo(5.6, 0.95, 1.55), darkMat);
+      marqueeBody.position.set(0, 3.65, 3.5);
+      marqueeBody.castShadow = true;
+      bodyGroup.add(marqueeBody);
+
+      const marqueeGlow = new THREE.Mesh(getSharedBoxGeo(5.3, 0.62, 1.6), marqueeMat);
+      marqueeGlow.position.set(0, 3.65, 3.5);
+      bodyGroup.add(marqueeGlow);
+
+      // Stepped Art Deco parapet crown & fin sign
+      const crown = new THREE.Mesh(getSharedBoxGeo(5.6, 1.2, 5.95), facadeMat);
+      crown.position.y = 8.45;
+      crown.castShadow = true;
+      bodyGroup.add(crown);
+
+      const fin = new THREE.Mesh(getSharedBoxGeo(0.45, 4.0, 0.65), marqueeMat);
+      fin.position.set(0, 7.4, 3.05);
+      bodyGroup.add(fin);
+    } else if (kind === 'building-bank') {
+      // Classic Reserve Bank (8.8m W x 6.0m D x 9.2m H)
+      const bodyGroup = new THREE.Group();
+      bodyGroup.name = 'buildingBody';
+      group.userData.buildingBody = bodyGroup;
+      group.add(bodyGroup);
+
+      const stoneMat = getSharedStdMat('bbnk:stone', { color: 0xa39e93, roughness: 0.78, metalness: 0.06 });
+      const plinthMat = getSharedStdMat('bbnk:plinth', { color: 0x4b4844, roughness: 0.84, metalness: 0.08 });
+      const roofMat = getSharedStdMat('bbnk:roof', { color: 0x1e293b, roughness: 0.52, metalness: 0.35 });
+      const glassMat = getSharedStdMat('bbnk:glass', {
+        color: 0x142235,
+        emissive: 0xfef3c7,
+        emissiveIntensity: 0.22,
+        roughness: 0.12,
+        metalness: 0.85,
+      });
+
+      const step1 = new THREE.Mesh(getSharedBoxGeo(8.8, 0.36, 6.0), plinthMat);
+      step1.position.y = 0.18;
+      step1.castShadow = true;
+      step1.receiveShadow = true;
+      bodyGroup.add(step1);
+
+      const step2 = new THREE.Mesh(getSharedBoxGeo(8.4, 0.36, 5.5), stoneMat);
+      step2.position.y = 0.54;
+      step2.castShadow = true;
+      step2.receiveShadow = true;
+      bodyGroup.add(step2);
+
+      const vaultHall = new THREE.Mesh(getSharedBoxGeo(8.2, 6.4, 4.6), stoneMat);
+      vaultHall.position.set(0, 3.92, -0.2);
+      vaultHall.castShadow = true;
+      vaultHall.receiveShadow = true;
+      bodyGroup.add(vaultHall);
+
+      addBuildingDoor(bodyGroup, {
+        x: 0,
+        y: 0.72,
+        z: 2.11,
+        width: 1.85,
+        height: 2.65,
+        style: 'civic-bronze',
+        doubleLeaf: true,
+      });
+
+      // Classical fluted bank columns
+      const colGeo = getSharedCylinderGeo(0.24, 0.28, 6.1, 12);
+      for (const cx of [-3.3, -1.65, 1.65, 3.3]) {
+        const col = new THREE.Mesh(colGeo, stoneMat);
+        col.position.set(cx, 3.77, 2.5);
+        col.castShadow = true;
+        bodyGroup.add(col);
+      }
+
+      // Tall arched-look vertical banking windows
+      for (const wx of [-2.48, 2.48]) {
+        const winF = new THREE.Mesh(getSharedBoxGeo(0.95, 3.8, 0.1), glassMat);
+        winF.position.set(wx, 4.0, 2.12);
+        bodyGroup.add(winF);
+      }
+
+      const entablature = new THREE.Mesh(getSharedBoxGeo(8.7, 0.85, 5.5), stoneMat);
+      entablature.position.set(0, 7.55, 0.05);
+      entablature.castShadow = true;
+      bodyGroup.add(entablature);
+
+      const crownTier = new THREE.Mesh(getSharedBoxGeo(7.6, 1.15, 4.4), roofMat);
+      crownTier.position.set(0, 8.55, -0.15);
+      crownTier.castShadow = true;
+      bodyGroup.add(crownTier);
+    } else if (kind === 'building-office') {
+      // Modern Glass Office (7.8m W x 5.6m D x 13.8m H)
+      const bodyGroup = new THREE.Group();
+      bodyGroup.name = 'buildingBody';
+      group.userData.buildingBody = bodyGroup;
+      group.add(bodyGroup);
+
+      const alumMat = getSharedStdMat('boff:alum', { color: 0x64748b, roughness: 0.36, metalness: 0.72 });
+      const darkMat = getSharedStdMat('boff:dark', { color: 0x1e293b, roughness: 0.55, metalness: 0.4 });
+      const glassMat = getSharedStdMat('boff:glass', {
+        color: 0x0d2137,
+        emissive: 0xe0f2fe,
+        emissiveIntensity: 0.2,
+        roughness: 0.07,
+        metalness: 0.92,
+      });
+
+      const base = new THREE.Mesh(getSharedBoxGeo(7.8, 0.3, 5.6), darkMat);
+      base.position.y = 0.15;
+      base.castShadow = true;
+      base.receiveShadow = true;
+      bodyGroup.add(base);
+
+      // Recessed cantilevered double-height lobby
+      const lobby = new THREE.Mesh(getSharedBoxGeo(6.8, 2.9, 4.8), glassMat);
+      lobby.position.y = 1.75;
+      bodyGroup.add(lobby);
+
+      addBuildingDoor(bodyGroup, {
+        x: 0,
+        y: 0.3,
+        z: 2.41,
+        width: 2.2,
+        height: 2.5,
+        style: 'glass-metal',
+        doubleLeaf: true,
+        hasCanopy: true,
+      });
+
+      // Upper overhanging office volume
+      const core = new THREE.Mesh(getSharedBoxGeo(7.6, 9.6, 5.4), darkMat);
+      core.position.y = 8.0;
+      core.castShadow = true;
+      core.receiveShadow = true;
+      bodyGroup.add(core);
+
+      const curtain = new THREE.Mesh(getSharedBoxGeo(7.72, 8.6, 5.52), glassMat);
+      curtain.position.y = 8.0;
+      bodyGroup.add(curtain);
+
+      // Brushed aluminum horizontal spandrel fins
+      for (const sy of [3.4, 5.7, 8.0, 10.3, 12.6]) {
+        const spandrel = new THREE.Mesh(getSharedBoxGeo(7.86, 0.32, 5.66), alumMat);
+        spandrel.position.y = sy;
+        spandrel.castShadow = true;
+        bodyGroup.add(spandrel);
+      }
+
+      const louverCrown = new THREE.Mesh(getSharedBoxGeo(5.2, 0.95, 3.6), alumMat);
+      louverCrown.position.y = 13.28;
+      louverCrown.castShadow = true;
+      bodyGroup.add(louverCrown);
+    } else if (kind === 'building-garage') {
+      // Multi-Level Concrete Parking Garage (9.6m W x 6.4m D x 9.8m H)
+      const bodyGroup = new THREE.Group();
+      bodyGroup.name = 'buildingBody';
+      group.userData.buildingBody = bodyGroup;
+      group.add(bodyGroup);
+
+      const concMat = getSharedStdMat('bgar:conc', { color: 0x64748b, roughness: 0.88, metalness: 0.06 });
+      const darkConcMat = getSharedStdMat('bgar:dark', { color: 0x1e2530, roughness: 0.9, metalness: 0.08 });
+      const stairGlassMat = getSharedStdMat('bgar:glass', {
+        color: 0x162940,
+        emissive: 0xfde68a,
+        emissiveIntensity: 0.28,
+        roughness: 0.14,
+        metalness: 0.8,
+      });
+      const signMat = getSharedStdMat('bgar:sign', {
+        color: 0x2563eb,
+        emissive: 0x38bdf8,
+        emissiveIntensity: 0.55,
+        roughness: 0.3,
+        metalness: 0.15,
+      });
+
+      const base = new THREE.Mesh(getSharedBoxGeo(9.6, 0.25, 6.4), concMat);
+      base.position.y = 0.125;
+      base.castShadow = true;
+      base.receiveShadow = true;
+      bodyGroup.add(base);
+
+      // Shadowy interior core & 4 concrete open deck parapets
+      const interiorCore = new THREE.Mesh(getSharedBoxGeo(8.8, 8.6, 5.4), darkConcMat);
+      interiorCore.position.y = 4.55;
+      interiorCore.castShadow = true;
+      interiorCore.receiveShadow = true;
+      bodyGroup.add(interiorCore);
+
+      for (const dy of [2.5, 4.7, 6.9, 9.05]) {
+        const deckSpandrel = new THREE.Mesh(getSharedBoxGeo(9.45, 0.95, 6.1), concMat);
+        deckSpandrel.position.y = dy;
+        deckSpandrel.castShadow = true;
+        deckSpandrel.receiveShadow = true;
+        bodyGroup.add(deckSpandrel);
+      }
+
+      // Structural concrete perimeter columns
+      for (const px of [-4.45, -1.5, 1.5, 4.45]) {
+        const col = new THREE.Mesh(getSharedBoxGeo(0.42, 9.3, 6.22), concMat);
+        col.position.set(px, 4.85, 0);
+        col.castShadow = true;
+        bodyGroup.add(col);
+      }
+
+      // Illuminated blue Parking P sign over entry arch + right stairwell shaft
+      const pSign = new THREE.Mesh(getSharedBoxGeo(1.1, 0.9, 0.16), signMat);
+      pSign.position.set(-2.95, 2.55, 3.08);
+      bodyGroup.add(pSign);
+
+      const stairTower = new THREE.Mesh(getSharedBoxGeo(1.8, 9.5, 1.6), stairGlassMat);
+      stairTower.position.set(3.55, 5.0, 2.45);
+      stairTower.castShadow = true;
+      bodyGroup.add(stairTower);
+
+      addBuildingDoor(bodyGroup, {
+        x: 3.55,
+        y: 0.25,
+        z: 3.12,
+        width: 1.15,
+        height: 2.2,
+        style: 'steel',
+        hasCanopy: true,
+        hasStep: true,
+      });
+    } else if (kind === 'building-cafe') {
+      // Corner Neighborhood Cafe & Bakery (4.8m W x 4.4m D x 4.6m H)
+      const bodyGroup = new THREE.Group();
+      bodyGroup.name = 'buildingBody';
+      group.userData.buildingBody = bodyGroup;
+      group.add(bodyGroup);
+
+      const wallMat = getSharedStdMat('bcaf:wall', { color: 0xb47b56, roughness: 0.82, metalness: 0.04 });
+      const trimMat = getSharedStdMat('bcaf:trim', { color: 0x292524, roughness: 0.6, metalness: 0.2 });
+      const awningMat = getSharedStdMat('bcaf:awning', { color: 0x15803d, roughness: 0.72, metalness: 0.05 });
+      const stripeMat = getSharedStdMat('bcaf:stripe', { color: 0xfef3c7, roughness: 0.75, metalness: 0.04 });
+      const glassMat = getSharedStdMat('bcaf:glass', {
+        color: 0x1e293b,
+        emissive: 0xfbbf24,
+        emissiveIntensity: 0.35,
+        roughness: 0.1,
+        metalness: 0.82,
+      });
+
+      const base = new THREE.Mesh(getSharedBoxGeo(4.8, 0.28, 4.4), trimMat);
+      base.position.y = 0.14;
+      base.castShadow = true;
+      base.receiveShadow = true;
+      bodyGroup.add(base);
+
+      const shell = new THREE.Mesh(getSharedBoxGeo(4.6, 3.6, 4.1), wallMat);
+      shell.position.y = 2.08;
+      shell.castShadow = true;
+      shell.receiveShadow = true;
+      bodyGroup.add(shell);
+
+      // Warm glowing bakery picture window
+      const bayWin = new THREE.Mesh(getSharedBoxGeo(2.25, 1.9, 0.1), glassMat);
+      bayWin.position.set(-0.85, 1.55, 2.06);
+      bodyGroup.add(bayWin);
+
+      addBuildingDoor(bodyGroup, {
+        x: 1.05,
+        y: 0.28,
+        z: 2.06,
+        width: 1.04,
+        height: 2.15,
+        style: 'wood',
+        hasStep: true,
+      });
+
+      // Striped cloth cafe awning
+      const awning = new THREE.Mesh(getSharedBoxGeo(4.4, 0.18, 1.05), awningMat);
+      awning.position.set(0, 2.75, 2.45);
+      awning.rotation.x = 0.28;
+      awning.castShadow = true;
+      bodyGroup.add(awning);
+
+      for (const sx of [-1.5, -0.5, 0.5, 1.5]) {
+        const stripe = new THREE.Mesh(getSharedBoxGeo(0.28, 0.2, 1.06), stripeMat);
+        stripe.position.set(sx, 2.76, 2.45);
+        stripe.rotation.x = 0.28;
+        bodyGroup.add(stripe);
+      }
+
+      const cornice = new THREE.Mesh(getSharedBoxGeo(4.85, 0.32, 4.35), trimMat);
+      cornice.position.y = 4.02;
+      cornice.castShadow = true;
+      bodyGroup.add(cornice);
+
+      const vent = new THREE.Mesh(getSharedBoxGeo(1.1, 0.44, 0.9), trimMat);
+      vent.position.set(-0.9, 4.38, -0.6);
+      vent.castShadow = true;
+      bodyGroup.add(vent);
+    } else if (kind === 'building-gas-station') {
+      // Neighborhood Service & Fuel Station (9.2m W x 5.8m D x 4.6m H)
+      const bodyGroup = new THREE.Group();
+      bodyGroup.name = 'buildingBody';
+      group.userData.buildingBody = bodyGroup;
+      group.add(bodyGroup);
+
+      const padMat = getSharedStdMat('bgas:pad', { color: 0x334155, roughness: 0.88, metalness: 0.06 });
+      const canopyMat = getSharedStdMat('bgas:canopy', { color: 0xe2e8f0, roughness: 0.42, metalness: 0.35 });
+      const fasciaMat = getSharedStdMat('bgas:fascia', {
+        color: 0xdc2626,
+        emissive: 0xef4444,
+        emissiveIntensity: 0.35,
+        roughness: 0.38,
+        metalness: 0.2,
+      });
+      const steelMat = getSharedStdMat('bgas:steel', { color: 0x1e293b, roughness: 0.45, metalness: 0.58 });
+      const shopMat = getSharedStdMat('bgas:shop', { color: 0x475569, roughness: 0.72, metalness: 0.14 });
+      const glassMat = getSharedStdMat('bgas:glass', {
+        color: 0x17253b,
+        emissive: 0xfef9c3,
+        emissiveIntensity: 0.34,
+        roughness: 0.1,
+        metalness: 0.85,
+      });
+
+      const pad = new THREE.Mesh(getSharedBoxGeo(9.2, 0.18, 5.8), padMat);
+      pad.position.y = 0.09;
+      pad.receiveShadow = true;
+      bodyGroup.add(pad);
+
+      // Rear convenience shop kiosk
+      const kiosk = new THREE.Mesh(getSharedBoxGeo(4.8, 3.3, 2.2), shopMat);
+      kiosk.position.set(0, 1.83, -1.65);
+      kiosk.castShadow = true;
+      kiosk.receiveShadow = true;
+      bodyGroup.add(kiosk);
+
+      const shopWin = new THREE.Mesh(getSharedBoxGeo(2.3, 1.85, 0.1), glassMat);
+      shopWin.position.set(-0.9, 1.55, -0.54);
+      bodyGroup.add(shopWin);
+
+      addBuildingDoor(bodyGroup, {
+        x: 0.9,
+        y: 0.18,
+        z: -0.54,
+        width: 1.1,
+        height: 2.15,
+        style: 'glass-metal',
+        hasStep: true,
+      });
+
+      // Illuminated cantilevered pump canopy + support columns + 2 pump islands
+      const canopyRoof = new THREE.Mesh(getSharedBoxGeo(8.4, 0.36, 3.0), canopyMat);
+      canopyRoof.position.set(0, 4.18, 1.15);
+      canopyRoof.castShadow = true;
+      bodyGroup.add(canopyRoof);
+
+      const canopyStripe = new THREE.Mesh(getSharedBoxGeo(8.46, 0.22, 3.06), fasciaMat);
+      canopyStripe.position.set(0, 4.44, 1.15);
+      bodyGroup.add(canopyStripe);
+
+      for (const px of [-2.4, 2.4]) {
+        const pillar = new THREE.Mesh(getSharedBoxGeo(0.32, 3.9, 0.32), steelMat);
+        pillar.position.set(px, 2.12, 1.15);
+        pillar.castShadow = true;
+        bodyGroup.add(pillar);
+
+        const pump = new THREE.Mesh(getSharedBoxGeo(0.75, 1.45, 0.48), canopyMat);
+        pump.position.set(px + (px < 0 ? 0.65 : -0.65), 0.9, 1.15);
+        pump.castShadow = true;
+        bodyGroup.add(pump);
+      }
+
+      // Price pylon totem at front right corner
+      const pylon = new THREE.Mesh(getSharedBoxGeo(0.75, 3.4, 0.35), steelMat);
+      pylon.position.set(4.0, 1.88, 2.4);
+      pylon.castShadow = true;
+      bodyGroup.add(pylon);
+    } else if (kind === 'building-library') {
+      // Modern Public Library (9.2m W x 5.8m D x 7.4m H)
+      const bodyGroup = new THREE.Group();
+      bodyGroup.name = 'buildingBody';
+      group.userData.buildingBody = bodyGroup;
+      group.add(bodyGroup);
+
+      const stoneMat = getSharedStdMat('blib:stone', { color: 0x646a73, roughness: 0.82, metalness: 0.08 });
+      const timberMat = getSharedStdMat('blib:timber', { color: 0x8b5a34, roughness: 0.68, metalness: 0.05 });
+      const roofMat = getSharedStdMat('blib:roof', { color: 0x1e293b, roughness: 0.5, metalness: 0.4 });
+      const glassMat = getSharedStdMat('blib:glass', {
+        color: 0x13263a,
+        emissive: 0xfef3c7,
+        emissiveIntensity: 0.26,
+        roughness: 0.09,
+        metalness: 0.88,
+      });
+
+      const plinth = new THREE.Mesh(getSharedBoxGeo(9.2, 0.48, 5.8), stoneMat);
+      plinth.position.y = 0.24;
+      plinth.castShadow = true;
+      plinth.receiveShadow = true;
+      bodyGroup.add(plinth);
+
+      const hall = new THREE.Mesh(getSharedBoxGeo(8.7, 4.8, 5.0), stoneMat);
+      hall.position.set(0, 2.88, -0.2);
+      hall.castShadow = true;
+      hall.receiveShadow = true;
+      bodyGroup.add(hall);
+
+      // Double-height reading room glass wings
+      for (const gx of [-2.85, 2.85]) {
+        const readWin = new THREE.Mesh(getSharedBoxGeo(2.65, 3.7, 5.12), glassMat);
+        readWin.position.set(gx, 2.88, -0.2);
+        bodyGroup.add(readWin);
+      }
+
+      addBuildingDoor(bodyGroup, {
+        x: 0,
+        y: 0.48,
+        z: 2.31,
+        width: 2.1,
+        height: 2.55,
+        style: 'glass-metal',
+        doubleLeaf: true,
+        hasStep: true,
+      });
+
+      // Warm timber soffit overhang
+      const overhang = new THREE.Mesh(getSharedBoxGeo(9.4, 0.45, 5.95), timberMat);
+      overhang.position.set(0, 5.48, 0.08);
+      overhang.castShadow = true;
+      bodyGroup.add(overhang);
+
+      // Raised clerestory skylight monitor (up to 7.4m)
+      const monitorBase = new THREE.Mesh(getSharedBoxGeo(5.6, 1.25, 2.8), glassMat);
+      monitorBase.position.set(0, 6.32, -0.2);
+      bodyGroup.add(monitorBase);
+
+      const monitorCap = new THREE.Mesh(getSharedBoxGeo(6.0, 0.34, 3.1), roofMat);
+      monitorCap.position.set(0, 7.12, -0.2);
+      monitorCap.castShadow = true;
+      bodyGroup.add(monitorCap);
+    } else if (kind === 'building-townhouse') {
+      // Twin Brownstone Townhouses (6.8m W x 4.8m D x 8.8m H)
+      const bodyGroup = new THREE.Group();
+      bodyGroup.name = 'buildingBody';
+      group.userData.buildingBody = bodyGroup;
+      group.add(bodyGroup);
+
+      const stoneMat = getSharedStdMat('btwn:stone', { color: 0x4b423c, roughness: 0.86, metalness: 0.05 });
+      const brickA = getSharedStdMat('btwn:brickA', { color: 0x7c4338, roughness: 0.82, metalness: 0.04 });
+      const brickB = getSharedStdMat('btwn:brickB', { color: 0x624d44, roughness: 0.82, metalness: 0.04 });
+      const roofMat = getSharedStdMat('btwn:roof', { color: 0x1e2430, roughness: 0.65, metalness: 0.22 });
+      const glassMat = getSharedStdMat('btwn:glass', {
+        color: 0x17253b,
+        emissive: 0xfde68a,
+        emissiveIntensity: 0.18,
+        roughness: 0.14,
+        metalness: 0.78,
+      });
+
+      for (const [idx, tx] of [
+        [0, -1.72],
+        [1, 1.72],
+      ] as [number, number][]) {
+        const wMat = idx === 0 ? brickA : brickB;
+        const base = new THREE.Mesh(getSharedBoxGeo(3.38, 0.65, 4.7), stoneMat);
+        base.position.set(tx, 0.325, 0);
+        base.castShadow = true;
+        base.receiveShadow = true;
+        bodyGroup.add(base);
+
+        const body = new THREE.Mesh(getSharedBoxGeo(3.32, 6.7, 4.35), wMat);
+        body.position.set(tx, 4.0, -0.05);
+        body.castShadow = true;
+        body.receiveShadow = true;
+        bodyGroup.add(body);
+
+        // Projecting front bay window stack on each townhouse
+        const bay = new THREE.Mesh(getSharedBoxGeo(1.55, 5.4, 0.52), stoneMat);
+        bay.position.set(tx + (idx === 0 ? 0.62 : -0.62), 3.7, 2.18);
+        bay.castShadow = true;
+        bodyGroup.add(bay);
+
+        // Raised stoop & primary door on left townhouse
+        const stoop = new THREE.Mesh(getSharedBoxGeo(1.15, 0.55, 0.75), stoneMat);
+        stoop.position.set(tx + (idx === 0 ? -0.78 : 0.78), 0.275, 2.38);
+        stoop.castShadow = true;
+        bodyGroup.add(stoop);
+
+        if (idx === 0) {
+          addBuildingDoor(bodyGroup, {
+            x: tx - 0.78,
+            y: 0.55,
+            z: 2.13,
+            width: 0.98,
+            height: 2.05,
+            style: 'wood',
+            hasCanopy: true,
+          });
+        } else {
+          const doorFaux = new THREE.Mesh(getSharedBoxGeo(0.95, 2.0, 0.12), roofMat);
+          doorFaux.position.set(tx + 0.78, 1.55, 2.13);
+          bodyGroup.add(doorFaux);
+        }
+
+        for (const wy of [2.1, 4.1, 6.0]) {
+          const win = new THREE.Mesh(getSharedBoxGeo(0.95, 1.15, 0.12), glassMat);
+          win.position.set(tx + (idx === 0 ? 0.62 : -0.62), wy, 2.42);
+          bodyGroup.add(win);
+        }
+
+        const cornice = new THREE.Mesh(getSharedBoxGeo(3.48, 0.3, 4.65), stoneMat);
+        cornice.position.set(tx, 7.45, 0);
+        cornice.castShadow = true;
+        bodyGroup.add(cornice);
+
+        const mansard = new THREE.Mesh(getSharedBoxGeo(3.2, 1.15, 4.1), roofMat);
+        mansard.position.set(tx, 8.18, -0.05);
+        mansard.castShadow = true;
+        bodyGroup.add(mansard);
+      }
+    } else if (kind === 'building-curtain-tower') {
+      // Sleek Blue-Cyan Glass Curtain Tower (7.0m W x 6.0m D x 26.5m H)
+      const bodyGroup = new THREE.Group();
+      bodyGroup.name = 'buildingBody';
+      group.userData.buildingBody = bodyGroup;
+      group.add(bodyGroup);
+
+      const mullionMat = getSharedStdMat('bct:mullion', { color: 0x334155, roughness: 0.32, metalness: 0.82 });
+      const baseMat = getSharedStdMat('bct:base', { color: 0x162032, roughness: 0.52, metalness: 0.45 });
+      const glassMat = getSharedStdMat('bct:glass', {
+        color: 0x0c2d48,
+        emissive: 0x38bdf8,
+        emissiveIntensity: 0.16,
+        roughness: 0.05,
+        metalness: 0.95,
+      });
+      const crownMat = getSharedStdMat('bct:crown', {
+        color: 0xe0f2fe,
+        emissive: 0x38bdf8,
+        emissiveIntensity: 0.48,
+        roughness: 0.25,
+        metalness: 0.3,
+      });
+
+      const lobby = new THREE.Mesh(getSharedBoxGeo(7.0, 3.6, 6.0), baseMat);
+      lobby.position.y = 1.8;
+      lobby.castShadow = true;
+      lobby.receiveShadow = true;
+      bodyGroup.add(lobby);
+
+      addBuildingDoor(bodyGroup, {
+        x: 0,
+        y: 0,
+        z: 3.01,
+        width: 2.4,
+        height: 2.9,
+        style: 'glass-metal',
+        doubleLeaf: true,
+        hasCanopy: true,
+        hasStep: true,
+      });
+
+      const shaft = new THREE.Mesh(getSharedBoxGeo(6.4, 21.4, 5.4), glassMat);
+      shaft.position.y = 14.3;
+      shaft.castShadow = true;
+      shaft.receiveShadow = true;
+      bodyGroup.add(shaft);
+
+      // Vertical curtain mullions along width
+      for (const mx of [-2.9, -1.45, 0, 1.45, 2.9]) {
+        const mullion = new THREE.Mesh(getSharedBoxGeo(0.18, 21.6, 5.56), mullionMat);
+        mullion.position.set(mx, 14.3, 0);
+        bodyGroup.add(mullion);
+      }
+
+      const crownHalo = new THREE.Mesh(getSharedBoxGeo(6.55, 0.55, 5.55), crownMat);
+      crownHalo.position.y = 25.2;
+      bodyGroup.add(crownHalo);
+
+      const mechCore = new THREE.Mesh(getSharedBoxGeo(4.4, 1.0, 3.4), baseMat);
+      mechCore.position.y = 26.0;
+      mechCore.castShadow = true;
+      bodyGroup.add(mechCore);
+    } else if (kind === 'building-supertall') {
+      // Tapered Supertall Spire Tower (7.6m W x 6.4m D x 38.0m H)
+      const bodyGroup = new THREE.Group();
+      bodyGroup.name = 'buildingBody';
+      group.userData.buildingBody = bodyGroup;
+      group.add(bodyGroup);
+
+      const baseMat = getSharedStdMat('bst:base', { color: 0x172030, roughness: 0.56, metalness: 0.42 });
+      const steelMat = getSharedStdMat('bst:steel', { color: 0x64748b, roughness: 0.28, metalness: 0.85 });
+      const glassMat = getSharedStdMat('bst:glass', {
+        color: 0x0b1f36,
+        emissive: 0x93c5fd,
+        emissiveIntensity: 0.16,
+        roughness: 0.06,
+        metalness: 0.94,
+      });
+      const finMat = getSharedStdMat('bst:fin', {
+        color: 0xbae6fd,
+        emissive: 0x38bdf8,
+        emissiveIntensity: 0.42,
+        roughness: 0.25,
+        metalness: 0.5,
+      });
+      const beaconMat = getSharedStdMat('bst:beacon', {
+        color: 0xfef2f2,
+        emissive: 0xef4444,
+        emissiveIntensity: 0.9,
+        roughness: 0.2,
+        metalness: 0.1,
+      });
+
+      const podium = new THREE.Mesh(getSharedBoxGeo(7.6, 4.4, 6.4), baseMat);
+      podium.position.y = 2.2;
+      podium.castShadow = true;
+      podium.receiveShadow = true;
+      bodyGroup.add(podium);
+
+      addBuildingDoor(bodyGroup, {
+        x: 0,
+        y: 0,
+        z: 3.21,
+        width: 2.6,
+        height: 3.2,
+        style: 'artdeco',
+        doubleLeaf: true,
+        hasCanopy: true,
+        hasStep: true,
+      });
+
+      const tier1 = new THREE.Mesh(getSharedBoxGeo(6.8, 13.5, 5.6), glassMat);
+      tier1.position.y = 11.15;
+      tier1.castShadow = true;
+      bodyGroup.add(tier1);
+
+      const tier2 = new THREE.Mesh(getSharedBoxGeo(5.4, 10.2, 4.4), glassMat);
+      tier2.position.y = 23.0;
+      tier2.castShadow = true;
+      bodyGroup.add(tier2);
+
+      const tier3 = new THREE.Mesh(getSharedBoxGeo(3.6, 4.8, 3.0), baseMat);
+      tier3.position.y = 30.5;
+      tier3.castShadow = true;
+      bodyGroup.add(tier3);
+
+      // Glowing corner architectural accent fins
+      for (const sx of [-3.35, 3.35]) {
+        const fin = new THREE.Mesh(getSharedBoxGeo(0.24, 14.5, 5.75), finMat);
+        fin.position.set(sx, 11.4, 0);
+        bodyGroup.add(fin);
+      }
+
+      const spire = new THREE.Mesh(getSharedCylinderGeo(0.05, 0.34, 5.1, 10), steelMat);
+      spire.position.y = 35.45;
+      spire.castShadow = true;
+      bodyGroup.add(spire);
+
+      const tipBeacon = new THREE.Mesh(getSharedCylinderGeo(0.14, 0.14, 0.28, 10), beaconMat);
+      tipBeacon.position.y = 37.9;
+      bodyGroup.add(tipBeacon);
+    } else if (kind === 'building-mixed-use') {
+      // Mixed-Use Retail Podium & Residential Tower (8.0m W x 6.4m D x 24.0m H)
+      const bodyGroup = new THREE.Group();
+      bodyGroup.name = 'buildingBody';
+      group.userData.buildingBody = bodyGroup;
+      group.add(bodyGroup);
+
+      const retailMat = getSharedStdMat('bmu:retail', { color: 0x293241, roughness: 0.65, metalness: 0.25 });
+      const towerMat = getSharedStdMat('bmu:tower', { color: 0x716158, roughness: 0.78, metalness: 0.08 });
+      const terraceMat = getSharedStdMat('bmu:terrace', { color: 0x2d523a, roughness: 0.86, metalness: 0.02 });
+      const retailGlass = getSharedStdMat('bmu:rGlass', {
+        color: 0x162940,
+        emissive: 0xfde68a,
+        emissiveIntensity: 0.3,
+        roughness: 0.09,
+        metalness: 0.85,
+      });
+      const towerGlass = getSharedStdMat('bmu:tGlass', {
+        color: 0x111f33,
+        emissive: 0xfef3c7,
+        emissiveIntensity: 0.15,
+        roughness: 0.12,
+        metalness: 0.88,
+      });
+
+      const podium = new THREE.Mesh(getSharedBoxGeo(8.0, 4.2, 6.4), retailMat);
+      podium.position.y = 2.1;
+      podium.castShadow = true;
+      podium.receiveShadow = true;
+      bodyGroup.add(podium);
+
+      // Glowing ground retail shopfront + residential lobby entrance
+      const shopBay = new THREE.Mesh(getSharedBoxGeo(3.6, 2.6, 0.12), retailGlass);
+      shopBay.position.set(1.75, 1.75, 3.21);
+      bodyGroup.add(shopBay);
+
+      addBuildingDoor(bodyGroup, {
+        x: -1.45,
+        y: 0,
+        z: 3.21,
+        width: 2.15,
+        height: 2.55,
+        style: 'glass-metal',
+        doubleLeaf: true,
+        hasCanopy: true,
+        hasStep: true,
+      });
+
+      // Landscaped podium terrace deck
+      const terrace = new THREE.Mesh(getSharedBoxGeo(7.5, 0.35, 5.9), terraceMat);
+      terrace.position.y = 4.38;
+      bodyGroup.add(terrace);
+
+      // Setback residential brick/glass tower above podium (reaching 24.0m)
+      const shaft = new THREE.Mesh(getSharedBoxGeo(6.4, 18.4, 4.6), towerMat);
+      shaft.position.set(0, 13.7, -0.5);
+      shaft.castShadow = true;
+      shaft.receiveShadow = true;
+      bodyGroup.add(shaft);
+
+      for (let fl = 0; fl < 6; fl++) {
+        const band = new THREE.Mesh(getSharedBoxGeo(6.52, 1.25, 4.72), towerGlass);
+        band.position.set(0, 6.2 + fl * 2.8, -0.5);
+        bodyGroup.add(band);
+      }
+
+      const crown = new THREE.Mesh(getSharedBoxGeo(6.7, 0.48, 4.9), retailMat);
+      crown.position.set(0, 23.14, -0.5);
+      crown.castShadow = true;
+      bodyGroup.add(crown);
+
+      const mech = new THREE.Mesh(getSharedBoxGeo(3.2, 0.9, 2.4), retailMat);
+      mech.position.set(0, 23.75, -0.5);
+      mech.castShadow = true;
+      bodyGroup.add(mech);
     }
   } else if (kind === 'tree') {
     const trunkMat = getSharedStdMat('tree:trunk', { color: 0x45352b, roughness: 0.92, metalness: 0.0 });
@@ -4384,9 +5477,6 @@ export function createStreetTargetGroup(
       color: 0x1e242d,
       roughness: 0.9,
       metalness: 0.05,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
     });
     const curbMat = getSharedStdMat('parking:curb', {
       color: 0x64748b,
@@ -4399,14 +5489,20 @@ export function createStreetTargetGroup(
       metalness: 0.06,
     });
     const stripeMat = getSharedStdMat('parking:stripe', {
-      color: 0xe2e8f0,
-      roughness: 0.7,
+      color: 0xf1f5f9,
+      roughness: 0.65,
       metalness: 0.04,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
     });
     const adaBlueMat = getSharedStdMat('parking:adaBlue', {
       color: 0x2563eb,
-      roughness: 0.68,
+      roughness: 0.65,
       metalness: 0.06,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
     });
     const safetyYellowMat = getSharedStdMat('parking:safetyYellow', {
       color: 0xeab308,
@@ -4480,7 +5576,7 @@ export function createStreetTargetGroup(
     for (const colX of [-4.15, 4.15]) {
       const rail = new THREE.Mesh(endRailGeo, stripeMat);
       rail.rotation.x = -Math.PI / 2;
-      rail.position.set(colX < 0 ? -6.12 : 6.12, 0.021, 0);
+      rail.position.set(colX < 0 ? -6.12 : 6.12, 0.025, 0);
       rail.receiveShadow = true;
       group.add(rail);
 
@@ -4488,7 +5584,7 @@ export function createStreetTargetGroup(
         const isAdaEdge = colX > 0 && lz >= 1.4;
         const stripe = new THREE.Mesh(stallLineGeo, isAdaEdge ? adaBlueMat : stripeMat);
         stripe.rotation.x = -Math.PI / 2;
-        stripe.position.set(colX, 0.021, lz);
+        stripe.position.set(colX, 0.025, lz);
         stripe.receiveShadow = true;
         group.add(stripe);
       }
@@ -4497,13 +5593,13 @@ export function createStreetTargetGroup(
     // Accessible parking emblem in front-right stall (+4.15, +2.85)
     const adaBadge = new THREE.Mesh(getSharedPlaneGeo(0.92, 0.92), adaBlueMat);
     adaBadge.rotation.x = -Math.PI / 2;
-    adaBadge.position.set(3.2, 0.021, 2.85);
+    adaBadge.position.set(3.2, 0.025, 2.85);
     adaBadge.receiveShadow = true;
     group.add(adaBadge);
 
     const adaGlyph = new THREE.Mesh(getSharedPlaneGeo(0.46, 0.46), stripeMat);
     adaGlyph.rotation.x = -Math.PI / 2;
-    adaGlyph.position.set(3.2, 0.022, 2.85);
+    adaGlyph.position.set(3.2, 0.028, 2.85);
     group.add(adaGlyph);
 
     // Center aisle entrance guide dashes
@@ -4511,7 +5607,7 @@ export function createStreetTargetGroup(
     for (const dz of [2.1, 3.8]) {
       const dash = new THREE.Mesh(aisleDashGeo, stripeMat);
       dash.rotation.x = -Math.PI / 2;
-      dash.position.set(0, 0.021, dz);
+      dash.position.set(0, 0.025, dz);
       dash.receiveShadow = true;
       group.add(dash);
     }
@@ -4568,9 +5664,9 @@ export function createStreetTargetGroup(
     const hitGeo = getSharedCylinderGeo(0.65, 0.65, 3.2, 10);
     for (const [hx, hz] of [
       [0, 0],
-      [-10.2, 0],
-      [-10.2, -10.2],
-      [0, -10.2],
+      [-10.9, 0],
+      [-10.9, -10.9],
+      [0, -10.9],
     ] as [number, number][]) {
       const hitMesh = new THREE.Mesh(hitGeo, hitboxInvisibleMat);
       hitMesh.position.set(hx, 1.6, hz);
@@ -4662,6 +5758,45 @@ export function createBuilderGhostGroup(tool: Exclude<BuilderTool, null>): THREE
     addBox(9.0, 15.2, 7.0);
   } else if (tool === 'building-skyscraper') {
     addBox(7.8, 30.0, 6.2);
+  } else if (tool === 'building-hospital') {
+    addBox(9.4, 14.0, 6.1);
+    addBox(4.4, 0.3, 1.5, 0, 3.1, 3.5);
+  } else if (tool === 'building-fire-station') {
+    addBox(8.4, 5.6, 5.8);
+    addBox(2.0, 2.2, 2.0, 2.8, 6.6, -1.2);
+  } else if (tool === 'building-school') {
+    addBox(10.0, 6.8, 5.8);
+    addBox(1.8, 2.0, 1.8, 0, 7.8, 0);
+  } else if (tool === 'building-hotel') {
+    addBox(7.2, 17.2, 5.5);
+    addBox(5.2, 2.4, 3.8, 0, 18.2, 0);
+  } else if (tool === 'building-theater') {
+    addBox(8.4, 9.2, 6.0);
+    addBox(5.6, 1.0, 1.6, 0, 3.6, 3.5);
+  } else if (tool === 'building-bank') {
+    addBox(8.6, 9.2, 5.8);
+  } else if (tool === 'building-office') {
+    addBox(7.8, 13.8, 5.6);
+  } else if (tool === 'building-garage') {
+    addBox(9.6, 9.8, 6.4);
+  } else if (tool === 'building-cafe') {
+    addBox(4.8, 4.6, 4.4);
+  } else if (tool === 'building-gas-station') {
+    addBox(4.8, 3.3, 2.2, 0, 1.8, -1.65);
+    addBox(8.4, 0.5, 3.0, 0, 4.3, 1.15);
+  } else if (tool === 'building-library') {
+    addBox(9.2, 6.0, 5.8);
+    addBox(5.6, 1.4, 2.8, 0, 6.7, -0.2);
+  } else if (tool === 'building-townhouse') {
+    addBox(6.8, 8.8, 4.8);
+  } else if (tool === 'building-curtain-tower') {
+    addBox(7.0, 26.5, 6.0);
+  } else if (tool === 'building-supertall') {
+    addBox(7.6, 33.0, 6.4);
+    addBox(0.5, 5.0, 0.5, 0, 35.5, 0);
+  } else if (tool === 'building-mixed-use') {
+    addBox(8.0, 4.2, 6.4, 0, 2.1, 0);
+    addBox(6.5, 19.8, 4.8, 0, 14.1, -0.5);
   } else if (tool === 'bike') {
     addBox(1.8, 1.62, 0.55);
   } else if (tool === 'motorcycle') {
@@ -4695,14 +5830,14 @@ export function createBuilderGhostGroup(tool: Exclude<BuilderTool, null>): THREE
     ghost.add(post);
   } else if (tool === 'traffic-light') {
     const poleGeo = new THREE.CylinderGeometry(0.11, 0.15, 6.0, 10);
-    const barGeo = new THREE.BoxGeometry(8.6, 0.16, 0.16);
+    const barGeo = new THREE.BoxGeometry(9.0, 0.16, 0.16);
     const headGeo = new THREE.BoxGeometry(0.42, 1.05, 0.28);
     const cdGeo = new THREE.BoxGeometry(0.5, 0.46, 0.24);
     for (const [cx, cz, ry] of [
       [0, 0, 0],
-      [-10.2, 0, -Math.PI / 2],
-      [-10.2, -10.2, Math.PI],
-      [0, -10.2, Math.PI / 2],
+      [-10.9, 0, -Math.PI / 2],
+      [-10.9, -10.9, Math.PI],
+      [0, -10.9, Math.PI / 2],
     ] as [number, number, number][]) {
       const rig = new THREE.Group();
       rig.position.set(cx, 0, cz);
@@ -4711,15 +5846,15 @@ export function createBuilderGhostGroup(tool: Exclude<BuilderTool, null>): THREE
       mast.position.y = 3.0;
       rig.add(mast);
       const bar = new THREE.Mesh(barGeo, ghostMat);
-      bar.position.set(-4.3, 5.42, 0);
+      bar.position.set(-4.5, 5.42, 0);
       rig.add(bar);
-      for (const hx of [-7.8, -6.1, -3.4, -1.95]) {
+      for (const hx of [-8.25, -6.85, -3.75, -2.3]) {
         const h = new THREE.Mesh(headGeo, ghostMat);
         h.position.set(hx, 4.9, 0);
         rig.add(h);
       }
       const cd = new THREE.Mesh(cdGeo, ghostMat);
-      cd.position.set(-4.75, 5.42, 0);
+      cd.position.set(-5.45, 5.42, 0);
       rig.add(cd);
       ghost.add(rig);
     }
@@ -4783,70 +5918,57 @@ export function createBuilderGhostGroup(tool: Exclude<BuilderTool, null>): THREE
   }
 
   // Base footprint outline ring
-  const ringR =
-    tool === 'road-roundabout'
-      ? 10.4
-      : tool === 'parking-lot'
-        ? 7.1
-        : tool === 'road-curve-45'
-          ? 6.6
-          : tool === 'road-turn-90'
-            ? 6.4
-            : tool === 'road-culdesac' || tool === 'road-deadend'
-              ? 6.2
-              : tool === 'road-intersection' || tool === 'road-t-junction'
-                ? 5.2
-                : tool === 'road-2lane'
-                  ? 4.85
-                  : tool === 'bus'
-                    ? 4.8
-                    : tool === 'road-crosswalk'
-                      ? 4.6
-                      : tool === 'building-civic'
-                        ? 6.4
-                        : tool === 'building-warehouse'
-                          ? 6.2
-                          : tool === 'building-apartments'
-                            ? 6.0
-                            : tool === 'building-commercial'
-                              ? 5.8
-                              : tool === 'building-rowhouse'
-                                ? 5.4
-                                : tool === 'building-skyscraper'
-                                  ? 5.2
-                                  : tool === 'building-highrise'
-                                    ? 4.05
-                                    : tool === 'truck'
-                                      ? 3.7
-                                      : tool === 'building-tall'
-                                        ? 3.65
-                                        : tool === 'path-cobble'
-                                          ? 3.6
-                                          : tool === 'path-sidewalk'
-                                            ? 3.2
-                                            : tool === 'building-small'
-                                              ? 3.15
-                                              : tool === 'path-bike'
-                                                ? 3.0
-                                                : tool === 'path-gravel'
-                                                  ? 2.9
-                                                  : tool === 'van'
-                                                    ? 2.85
-                                                    : tool === 'building-kiosk'
-                                                      ? 2.65
-                                                      : tool === 'sedan'
-                                                        ? 2.35
-                                            : tool === 'hedge'
-                                              ? 1.45
-                                              : tool === 'tree'
-                                                ? 1.35
-                                                : tool === 'motorcycle'
-                                                  ? 1.25
-                                                  : tool === 'bench'
-                                                    ? 1.1
-                                                    : tool === 'bike'
-                                                      ? 1.05
-                                                      : 0.72;
+  const ghostRingMap: Partial<Record<Exclude<BuilderTool, null>, number>> = {
+    'road-roundabout': 10.4,
+    'parking-lot': 7.1,
+    'road-curve-45': 6.6,
+    'road-turn-90': 6.4,
+    'building-civic': 6.4,
+    'road-culdesac': 6.2,
+    'road-deadend': 6.2,
+    'building-warehouse': 6.2,
+    'building-school': 6.2,
+    'building-hospital': 6.1,
+    'building-garage': 6.1,
+    'building-apartments': 6.0,
+    'building-commercial': 5.8,
+    'building-gas-station': 5.7,
+    'building-library': 5.7,
+    'building-fire-station': 5.6,
+    'building-bank': 5.6,
+    'building-theater': 5.5,
+    'building-mixed-use': 5.5,
+    'building-rowhouse': 5.4,
+    'building-supertall': 5.3,
+    'road-intersection': 5.2,
+    'road-t-junction': 5.2,
+    'building-skyscraper': 5.2,
+    'building-office': 5.1,
+    'building-hotel': 5.0,
+    'building-curtain-tower': 4.9,
+    'road-2lane': 4.85,
+    bus: 4.8,
+    'road-crosswalk': 4.6,
+    'building-townhouse': 4.5,
+    'building-highrise': 4.05,
+    truck: 3.7,
+    'building-tall': 3.65,
+    'path-cobble': 3.6,
+    'building-cafe': 3.4,
+    'path-sidewalk': 3.2,
+    'building-small': 3.15,
+    'path-bike': 3.0,
+    'path-gravel': 2.9,
+    van: 2.85,
+    'building-kiosk': 2.65,
+    sedan: 2.35,
+    hedge: 1.45,
+    tree: 1.35,
+    motorcycle: 1.25,
+    bench: 1.1,
+    bike: 1.05,
+  };
+  const ringR = ghostRingMap[tool] ?? 0.72;
   const baseRing = new THREE.Mesh(new THREE.RingGeometry(ringR, ringR + 0.14, 36), edgeMat);
   baseRing.rotation.x = -Math.PI / 2;
   baseRing.position.y = 0.04;

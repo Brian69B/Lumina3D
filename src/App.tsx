@@ -4,7 +4,18 @@
  */
 
 import { type DragEvent, useCallback, useEffect, useRef, useState } from 'react';
-import { RotateCcw, RotateCw, Trash2, X } from 'lucide-react';
+import {
+  CloudFog,
+  CloudLightning,
+  CloudRain,
+  Moon,
+  RotateCcw,
+  RotateCw,
+  Snowflake,
+  Sun,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { ControlDock } from './components/ControlDock';
 import { TopTelemetryBar } from './components/TopTelemetryBar';
 import { StreetSimulatorScene } from './three/StreetSimulatorScene';
@@ -17,7 +28,9 @@ import {
   FIXTURE_MAX_X,
   FIXTURE_MAX_Z,
   formatKeyCode,
+  getAmbientModeFromTimeOfDay,
   getRoadSidewalkPartKeys,
+  getTimeOfDayFromAmbientMode,
   InputControlsConfig,
   isBuildingKind,
   isRoadOrPathKind,
@@ -25,12 +38,16 @@ import {
   LightFixture,
   MAP_HALF_X,
   MAP_HALF_Z,
-  MAX_FIXTURES,
+  MAX_MOVE_SPEED,
+  MIN_MOVE_SPEED,
+  MOVE_SPEED_PRESETS,
   PhotometricStats,
   SelectedSidewalkInfo,
   StreetTarget,
   TargetKind,
   ViewportSettings,
+  WEATHER_OPTIONS,
+  WeatherMode,
 } from './types/lighting';
 import {
   clamp,
@@ -61,6 +78,21 @@ const TARGET_LABELS: Record<TargetKind, string> = {
   'building-civic': 'Neoclassical Civic Hall',
   'building-apartments': 'L-Court Apartments',
   'building-skyscraper': 'Setback Skyscraper',
+  'building-hospital': 'Medical Center Hospital',
+  'building-fire-station': 'Fire Station',
+  'building-school': 'Public School',
+  'building-hotel': 'Boutique Hotel',
+  'building-theater': 'Cinema Theater',
+  'building-bank': 'Reserve Bank',
+  'building-office': 'Modern Glass Office',
+  'building-garage': 'Parking Garage',
+  'building-cafe': 'Corner Cafe',
+  'building-gas-station': 'Service Station',
+  'building-library': 'Public Library',
+  'building-townhouse': 'Twin Townhouses',
+  'building-curtain-tower': 'Glass Curtain Tower',
+  'building-supertall': 'Supertall Spire',
+  'building-mixed-use': 'Mixed-Use Tower',
   tree: 'Street Tree',
   hedge: 'Hedge',
   bench: 'Park Bench',
@@ -113,6 +145,21 @@ const VALID_DROP_TOOLS: ReadonlySet<string> = new Set([
   'building-civic',
   'building-apartments',
   'building-skyscraper',
+  'building-hospital',
+  'building-fire-station',
+  'building-school',
+  'building-hotel',
+  'building-theater',
+  'building-bank',
+  'building-office',
+  'building-garage',
+  'building-cafe',
+  'building-gas-station',
+  'building-library',
+  'building-townhouse',
+  'building-curtain-tower',
+  'building-supertall',
+  'building-mixed-use',
   'tree',
   'hedge',
   'bench',
@@ -178,6 +225,8 @@ export default function App() {
     showLuxHeatmap: false,
     showGrid: true,
     ambientMode: 'night',
+    timeOfDay: 23.0,
+    weather: 'clear',
     luxThreshold: 2.0,
   });
 
@@ -186,9 +235,14 @@ export default function App() {
       const raw = window.localStorage.getItem('luminastreet_controls_v1');
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<InputControlsConfig>;
+        const rawSpeed =
+          typeof parsed.moveSpeed === 'number' && Number.isFinite(parsed.moveSpeed)
+            ? parsed.moveSpeed
+            : DEFAULT_INPUT_CONTROLS.moveSpeed;
         return {
           ...DEFAULT_INPUT_CONTROLS,
           ...parsed,
+          moveSpeed: clamp(rawSpeed, MIN_MOVE_SPEED, MAX_MOVE_SPEED),
           keybinds: {
             ...DEFAULT_INPUT_CONTROLS.keybinds,
             ...(parsed.keybinds ?? {}),
@@ -203,6 +257,8 @@ export default function App() {
       keybinds: { ...DEFAULT_INPUT_CONTROLS.keybinds },
     };
   });
+  const [speedHighlighted, setSpeedHighlighted] = useState<boolean>(false);
+  const speedFlashTimerRef = useRef<number | null>(null);
 
   const [stats, setStats] = useState<PhotometricStats>({
     cursorWorld: null,
@@ -318,7 +374,6 @@ export default function App() {
           rawDeg > 180 ? rawDeg - 360 : rawDeg <= -180 ? rawDeg + 360 : rawDeg;
 
         setFixtures((prev) => {
-          if (prev.length >= MAX_FIXTURES) return prev;
           const idx = prev.length + 1;
           const newFixture: LightFixture = {
             id: `fix-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
@@ -654,21 +709,53 @@ export default function App() {
     }
   }, [controlsConfig]);
 
-  // Keyboard shortcut to collapse/expand controls dock
+  // Keyboard shortcuts: toggle dock and number keys 1-9 for camera fly & pan speed
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (document.querySelector('[data-keybind-capture="true"]')) return;
+
       if (e.code === controlsConfig.keybinds.toggleDock) {
         e.preventDefault();
         setDockCollapsed((c) => !c);
+        return;
+      }
+
+      const digitMatch = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
+      if (digitMatch) {
+        const isBound = Object.values(controlsConfig.keybinds).includes(e.code);
+        if (isBound) return;
+        const speedIndex = parseInt(digitMatch[1], 10) - 1;
+        const nextSpeed = MOVE_SPEED_PRESETS[speedIndex];
+        if (nextSpeed !== undefined) {
+          e.preventDefault();
+          setControlsConfig((prev) => ({
+            ...prev,
+            moveSpeed: nextSpeed,
+          }));
+          setSpeedHighlighted(true);
+          if (speedFlashTimerRef.current !== null) {
+            window.clearTimeout(speedFlashTimerRef.current);
+          }
+          speedFlashTimerRef.current = window.setTimeout(() => {
+            setSpeedHighlighted(false);
+            speedFlashTimerRef.current = null;
+          }, 1500);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [controlsConfig.keybinds.toggleDock]);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (speedFlashTimerRef.current !== null) {
+        window.clearTimeout(speedFlashTimerRef.current);
+        speedFlashTimerRef.current = null;
+      }
+    };
+  }, [controlsConfig.keybinds]);
 
   const handleUpdateFixture = useCallback(
     (id: string, patch: Partial<LightFixture>) => {
@@ -703,7 +790,6 @@ export default function App() {
 
   const handleAddFixture = useCallback(() => {
     setFixtures((prev) => {
-      if (prev.length >= MAX_FIXTURES) return prev;
       const idx = prev.length + 1;
       const offsetX =
         idx === 2
@@ -712,8 +798,10 @@ export default function App() {
             ? -8.0
             : idx === 4
               ? 0.0
-              : clamp((idx - 4) * 5 - 10, -FIXTURE_MAX_X, FIXTURE_MAX_X);
-      const offsetZ = idx % 2 === 0 ? 3.2 : -3.2;
+              : clamp((((idx - 5) % 13) - 6) * 12, -FIXTURE_MAX_X, FIXTURE_MAX_X);
+      const laneRow = Math.floor(Math.max(0, idx - 5) / 13);
+      const zMag = 3.2 + (laneRow % 3) * 16.0;
+      const offsetZ = clamp(idx % 2 === 0 ? zMag : -zMag, -FIXTURE_MAX_Z, FIXTURE_MAX_Z);
       const newFixture: LightFixture = {
         id: `fix-${Date.now()}`,
         name: `Pole ${idx}`,
@@ -736,7 +824,6 @@ export default function App() {
 
   const handleDuplicateFixture = useCallback((id: string) => {
     setFixtures((prev) => {
-      if (prev.length >= MAX_FIXTURES) return prev;
       const src = prev.find((f) => f.id === id);
       if (!src) return prev;
       const copy: LightFixture = {
@@ -855,7 +942,15 @@ export default function App() {
   }, []);
 
   const handleUpdateSettings = useCallback((patch: Partial<ViewportSettings>) => {
-    setSettings((prev) => ({ ...prev, ...patch }));
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      if (patch.timeOfDay !== undefined && patch.ambientMode === undefined) {
+        next.ambientMode = getAmbientModeFromTimeOfDay(patch.timeOfDay);
+      } else if (patch.ambientMode !== undefined && patch.timeOfDay === undefined) {
+        next.timeOfDay = getTimeOfDayFromAmbientMode(patch.ambientMode);
+      }
+      return next;
+    });
   }, []);
 
   const activeFixture =
@@ -950,6 +1045,10 @@ export default function App() {
         stats={stats}
         showLuxHeatmap={settings.showLuxHeatmap}
         luxThreshold={settings.luxThreshold}
+        moveSpeed={controlsConfig.moveSpeed}
+        speedHighlighted={speedHighlighted}
+        timeOfDay={settings.timeOfDay}
+        onTimeOfDayChange={(timeOfDay) => handleUpdateSettings({ timeOfDay })}
       />
 
       {/* Dedicated Isolated WebGL Viewport Container */}
@@ -964,6 +1063,49 @@ export default function App() {
           className="h-full w-full"
           aria-label="Interactive 3D street lighting simulator canvas"
         />
+
+        {/* Quick Settings Panel: Weather & Atmosphere Selector */}
+        <section
+          aria-label="Atmosphere settings"
+          className="pointer-events-auto absolute top-3 right-3 z-20 flex items-center gap-1.5 rounded-lg border border-slate-800/90 bg-[#0b0e17]/95 px-2.5 py-1.5 text-xs shadow-xl"
+        >
+          <span className="text-[11px] font-medium text-slate-400 pr-0.5 whitespace-nowrap">
+            Weather
+          </span>
+          <div className="flex items-center gap-1" role="group" aria-label="Weather">
+            {WEATHER_OPTIONS.map((opt) => {
+              const active = settings.weather === opt.id;
+              const Icon =
+                opt.id === 'clear'
+                  ? settings.ambientMode === 'night' || settings.ambientMode === 'twilight'
+                    ? Moon
+                    : Sun
+                  : opt.id === 'foggy'
+                    ? CloudFog
+                    : opt.id === 'rainy'
+                      ? CloudRain
+                      : opt.id === 'stormy'
+                        ? CloudLightning
+                        : Snowflake;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => handleUpdateSettings({ weather: opt.id as WeatherMode })}
+                  className={`flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'border-cyan-500/70 bg-cyan-500/20 text-cyan-200'
+                      : 'border-slate-800 bg-slate-900/90 text-slate-300 hover:border-slate-700 hover:text-white'
+                  }`}
+                >
+                  <Icon className="h-3 w-3 shrink-0" />
+                  <span>{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
 
         {/* Floating Selection Action HUD for clicked objects, sidewalks, or light poles */}
         {builderTool === null && (selectedTarget || selectedSidewalk || canvasSelectedFixture) && (

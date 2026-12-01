@@ -12,6 +12,8 @@ import {
   DEFAULT_INPUT_CONTROLS,
   FIXTURE_MAX_X,
   FIXTURE_MAX_Z,
+  getTimeOfDayFromAmbientMode,
+  getTimeOfDayKelvin,
   InputControlsConfig,
   isBuildingKind,
   isRoadOrPathKind,
@@ -19,6 +21,8 @@ import {
   LightFixture,
   MAP_HALF_X,
   MAP_HALF_Z,
+  MAX_TIME_OF_DAY,
+  MIN_TIME_OF_DAY,
   MouseDragButton,
   PhotometricStats,
   SelectedSidewalkInfo,
@@ -26,6 +30,7 @@ import {
   StreetTarget,
   TargetKind,
   ViewportSettings,
+  WeatherMode,
 } from '../types/lighting';
 import {
   clamp,
@@ -43,6 +48,7 @@ import {
   getNadirEffectiveAngle,
   getSectorAnglesSignature,
   hasCustomSectorAngles,
+  kelvinToRgb,
 } from '../utils/photometrics';
 import {
   attachLuxOverlayToMaterial,
@@ -64,6 +70,7 @@ import {
   PedestrianRigRefs,
   PoleVisualRefs,
   poseBikeRiderPedaling,
+  setRoadSurfaceWetness,
   TrafficSignalMaterials,
   updateStreetPoleRig,
 } from './proceduralModels';
@@ -114,6 +121,23 @@ type VehicleParkingPhase =
   | 'reversing-out'
   | 'exiting-lot';
 
+type BuildingVisitPhase =
+  | 'approaching-building'
+  | 'entering-door'
+  | 'inside'
+  | 'exiting-door';
+
+interface BuildingEntranceSpec {
+  buildingId: string;
+  buildingPos: { x: number; z: number; rotY: number };
+  doorPos: { x: number; z: number };
+  insidePos: { x: number; z: number };
+  sidewalkPos: { x: number; z: number };
+  nx: number;
+  nz: number;
+  walkNodeId: number;
+}
+
 interface AnimatedActorState {
   motion: 'walk' | 'drive';
   kind: TargetKind;
@@ -136,6 +160,13 @@ interface AnimatedActorState {
   roundaboutSteps?: number;
   roundaboutTargetSteps?: number;
   speedDriftTimer?: number;
+  driverAggression?: number;
+  driverCaution?: number;
+  speedNoisePhase?: number;
+  speedNoiseFreq?: number;
+  driveReactionTimer?: number;
+  driveWasStopped?: boolean;
+  isBraking?: boolean;
   offGraphTurnRate?: number;
   offGraphTimer?: number;
   seekingRoad?: boolean;
@@ -145,6 +176,7 @@ interface AnimatedActorState {
   walkGoalX?: number;
   walkGoalZ?: number;
   walkIsCrosswalk?: boolean;
+  crosswalkCommitted?: boolean;
   walkPauseTimer?: number;
   walkReactionTimer?: number;
   walkWasYielding?: boolean;
@@ -155,10 +187,22 @@ interface AnimatedActorState {
   walkProgressTimer?: number;
   walkProgressAnchorX?: number;
   walkProgressAnchorZ?: number;
+  walkArcDist?: number;
   crossingWaypoints?: CrossingWaypoint[];
   crossingStepIdx?: number;
   crossingCurbPaused?: boolean;
   lastCrossingPathRef?: CrossingWaypoint[];
+  buildingVisitTimer?: number;
+  buildingVisitPhase?: BuildingVisitPhase;
+  visitBuildingId?: string;
+  visitBuildingPose?: { x: number; z: number; rotationY: number };
+  visitDoorPos?: { x: number; z: number };
+  visitInsidePos?: { x: number; z: number };
+  visitSidewalkPos?: { x: number; z: number };
+  visitRouteNodes?: number[];
+  visitStepIdx?: number;
+  visitDwellTimer?: number;
+  visitStuckCount?: number;
   parkingPhase?: VehicleParkingPhase;
   parkingLotId?: string;
   parkingStallIdx?: number;
@@ -175,6 +219,7 @@ interface AnimatedActorState {
   parkingReverseStartYaw?: number;
   parkingExitRejoinSubIdx?: number;
   parkingLotPose?: { x: number; z: number; rotationY: number };
+  parkingTripTimer?: number;
   lastParkedAt?: number;
 }
 
@@ -201,10 +246,242 @@ export interface SceneCallbacks {
 const _vec3A = new THREE.Vector3();
 const _vec3B = new THREE.Vector3();
 const _vec3C = new THREE.Vector3();
+const _quatA = new THREE.Quaternion();
+const _mat4 = new THREE.Matrix4();
+const _colorA = new THREE.Color();
 const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
 const _mouse = new THREE.Vector2();
 const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 const _dragHit = new THREE.Vector3();
+const _pedMove = { x: 0, z: 0 };
+
+function steerPedestrianAroundObb(
+  out: { x: number; z: number },
+  actorX: number,
+  actorZ: number,
+  dirX: number,
+  dirZ: number,
+  goalX: number,
+  goalZ: number,
+  cx: number,
+  cz: number,
+  rotY: number,
+  hw: number,
+  hl: number,
+  steerPad: number,
+  lookAhead: number,
+): void {
+  const ew = hw + steerPad;
+  const el = hl + steerPad;
+  const cosR = Math.cos(rotY);
+  const sinR = Math.sin(rotY);
+
+  const rx = actorX - cx;
+  const rz = actorZ - cz;
+  const lx = rx * cosR - rz * sinR;
+  const lz = rx * sinR + rz * cosR;
+
+  const ax2 = actorX + dirX * lookAhead;
+  const az2 = actorZ + dirZ * lookAhead;
+  const rx2 = ax2 - cx;
+  const rz2 = az2 - cz;
+  const lx2 = rx2 * cosR - rz2 * sinR;
+  const lz2 = rx2 * sinR + rz2 * cosR;
+
+  if (
+    Math.min(lx, lx2) > ew ||
+    Math.max(lx, lx2) < -ew ||
+    Math.min(lz, lz2) > el ||
+    Math.max(lz, lz2) < -el
+  ) {
+    return;
+  }
+
+  let tMin = 0;
+  let tMax = 1;
+  const dlx = lx2 - lx;
+  const dlz = lz2 - lz;
+  if (Math.abs(dlx) < 1e-6) {
+    if (lx < -ew || lx > ew) return;
+  } else {
+    const inv = 1 / dlx;
+    let t1 = (-ew - lx) * inv;
+    let t2 = (ew - lx) * inv;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    if (tMin > tMax) return;
+  }
+  if (Math.abs(dlz) < 1e-6) {
+    if (lz < -el || lz > el) return;
+  } else {
+    const inv = 1 / dlz;
+    let t1 = (-el - lz) * inv;
+    let t2 = (el - lz) * inv;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    if (tMin > tMax) return;
+  }
+
+  const insideNow = Math.abs(lx) < ew && Math.abs(lz) < el;
+  const refLx = insideNow ? lx : lx + dlx * tMin;
+  const refLz = insideNow ? lz : lz + dlz * tMin;
+  const penX = ew - Math.abs(refLx);
+  const penZ = el - Math.abs(refLz);
+
+  const gdx = goalX - cx;
+  const gdz = goalZ - cz;
+  const glx = gdx * cosR - gdz * sinR;
+  const glz = gdx * sinR + gdz * cosR;
+
+  let nLocalX = 0;
+  let nLocalZ = 0;
+  let tLocalX = 0;
+  let tLocalZ = 0;
+  let pen = 0;
+  if (penX < penZ) {
+    nLocalX = refLx >= 0 ? 1 : -1;
+    pen = penX;
+    tLocalZ = refLz + glz >= 0 ? 1 : -1;
+  } else {
+    nLocalZ = refLz >= 0 ? 1 : -1;
+    pen = penZ;
+    tLocalX = refLx + glx >= 0 ? 1 : -1;
+  }
+
+  const nx = nLocalX * cosR + nLocalZ * sinR;
+  const nz = -nLocalX * sinR + nLocalZ * cosR;
+  const tx = tLocalX * cosR + tLocalZ * sinR;
+  const tz = -tLocalX * sinR + tLocalZ * cosR;
+
+  const urgency = insideNow ? 1.0 : clamp(1.05 - tMin * 0.8, 0.25, 0.95);
+  const cancelScale = insideNow ? 1.0 : clamp(1.15 - tMin * 1.1, 0.2, 1.0);
+  const mDotN = out.x * nx + out.z * nz;
+  if (mDotN < 0) {
+    out.x -= nx * mDotN * cancelScale;
+    out.z -= nz * mDotN * cancelScale;
+  }
+  if (insideNow) {
+    const outBias = Math.min(0.68, 0.22 + (pen / Math.max(steerPad, 0.1)) * 0.45);
+    out.x += nx * outBias;
+    out.z += nz * outBias;
+  }
+  const goalInsidePad = Math.abs(glx) < ew && Math.abs(glz) < el;
+  const minTangential = (goalInsidePad ? 0.18 : 0.56) * urgency;
+  const mDotT = out.x * tx + out.z * tz;
+  if (mDotT < minTangential) {
+    out.x += tx * (minTangential - mDotT);
+    out.z += tz * (minTangential - mDotT);
+  }
+}
+
+function steerPedestrianAroundCircle(
+  out: { x: number; z: number },
+  actorX: number,
+  actorZ: number,
+  dirX: number,
+  dirZ: number,
+  cx: number,
+  cz: number,
+  steerR: number,
+  lookAhead: number,
+  goalX?: number,
+  goalZ?: number,
+): void {
+  const toObsX = cx - actorX;
+  const toObsZ = cz - actorZ;
+  const dNow = Math.hypot(toObsX, toObsZ);
+  if (dNow > lookAhead + steerR) return;
+
+  const proj = toObsX * dirX + toObsZ * dirZ;
+  if (proj < -steerR && dNow >= steerR) return;
+
+  const tClamped = clamp(proj, 0, lookAhead);
+  const perpX = actorX + dirX * tClamped - cx;
+  const perpZ = actorZ + dirZ * tClamped - cz;
+  const dClosest = Math.hypot(perpX, perpZ);
+  if (dClosest >= steerR && dNow >= steerR) return;
+
+  const goalInsideCircle =
+    goalX !== undefined &&
+    goalZ !== undefined &&
+    Math.hypot(goalX - cx, goalZ - cz) < steerR;
+  const tx = dClosest > 0.05 ? perpX / dClosest : -dirZ;
+  const tz = dClosest > 0.05 ? perpZ / dClosest : dirX;
+
+  if (dNow < steerR) {
+    const nx = dNow > 1e-3 ? (actorX - cx) / dNow : tx;
+    const nz = dNow > 1e-3 ? (actorZ - cz) / dNow : tz;
+    const mDotN = out.x * nx + out.z * nz;
+    if (mDotN < 0) {
+      out.x -= nx * mDotN;
+      out.z -= nz * mDotN;
+    }
+    const outPush = ((steerR - dNow) / steerR) * 0.85;
+    const tangBias = goalInsideCircle ? 0.16 : 0.52;
+    out.x += nx * outPush + tx * tangBias;
+    out.z += nz * outPush + tz * tangBias;
+  } else {
+    const distFactor = clamp(1 - tClamped / (lookAhead + 0.1), 0.25, 1.0);
+    const overlapFactor = clamp((steerR - dClosest) / steerR + 0.3, 0.2, 1.0);
+    const steerAmt = distFactor * overlapFactor * (goalInsideCircle ? 0.35 : 0.92);
+    out.x += tx * steerAmt;
+    out.z += tz * steerAmt;
+  }
+}
+
+function clampActorOutsideObb(
+  actor: { x: number; z: number },
+  cx: number,
+  cz: number,
+  rotY: number,
+  hw: number,
+  hl: number,
+): void {
+  const rx = actor.x - cx;
+  const rz = actor.z - cz;
+  if (Math.abs(rx) > hw + hl + 1.0 || Math.abs(rz) > hw + hl + 1.0) return;
+  const cosR = Math.cos(rotY);
+  const sinR = Math.sin(rotY);
+  const lx = rx * cosR - rz * sinR;
+  const lz = rx * sinR + rz * cosR;
+  if (Math.abs(lx) < hw && Math.abs(lz) < hl) {
+    const penX = hw - Math.abs(lx);
+    const penZ = hl - Math.abs(lz);
+    const clampedLX = penX <= penZ ? (lx >= 0 ? hw : -hw) : lx;
+    const clampedLZ = penX <= penZ ? lz : (lz >= 0 ? hl : -hl);
+    actor.x = cx + clampedLX * cosR + clampedLZ * sinR;
+    actor.z = cz - clampedLX * sinR + clampedLZ * cosR;
+  }
+}
+
+function clampActorOutsideCircle(
+  actor: { x: number; z: number },
+  cx: number,
+  cz: number,
+  minR: number,
+): void {
+  const ox = actor.x - cx;
+  const oz = actor.z - cz;
+  const dSq = ox * ox + oz * oz;
+  if (dSq >= minR * minR) return;
+  const d = Math.sqrt(dSq);
+  if (d > 1e-4) {
+    actor.x = cx + (ox / d) * minR;
+    actor.z = cz + (oz / d) * minR;
+  } else {
+    actor.x = cx + minR;
+  }
+}
 
 interface WalkGraphNode {
   id: number;
@@ -390,17 +667,38 @@ function buildRoadLaneGraph(roadEntries: RoadSpatialEntry[]): RoadLaneGraph {
           if (dot > 0.9) {
             pushWorldEdge(inNode.id, outNode.id, [{ x: outNode.x, z: outNode.z }]);
           } else {
+            const cross = inNode.dirX * outNode.dirZ - inNode.dirZ * outNode.dirX;
             const tProj =
               (outNode.x - inNode.x) * inNode.dirX + (outNode.z - inNode.z) * inNode.dirZ;
-            const ctrlX = inNode.x + inNode.dirX * tProj;
-            const ctrlZ = inNode.z + inNode.dirZ * tProj;
             const pts: Array<{ x: number; z: number }> = [];
-            for (const u of [0.2, 0.4, 0.6, 0.8, 1.0]) {
-              const omt = 1 - u;
-              pts.push({
-                x: omt * omt * inNode.x + 2 * omt * u * ctrlX + u * u * outNode.x,
-                z: omt * omt * inNode.z + 2 * omt * u * ctrlZ + u * u * outNode.z,
-              });
+            if (cross > 0.5 && tProj > 0.5 && tProj < 4.0) {
+              // Right turn: swing tangent handles slightly deeper into the box so long buses/trucks clear the corner curb & signal pole cleanly
+              const handle = Math.min(3.15, tProj + 0.58);
+              const c1x = inNode.x + inNode.dirX * handle;
+              const c1z = inNode.z + inNode.dirZ * handle;
+              const c2x = outNode.x - outNode.dirX * handle;
+              const c2z = outNode.z - outNode.dirZ * handle;
+              for (let s = 1; s <= 10; s++) {
+                const u = s / 10;
+                const omt = 1 - u;
+                const omt2 = omt * omt;
+                const u2 = u * u;
+                pts.push({
+                  x: omt2 * omt * inNode.x + 3 * omt2 * u * c1x + 3 * omt * u2 * c2x + u2 * u * outNode.x,
+                  z: omt2 * omt * inNode.z + 3 * omt2 * u * c1z + 3 * omt * u2 * c2z + u2 * u * outNode.z,
+                });
+              }
+            } else {
+              const ctrlX = inNode.x + inNode.dirX * tProj;
+              const ctrlZ = inNode.z + inNode.dirZ * tProj;
+              for (let s = 1; s <= 8; s++) {
+                const u = s / 8;
+                const omt = 1 - u;
+                pts.push({
+                  x: omt * omt * inNode.x + 2 * omt * u * ctrlX + u * u * outNode.x,
+                  z: omt * omt * inNode.z + 2 * omt * u * ctrlZ + u * u * outNode.z,
+                });
+              }
             }
             pushWorldEdge(inNode.id, outNode.id, pts);
           }
@@ -1338,39 +1636,79 @@ function getBuildingDoorWorldAnchors(t: StreetTarget): BuildingDoorWorldAnchor[]
   const raw: Array<[number, number, number, number, number]> = [];
   switch (t.kind) {
     case 'building-kiosk':
-      raw.push([0.88, 1.8, 0, 1, 1.15], [0, -1.8, 0, -1, 1.05]);
+      raw.push([0.88, 1.8, 0, 1, 1.15]);
       break;
     case 'building-small':
-      raw.push([1.08, 2.12, 0, 1, 1.15], [0, -2.12, 0, -1, 1.1]);
+      raw.push([1.08, 2.12, 0, 1, 1.15]);
       break;
     case 'building-tall':
-      raw.push([0, 2.55, 0, 1, 2.2], [0, -2.55, 0, -1, 1.9]);
+      raw.push([0, 2.55, 0, 1, 2.2]);
       break;
     case 'building-highrise':
-      raw.push([0, 2.82, 0, 1, 2.5], [0, -2.82, 0, -1, 2.1]);
+      raw.push([0, 2.82, 0, 1, 2.5]);
       break;
     case 'building-rowhouse':
-      for (const bx of [-3.1, 0, 3.1]) {
-        raw.push([bx - 0.65, 2.68, 0, 1, 1.18], [bx - 0.65, -2.14, 0, -1, 1.06]);
-      }
+      raw.push([-0.65, 2.68, 0, 1, 1.24]);
       break;
     case 'building-commercial':
-      for (const sx of [-3.3, 0, 3.3]) {
-        raw.push([sx + 0.78, 2.25, 0, 1, 1.16]);
-      }
-      raw.push([2.4, -2.25, 0, -1, 1.12]);
+      raw.push([0, 2.25, 0, 1, 2.1]);
       break;
     case 'building-warehouse':
-      raw.push([3.1, 3.05, 0, 1, 1.22], [-3.1, -3.05, 0, -1, 1.18]);
+      raw.push([3.1, 3.05, 0, 1, 1.24]);
       break;
     case 'building-civic':
-      raw.push([0, 3.22, 0, 1, 2.3], [0, -3.22, 0, -1, 1.85]);
+      raw.push([0, 3.22, 0, 1, 2.3]);
       break;
     case 'building-apartments':
-      raw.push([1.9, 3.28, 0, 1, 2.2], [-2.3, 3.28, 0, 1, 1.22], [0, -3.28, 0, -1, 1.82]);
+      raw.push([1.9, 3.28, 0, 1, 2.2]);
       break;
     case 'building-skyscraper':
-      raw.push([0, 2.98, 0, 1, 2.7], [3.78, 0, 1, 0, 2.0], [0, -2.98, 0, -1, 2.25]);
+      raw.push([0, 2.98, 0, 1, 2.7]);
+      break;
+    case 'building-hospital':
+      raw.push([0, 3.16, 0, 1, 2.3]);
+      break;
+    case 'building-fire-station':
+      raw.push([2.75, 2.86, 0, 1, 1.15]);
+      break;
+    case 'building-school':
+      raw.push([0, 3.0, 0, 1, 2.1]);
+      break;
+    case 'building-hotel':
+      raw.push([0, 2.9, 0, 1, 2.25]);
+      break;
+    case 'building-theater':
+      raw.push([0, 3.03, 0, 1, 2.35]);
+      break;
+    case 'building-bank':
+      raw.push([0, 2.41, 0, 1, 1.85]);
+      break;
+    case 'building-office':
+      raw.push([0, 2.59, 0, 1, 2.2]);
+      break;
+    case 'building-garage':
+      raw.push([3.55, 3.26, 0, 1, 1.15]);
+      break;
+    case 'building-cafe':
+      raw.push([1.05, 2.2, 0, 1, 1.04]);
+      break;
+    case 'building-gas-station':
+      raw.push([0.9, -0.4, 0, 1, 1.1]);
+      break;
+    case 'building-library':
+      raw.push([0, 2.49, 0, 1, 2.1]);
+      break;
+    case 'building-townhouse':
+      raw.push([-2.5, 2.27, 0, 1, 0.98]);
+      break;
+    case 'building-curtain-tower':
+      raw.push([0, 3.15, 0, 1, 2.4]);
+      break;
+    case 'building-supertall':
+      raw.push([0, 3.35, 0, 1, 2.6]);
+      break;
+    case 'building-mixed-use':
+      raw.push([-1.45, 3.35, 0, 1, 2.15]);
       break;
     default:
       return [];
@@ -1494,6 +1832,7 @@ export class StreetSimulatorScene {
     halfW: number;
     len: number;
   }> = [];
+  private buildingEntrances: BuildingEntranceSpec[] = [];
   private baseGroundMeshes: THREE.Object3D[] = [];
   private modularRoadEntries: RoadSpatialEntry[] = [];
   private roundaboutEntries: Array<{
@@ -1505,12 +1844,19 @@ export class StreetSimulatorScene {
     approachMaxR: number;
   }> = [];
   private intersectionEntries: Array<{ x: number; z: number; stopBarDist: number }> = [];
+  private crosswalkEntries: Array<{
+    x: number;
+    z: number;
+    cos: number;
+    sin: number;
+    halfL: number;
+    halfW: number;
+  }> = [];
   private roadGraph: RoadLaneGraph = { nodes: [], edges: [] };
   private walkGraph: WalkGraph = { nodes: [], edges: [] };
   private trafficControllers: TrafficController[] = [];
   private trafficSignalClock = 0;
   private simElapsedSeconds = 0;
-  private nextParkingEventTimer = 600 + Math.random() * 300;
   private lastRoadSignature = '__init__';
   private lastDoorLayoutSignature = '__init__';
 
@@ -1530,6 +1876,42 @@ export class StreetSimulatorScene {
   private prevSelectedTargetId: string | null = null;
   private prevShowBeamEnvelope: boolean | null = null;
   private prevAmbientMode: AmbientMode | null = null;
+  private prevTimeOfDay: number | null = null;
+  private prevWeather: WeatherMode | null = null;
+  private currentWeather: WeatherMode = 'clear';
+  private terrainMat: THREE.MeshStandardMaterial | null = null;
+  private starField: THREE.Points | null = null;
+  private rainLines: THREE.LineSegments | null = null;
+  private rainOffsets: Float32Array | null = null;
+  private rainSpeeds: Float32Array | null = null;
+  private rainRipples: THREE.InstancedMesh | null = null;
+  private rainRippleData: Array<{
+    x: number;
+    z: number;
+    y: number;
+    age: number;
+    duration: number;
+  }> = [];
+  private fogWispsGroup: THREE.Group | null = null;
+  private fogMistTex: THREE.CanvasTexture | null = null;
+  private fogWispData: Array<{
+    sprite: THREE.Sprite;
+    vx: number;
+    vz: number;
+    baseOpacity: number;
+    phase: number;
+  }> = [];
+  private snowPoints: THREE.Points | null = null;
+  private snowTex: THREE.CanvasTexture | null = null;
+  private snowOffsets: Float32Array | null = null;
+  private snowSpeeds: Float32Array | null = null;
+  private snowSwaySeeds: Float32Array | null = null;
+  private stormLightningLight: THREE.DirectionalLight | null = null;
+  private stormFlashTimer = 1.2;
+  private stormFlashIntensity = 0;
+  private baseSkyColor = new THREE.Color(0x070a12);
+  private baseFogColor = new THREE.Color(0x070a12);
+  private baseExposure = 1.15;
   private prevShowLuxHeatmap: boolean | null = null;
   private prevLuxThreshold: number | null = null;
   private currentLuxThreshold = 2.0;
@@ -1630,7 +2012,7 @@ export class StreetSimulatorScene {
     this.scene.environmentIntensity = 0.25;
     pmremGenerator.dispose();
 
-    this.camera = new THREE.PerspectiveCamera(46, width / height, 0.1, 420);
+    this.camera = new THREE.PerspectiveCamera(46, width / height, 0.1, 520);
     this.camera.position.set(16.5, 12.5, 21.5);
     this.camera.layers.mask = (1 << 0) | (1 << 2);
 
@@ -1643,7 +2025,7 @@ export class StreetSimulatorScene {
     this.controls.panSpeed = 1.35;
     this.controls.maxPolarAngle = Math.PI * 0.94;
     this.controls.minDistance = 0.6;
-    this.controls.maxDistance = 150.0;
+    this.controls.maxDistance = 210.0;
     this.controls.mouseButtons.LEFT = THREE.MOUSE.PAN;
     this.controls.mouseButtons.RIGHT = THREE.MOUSE.ROTATE;
     this.controls.touches.ONE = THREE.TOUCH.ROTATE;
@@ -1713,9 +2095,10 @@ export class StreetSimulatorScene {
     attachLuxOverlayToMaterial(this.selectedSidewalkMat, this.luxOverlayState);
 
     this.buildStreetEnvironment();
+    this.buildWeatherAtmosphereSystems();
 
-    // Coordinate reference grid (2m cells across 128m x 128m)
-    this.gridHelper = new THREE.GridHelper(128, 64, 0x334155, 0x1e293b);
+    // Coordinate reference grid (2m cells across 176m x 176m)
+    this.gridHelper = new THREE.GridHelper(176, 88, 0x334155, 0x1e293b);
     this.gridHelper.position.y = 0.018;
     const gridMats = Array.isArray(this.gridHelper.material)
       ? this.gridHelper.material
@@ -1778,8 +2161,9 @@ export class StreetSimulatorScene {
       roughness: 0.95,
       metalness: 0.0,
     });
+    this.terrainMat = terrainMat;
     attachLuxOverlayToMaterial(terrainMat, this.luxOverlayState);
-    const terrain = new THREE.Mesh(new THREE.PlaneGeometry(320, 320), terrainMat);
+    const terrain = new THREE.Mesh(new THREE.PlaneGeometry(420, 420), terrainMat);
     terrain.rotation.x = -Math.PI / 2;
     terrain.position.y = -0.02;
     terrain.receiveShadow = true;
@@ -1788,6 +2172,194 @@ export class StreetSimulatorScene {
 
     this.scene.add(this.sidewalkGroup);
     this.rebuildSidewalks([]);
+  }
+
+  private buildWeatherAtmosphereSystems(): void {
+    // 1. Clear-night starfield dome
+    const starCount = this.isSoftwareGl ? 220 : 480;
+    const starPos = new Float32Array(starCount * 3);
+    for (let i = 0; i < starCount; i++) {
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.acos(0.14 + Math.random() * 0.86);
+      const r = 175 + Math.random() * 25;
+      starPos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+      starPos[i * 3 + 1] = r * Math.cos(phi);
+      starPos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
+    }
+    const starGeo = new THREE.BufferGeometry();
+    starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+    const starMat = new THREE.PointsMaterial({
+      color: 0xdbeafe,
+      size: 1.15,
+      sizeAttenuation: true,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      fog: false,
+    });
+    this.starField = new THREE.Points(starGeo, starMat);
+    this.starField.frustumCulled = false;
+    this.starField.visible = true;
+    this.scene.add(this.starField);
+
+    // 2. Camera-centered falling rain streaks
+    const rainCount = this.isSoftwareGl ? 480 : 1500;
+    const positions = new Float32Array(rainCount * 6);
+    const offsets = new Float32Array(rainCount * 3);
+    const speeds = new Float32Array(rainCount);
+    for (let i = 0; i < rainCount; i++) {
+      offsets[i * 3] = (Math.random() - 0.5) * 56;
+      offsets[i * 3 + 1] = Math.random() * 26;
+      offsets[i * 3 + 2] = (Math.random() - 0.5) * 56;
+      speeds[i] = 19 + Math.random() * 6.5;
+    }
+    const rainGeo = new THREE.BufferGeometry();
+    rainGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const rainMat = new THREE.LineBasicMaterial({
+      color: 0xa5c9f2,
+      transparent: true,
+      opacity: 0.38,
+      depthWrite: false,
+      fog: true,
+    });
+    this.rainLines = new THREE.LineSegments(rainGeo, rainMat);
+    this.rainLines.frustumCulled = false;
+    this.rainLines.visible = false;
+    this.rainOffsets = offsets;
+    this.rainSpeeds = speeds;
+    this.scene.add(this.rainLines);
+
+    // 3. Expanding rain splash ripples on wet pavement
+    const rippleCount = this.isSoftwareGl ? 18 : 42;
+    const rippleGeo = new THREE.RingGeometry(0.11, 0.145, 16);
+    rippleGeo.rotateX(-Math.PI / 2);
+    const rippleMat = new THREE.MeshBasicMaterial({
+      color: 0x93c5fd,
+      transparent: true,
+      opacity: 0.32,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.rainRipples = new THREE.InstancedMesh(rippleGeo, rippleMat, rippleCount);
+    this.rainRipples.frustumCulled = false;
+    this.rainRipples.visible = false;
+    const zeroMat = new THREE.Matrix4().makeScale(0.0001, 0.0001, 0.0001);
+    this.rainRippleData = [];
+    for (let i = 0; i < rippleCount; i++) {
+      const rx = (Math.random() - 0.5) * 44;
+      const rz = (Math.random() - 0.5) * 44;
+      const duration = 0.42 + Math.random() * 0.28;
+      this.rainRippleData.push({
+        x: rx,
+        z: rz,
+        y: 0.025,
+        age: Math.random() * duration,
+        duration,
+      });
+      this.rainRipples.setMatrixAt(i, zeroMat);
+    }
+    this.rainRipples.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.rainRipples);
+
+    // 4. Drifting low-altitude evening mist wisps
+    const mistCanvas = document.createElement('canvas');
+    mistCanvas.width = 64;
+    mistCanvas.height = 64;
+    const mCtx = mistCanvas.getContext('2d');
+    if (mCtx) {
+      const grad = mCtx.createRadialGradient(32, 32, 2, 32, 32, 32);
+      grad.addColorStop(0, 'rgba(220, 232, 250, 0.9)');
+      grad.addColorStop(0.45, 'rgba(185, 202, 228, 0.42)');
+      grad.addColorStop(1, 'rgba(150, 170, 205, 0)');
+      mCtx.fillStyle = grad;
+      mCtx.fillRect(0, 0, 64, 64);
+    }
+    this.fogMistTex = new THREE.CanvasTexture(mistCanvas);
+    this.fogWispsGroup = new THREE.Group();
+    this.fogWispsGroup.visible = false;
+    const wispCount = this.isSoftwareGl ? 10 : 18;
+    this.fogWispData = [];
+    for (let i = 0; i < wispCount; i++) {
+      const baseOpacity = 0.08 + Math.random() * 0.06;
+      const mat = new THREE.SpriteMaterial({
+        map: this.fogMistTex,
+        color: 0x6f82a4,
+        transparent: true,
+        opacity: baseOpacity,
+        depthWrite: false,
+        fog: true,
+      });
+      const sprite = new THREE.Sprite(mat);
+      const sx = 20 + Math.random() * 14;
+      const sy = 5 + Math.random() * 3.5;
+      sprite.scale.set(sx, sy, 1);
+      sprite.position.set(
+        (Math.random() - 0.5) * 160,
+        1.8 + Math.random() * 3.4,
+        (Math.random() - 0.5) * 110,
+      );
+      this.fogWispsGroup.add(sprite);
+      this.fogWispData.push({
+        sprite,
+        vx: 0.75 + Math.random() * 0.95,
+        vz: (Math.random() - 0.5) * 0.45,
+        baseOpacity,
+        phase: Math.random() * Math.PI * 2,
+      });
+    }
+    this.scene.add(this.fogWispsGroup);
+
+    // 5. Camera-centered falling snowflakes with soft circular crystal sprite
+    const snowCanvas = document.createElement('canvas');
+    snowCanvas.width = 32;
+    snowCanvas.height = 32;
+    const sCtx = snowCanvas.getContext('2d');
+    if (sCtx) {
+      const grad = sCtx.createRadialGradient(16, 16, 1, 16, 16, 15);
+      grad.addColorStop(0, 'rgba(255, 255, 255, 1)');
+      grad.addColorStop(0.45, 'rgba(230, 242, 255, 0.72)');
+      grad.addColorStop(1, 'rgba(210, 230, 255, 0)');
+      sCtx.fillStyle = grad;
+      sCtx.fillRect(0, 0, 32, 32);
+    }
+    this.snowTex = new THREE.CanvasTexture(snowCanvas);
+    const snowCount = this.isSoftwareGl ? 360 : 1200;
+    const snowPos = new Float32Array(snowCount * 3);
+    const snowOffsets = new Float32Array(snowCount * 3);
+    const snowSpeeds = new Float32Array(snowCount);
+    const snowSwaySeeds = new Float32Array(snowCount);
+    for (let i = 0; i < snowCount; i++) {
+      snowOffsets[i * 3] = (Math.random() - 0.5) * 58;
+      snowOffsets[i * 3 + 1] = Math.random() * 24;
+      snowOffsets[i * 3 + 2] = (Math.random() - 0.5) * 58;
+      snowSpeeds[i] = 1.65 + Math.random() * 1.45;
+      snowSwaySeeds[i] = Math.random() * Math.PI * 2;
+    }
+    const snowGeo = new THREE.BufferGeometry();
+    snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPos, 3));
+    const snowMat = new THREE.PointsMaterial({
+      map: this.snowTex,
+      color: 0xeef6ff,
+      size: 0.28,
+      sizeAttenuation: true,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+      fog: true,
+    });
+    this.snowPoints = new THREE.Points(snowGeo, snowMat);
+    this.snowPoints.frustumCulled = false;
+    this.snowPoints.visible = false;
+    this.snowOffsets = snowOffsets;
+    this.snowSpeeds = snowSpeeds;
+    this.snowSwaySeeds = snowSwaySeeds;
+    this.scene.add(this.snowPoints);
+
+    // 6. Storm lightning flash fill light (non-shadow-casting to preserve shadow rig budget)
+    this.stormLightningLight = new THREE.DirectionalLight(0xd4e6ff, 0);
+    this.stormLightningLight.position.set(28, 42, -24);
+    this.stormLightningLight.castShadow = false;
+    this.scene.add(this.stormLightningLight);
   }
 
   private buildSidewalkPartGeometry(
@@ -2019,6 +2591,7 @@ export class StreetSimulatorScene {
     this.modularRoadEntries = roadEntries;
     this.roundaboutEntries = [];
     this.intersectionEntries = [];
+    this.crosswalkEntries = [];
     for (let i = 0; i < roadEntries.length; i++) {
       const entry = roadEntries[i];
       if (entry.target.kind === 'road-roundabout' || entry.target.kind === 'road-culdesac') {
@@ -2040,6 +2613,15 @@ export class StreetSimulatorScene {
           z: entry.target.position.z,
           stopBarDist: entry.target.kind === 'road-t-junction' ? 3.05 : 7.72,
         });
+      } else if (entry.target.kind === 'road-crosswalk') {
+        this.crosswalkEntries.push({
+          x: entry.target.position.x,
+          z: entry.target.position.z,
+          cos: entry.cos,
+          sin: entry.sin,
+          halfL: 3.0,
+          halfW: 4.5,
+        });
       }
     }
     this.roadGraph = buildRoadLaneGraph(roadEntries);
@@ -2060,6 +2642,14 @@ export class StreetSimulatorScene {
         actor.subPathIdx = 0;
         actor.roundaboutSteps = 0;
       } else if (actor.motion === 'walk') {
+        if (
+          actor.buildingVisitPhase === 'entering-door' ||
+          actor.buildingVisitPhase === 'inside' ||
+          actor.buildingVisitPhase === 'exiting-door'
+        ) {
+          continue;
+        }
+        this.clearActorBuildingVisit(actor);
         this.initPedestrianWalk(actor);
       }
     }
@@ -2326,6 +2916,7 @@ export class StreetSimulatorScene {
       this.doorConnectorMesh = null;
     }
     this.doorConnectorBoxes = [];
+    this.buildingEntrances = [];
 
     const roadEntries = this.modularRoadEntries;
     const pathSidewalks = targets
@@ -2492,6 +3083,75 @@ export class StreetSimulatorScene {
     const STEP = 0.2;
     const LATERAL_SUBDIVS = 4;
 
+    const registerBuildingEntrance = (
+      target: StreetTarget,
+      anchor: BuildingDoorWorldAnchor,
+      swDist: number,
+    ) => {
+      const sidewalkX = anchor.wx + anchor.nx * (swDist + 0.55);
+      const sidewalkZ = anchor.wz + anchor.nz * (swDist + 0.55);
+      const doorX = anchor.wx + anchor.nx * 0.28;
+      const doorZ = anchor.wz + anchor.nz * 0.28;
+      const insideX = anchor.wx - anchor.nx * 1.15;
+      const insideZ = anchor.wz - anchor.nz * 1.15;
+
+      let bestNodeId = -1;
+      let bestScore = Infinity;
+      const nodes = this.walkGraph.nodes;
+      for (let i = 0; i < nodes.length; i++) {
+        if (this.walkGraph.edges[i].length === 0) continue;
+        const n = nodes[i];
+        const d = Math.hypot(n.x - sidewalkX, n.z - sidewalkZ);
+        if (d > 22) continue;
+        let roadPen = 0;
+        for (const u of [0.25, 0.5, 0.75]) {
+          const mx = sidewalkX + (n.x - sidewalkX) * u;
+          const mz = sidewalkZ + (n.z - sidewalkZ) * u;
+          if (isPointInsideAnyRoadway(mx, mz, roadEntries)) {
+            roadPen = 80;
+            break;
+          }
+        }
+        let bldgPen = 0;
+        for (let k = 0; k < solidObstacles.length; k++) {
+          const ob = solidObstacles[k];
+          if (ob.id === target.id) continue;
+          const mx = (sidewalkX + n.x) * 0.5;
+          const mz = (sidewalkZ + n.z) * 0.5;
+          const dx = mx - ob.x;
+          const dz = mz - ob.z;
+          if (dx * dx + dz * dz > ob.maxRSq) continue;
+          const lx = dx * ob.cos - dz * ob.sin;
+          const lz = dx * ob.sin + dz * ob.cos;
+          if (Math.abs(lx) < ob.hw + 0.2 && Math.abs(lz) < ob.hl + 0.2) {
+            bldgPen = 60;
+            break;
+          }
+        }
+        const score = d + roadPen + bldgPen;
+        if (score < bestScore) {
+          bestScore = score;
+          bestNodeId = n.id;
+        }
+      }
+      if (bestNodeId < 0) return;
+
+      this.buildingEntrances.push({
+        buildingId: target.id,
+        buildingPos: {
+          x: target.position.x,
+          z: target.position.z,
+          rotY: target.rotationY,
+        },
+        doorPos: { x: doorX, z: doorZ },
+        insidePos: { x: insideX, z: insideZ },
+        sidewalkPos: { x: sidewalkX, z: sidewalkZ },
+        nx: anchor.nx,
+        nz: anchor.nz,
+        walkNodeId: bestNodeId,
+      });
+    };
+
     for (const target of targets) {
       if (!isBuildingKind(target.kind)) continue;
       const anchors = getBuildingDoorWorldAnchors(target);
@@ -2508,7 +3168,10 @@ export class StreetSimulatorScene {
             roadEntries,
             pathSidewalks,
           );
-          if (checkOut === 'road') continue;
+          if (checkOut === 'road') {
+            registerBuildingEntrance(target, anchor, 0.2);
+            continue;
+          }
         }
 
         let centerHitDist = -1;
@@ -2710,6 +3373,7 @@ export class StreetSimulatorScene {
           halfW,
           len: maxDEnd,
         });
+        registerBuildingEntrance(target, anchor, centerHitDist);
       }
     }
 
@@ -3688,7 +4352,7 @@ export class StreetSimulatorScene {
         goalTarget.set(0, 1.5, 0);
         break;
       case 'top':
-        goalPos.set(0, 68, 0.01);
+        goalPos.set(0, 96, 0.01);
         goalTarget.set(0, 0, 0);
         break;
       case 'side':
@@ -3727,45 +4391,62 @@ export class StreetSimulatorScene {
     this.selectedTargetId = selectedTargetId;
     this.selectedSidewalkKey = selectedSidewalkKey;
 
+    const weatherChanged = this.prevWeather !== settings.weather;
     const fixturesChanged =
       fixtures !== this.prevFixturesProp ||
       selectedFixtureId !== this.prevSelectedFixtureId ||
-      settings.showBeamEnvelope !== this.prevShowBeamEnvelope;
+      settings.showBeamEnvelope !== this.prevShowBeamEnvelope ||
+      weatherChanged;
     const targetsChanged = targets !== this.prevTargetsProp;
 
-    // 1. Ambient sky, fog & sun/moon mode (only update when changed)
-    if (this.prevAmbientMode !== settings.ambientMode) {
+    // 1. Ambient sky, fog, weather & sun/moon mode (only update when changed)
+    const timeOfDay = clamp(
+      typeof settings.timeOfDay === 'number'
+        ? settings.timeOfDay
+        : getTimeOfDayFromAmbientMode(settings.ambientMode),
+      MIN_TIME_OF_DAY,
+      MAX_TIME_OF_DAY,
+    );
+    if (
+      this.prevTimeOfDay !== timeOfDay ||
+      this.prevAmbientMode !== settings.ambientMode ||
+      weatherChanged
+    ) {
+      this.prevTimeOfDay = timeOfDay;
       this.prevAmbientMode = settings.ambientMode;
-      const presetMap: Record<
-        AmbientMode,
+      this.prevWeather = settings.weather;
+      this.currentWeather = settings.weather;
+
+      interface AmbientKeyframe {
+        hour: number;
+        skyHex: number;
+        fogDensity: number;
+        hemiSky: number;
+        hemiGround: number;
+        hemiIntensity: number;
+        keyColor: number;
+        keyIntensity: number;
+        keyPos: [number, number, number];
+        envIntensity: number;
+        exposure: number;
+      }
+
+      const keyframes: AmbientKeyframe[] = [
         {
-          skyHex: number;
-          fogDensity: number;
-          hemiSky: number;
-          hemiGround: number;
-          hemiIntensity: number;
-          keyColor: number;
-          keyIntensity: number;
-          keyPos: [number, number, number];
-          castSunShadow: boolean;
-          envIntensity: number;
-          exposure: number;
-        }
-      > = {
-        dawn: {
+          hour: 6.0, // Dawn
           skyHex: 0x526180,
           fogDensity: 0.0068,
           hemiSky: 0xf4b698,
           hemiGround: 0x222a3a,
-          hemiIntensity: 0.96,
+          hemiIntensity: 0.94,
           keyColor: 0xffb375,
           keyIntensity: 1.45,
-          keyPos: [-36, 12, 22],
-          castSunShadow: true,
+          keyPos: [-38, 10, 20],
           envIntensity: 0.56,
           exposure: 1.06,
         },
-        morning: {
+        {
+          hour: 9.5, // Morning
           skyHex: 0x89bce8,
           fogDensity: 0.004,
           hemiSky: 0xd0e9ff,
@@ -3774,50 +4455,63 @@ export class StreetSimulatorScene {
           keyColor: 0xfff4de,
           keyIntensity: 2.3,
           keyPos: [-24, 30, 18],
-          castSunShadow: true,
           envIntensity: 0.8,
           exposure: 0.96,
         },
-        noon: {
+        {
+          hour: 13.0, // Daylight / Midday
           skyHex: 0x76b8f2,
           fogDensity: 0.0032,
           hemiSky: 0xdff0ff,
           hemiGround: 0x454e59,
-          hemiIntensity: 1.3,
+          hemiIntensity: 1.32,
           keyColor: 0xffffff,
           keyIntensity: 2.75,
           keyPos: [10, 48, 14],
-          castSunShadow: true,
           envIntensity: 0.92,
           exposure: 0.92,
         },
-        sunset: {
+        {
+          hour: 16.8, // Golden Afternoon
+          skyHex: 0x7e9dc7,
+          fogDensity: 0.0044,
+          hemiSky: 0xf7d6b4,
+          hemiGround: 0x343746,
+          hemiIntensity: 1.12,
+          keyColor: 0xffd199,
+          keyIntensity: 2.25,
+          keyPos: [28, 22, -6],
+          envIntensity: 0.74,
+          exposure: 1.0,
+        },
+        {
+          hour: 18.5, // Sunset
           skyHex: 0x6a4962,
           fogDensity: 0.0062,
           hemiSky: 0xff9a69,
           hemiGround: 0x261f2f,
-          hemiIntensity: 0.94,
+          hemiIntensity: 0.9,
           keyColor: 0xff8c3d,
           keyIntensity: 1.8,
           keyPos: [38, 10, -18],
-          castSunShadow: true,
           envIntensity: 0.56,
           exposure: 1.08,
         },
-        twilight: {
+        {
+          hour: 20.0, // Twilight
           skyHex: 0x131d33,
           fogDensity: 0.007,
           hemiSky: 0x4b6a9e,
           hemiGround: 0x121824,
-          hemiIntensity: 0.85,
+          hemiIntensity: 0.68,
           keyColor: 0x94b5eb,
           keyIntensity: 0.55,
           keyPos: [-16, 22, 14],
-          castSunShadow: false,
-          envIntensity: 0.48,
-          exposure: 1.15,
+          envIntensity: 0.44,
+          exposure: 1.14,
         },
-        night: {
+        {
+          hour: 23.0, // Night
           skyHex: 0x070a12,
           fogDensity: 0.0075,
           hemiSky: 0x385178,
@@ -3826,29 +4520,236 @@ export class StreetSimulatorScene {
           keyColor: 0x9ab8e8,
           keyIntensity: 0.22,
           keyPos: [-16, 22, 14],
-          castSunShadow: false,
           envIntensity: 0.22,
           exposure: 1.15,
         },
-      };
+        {
+          hour: 24.0, // Midnight
+          skyHex: 0x060910,
+          fogDensity: 0.0076,
+          hemiSky: 0x32496e,
+          hemiGround: 0x0e1219,
+          hemiIntensity: 0.32,
+          keyColor: 0x94b2e3,
+          keyIntensity: 0.2,
+          keyPos: [-16, 22, 14],
+          envIntensity: 0.2,
+          exposure: 1.15,
+        },
+      ];
 
-      const cfg = presetMap[settings.ambientMode] ?? presetMap.night;
-      (this.scene.background as THREE.Color).setHex(cfg.skyHex);
+      let kA = keyframes[keyframes.length - 2];
+      let kB = keyframes[keyframes.length - 1];
+      let alpha = 0;
+      for (let i = 0; i < keyframes.length - 1; i++) {
+        if (timeOfDay >= keyframes[i].hour && timeOfDay <= keyframes[i + 1].hour) {
+          kA = keyframes[i];
+          kB = keyframes[i + 1];
+          alpha =
+            (timeOfDay - kA.hour) / Math.max(0.0001, kB.hour - kA.hour);
+          break;
+        }
+      }
+      // Smoothstep easing for natural twilight/sunrise transitions
+      const smoothAlpha = alpha * alpha * (3 - 2 * alpha);
+
+      const skyCol = new THREE.Color(kA.skyHex).lerp(
+        new THREE.Color(kB.skyHex),
+        smoothAlpha,
+      );
+      const fogCol = skyCol.clone();
+      const hemiSkyCol = new THREE.Color(kA.hemiSky).lerp(
+        new THREE.Color(kB.hemiSky),
+        smoothAlpha,
+      );
+      const hemiGroundCol = new THREE.Color(kA.hemiGround).lerp(
+        new THREE.Color(kB.hemiGround),
+        smoothAlpha,
+      );
+      const keyCol = new THREE.Color(kA.keyColor).lerp(
+        new THREE.Color(kB.keyColor),
+        smoothAlpha,
+      );
+
+      // Apply correlated color temperature (Kelvin) shift to ambient & key lighting
+      const ambientKelvin = getTimeOfDayKelvin(timeOfDay);
+      const kelvinRgb = kelvinToRgb(ambientKelvin);
+      const kelvinTint = new THREE.Color(
+        kelvinRgb.r / 255,
+        kelvinRgb.g / 255,
+        kelvinRgb.b / 255,
+      );
+      hemiSkyCol.lerp(kelvinTint, 0.24);
+      keyCol.lerp(kelvinTint, 0.28);
+
+      const baseFogDensity =
+        kA.fogDensity + (kB.fogDensity - kA.fogDensity) * smoothAlpha;
+      const baseHemiIntensity =
+        kA.hemiIntensity + (kB.hemiIntensity - kA.hemiIntensity) * smoothAlpha;
+      const baseKeyIntensity =
+        kA.keyIntensity + (kB.keyIntensity - kA.keyIntensity) * smoothAlpha;
+      const baseEnvIntensity =
+        kA.envIntensity + (kB.envIntensity - kA.envIntensity) * smoothAlpha;
+      const baseExposure =
+        kA.exposure + (kB.exposure - kA.exposure) * smoothAlpha;
+
+      let fogDensity = baseFogDensity;
+      let hemiIntensity = baseHemiIntensity;
+      let keyIntensity = baseKeyIntensity;
+      const keyPos: [number, number, number] = [
+        kA.keyPos[0] + (kB.keyPos[0] - kA.keyPos[0]) * smoothAlpha,
+        kA.keyPos[1] + (kB.keyPos[1] - kA.keyPos[1]) * smoothAlpha,
+        kA.keyPos[2] + (kB.keyPos[2] - kA.keyPos[2]) * smoothAlpha,
+      ];
+      let castSunShadow = baseKeyIntensity >= 0.85;
+      let envIntensity = baseEnvIntensity;
+      let exposure = baseExposure;
+      let pavementWetness = 0.0;
+      let isSnowing = false;
+
+      if (settings.weather === 'clear') {
+        fogDensity = baseFogDensity * 0.72;
+        if (timeOfDay >= 21.5) {
+          const nightFade = clamp((timeOfDay - 21.5) / 1.5, 0, 1);
+          skyCol.lerp(new THREE.Color(0x050811), nightFade * 0.65);
+          fogCol.lerp(new THREE.Color(0x060913), nightFade * 0.65);
+          keyIntensity = Math.max(keyIntensity, 0.24);
+        }
+      } else if (settings.weather === 'rainy') {
+        skyCol.lerp(new THREE.Color(0x0b1322), 0.72);
+        fogCol.lerp(new THREE.Color(0x0f192b), 0.76);
+        fogDensity = Math.max(baseFogDensity * 1.9, 0.0145);
+        hemiSkyCol.lerp(new THREE.Color(0x4a648a), 0.6);
+        hemiGroundCol.lerp(new THREE.Color(0x161f2d), 0.65);
+        hemiIntensity = Math.max(baseHemiIntensity * 0.95, 0.46);
+        keyCol.lerp(new THREE.Color(0x88a8d8), 0.55);
+        keyIntensity = baseKeyIntensity * 0.55;
+        castSunShadow = false;
+        envIntensity = Math.max(baseEnvIntensity, 0.54);
+        exposure = Math.max(baseExposure, 1.12);
+        pavementWetness = 1.0;
+      } else if (settings.weather === 'stormy') {
+        skyCol.lerp(new THREE.Color(0x060a14), 0.88);
+        fogCol.lerp(new THREE.Color(0x09101f), 0.9);
+        fogDensity = Math.max(baseFogDensity * 2.45, 0.0195);
+        hemiSkyCol.lerp(new THREE.Color(0x364a6b), 0.75);
+        hemiGroundCol.lerp(new THREE.Color(0x0e1420), 0.8);
+        hemiIntensity = Math.max(baseHemiIntensity * 0.75, 0.38);
+        keyCol.lerp(new THREE.Color(0x7c9bc9), 0.7);
+        keyIntensity = baseKeyIntensity * 0.35;
+        castSunShadow = false;
+        envIntensity = Math.max(baseEnvIntensity, 0.52);
+        exposure = Math.max(baseExposure, 1.1);
+        pavementWetness = 1.0;
+      } else if (settings.weather === 'foggy') {
+        skyCol.lerp(new THREE.Color(0x283247), 0.75);
+        fogCol.lerp(new THREE.Color(0x2f3b54), 0.84);
+        fogDensity = Math.max(baseFogDensity * 3.1, 0.0265);
+        hemiSkyCol.lerp(new THREE.Color(0x6d7fa3), 0.7);
+        hemiGroundCol.lerp(new THREE.Color(0x1f2533), 0.7);
+        hemiIntensity = Math.max(baseHemiIntensity * 0.92, 0.68);
+        keyCol.lerp(new THREE.Color(0xdba279), 0.6);
+        keyIntensity = Math.max(baseKeyIntensity * 0.65, 0.42);
+        castSunShadow = false;
+        envIntensity = Math.max(baseEnvIntensity, 0.42);
+        exposure = Math.max(baseExposure, 1.08);
+        pavementWetness = 0.25;
+      } else if (settings.weather === 'snowing') {
+        isSnowing = true;
+        skyCol.lerp(new THREE.Color(0x2d3c52), 0.72);
+        fogCol.lerp(new THREE.Color(0x3b4d66), 0.8);
+        fogDensity = Math.max(baseFogDensity * 2.15, 0.0165);
+        hemiSkyCol.lerp(new THREE.Color(0xbfd6f2), 0.72);
+        hemiGroundCol.lerp(new THREE.Color(0x4f6178), 0.65);
+        hemiIntensity = Math.max(baseHemiIntensity * 1.15, 0.72);
+        keyCol.lerp(new THREE.Color(0xdbeafe), 0.65);
+        keyIntensity = Math.max(baseKeyIntensity * 0.7, 0.38);
+        castSunShadow = false;
+        envIntensity = Math.max(baseEnvIntensity, 0.56);
+        exposure = Math.max(baseExposure, 1.08);
+        pavementWetness = 0.15;
+      }
+
+      this.baseSkyColor.copy(skyCol);
+      this.baseFogColor.copy(fogCol);
+      this.baseExposure = exposure;
+      if (settings.weather === 'stormy') {
+        if (weatherChanged) {
+          this.stormFlashTimer = 0.55;
+          this.stormFlashIntensity = 0;
+        }
+      } else {
+        this.stormFlashIntensity = 0;
+        if (this.stormLightningLight) {
+          this.stormLightningLight.intensity = 0;
+        }
+      }
+
+      (this.scene.background as THREE.Color).copy(skyCol);
       const fog = this.scene.fog as THREE.FogExp2;
-      fog.color.setHex(cfg.skyHex);
-      fog.density = cfg.fogDensity;
+      fog.color.copy(fogCol);
+      fog.density = fogDensity;
 
-      this.hemiLight.color.setHex(cfg.hemiSky);
-      this.hemiLight.groundColor.setHex(cfg.hemiGround);
-      this.hemiLight.intensity = cfg.hemiIntensity;
+      this.hemiLight.color.copy(hemiSkyCol);
+      this.hemiLight.groundColor.copy(hemiGroundCol);
+      this.hemiLight.intensity = hemiIntensity;
 
-      this.moonLight.color.setHex(cfg.keyColor);
-      this.moonLight.intensity = cfg.keyIntensity;
-      this.moonLight.position.set(cfg.keyPos[0], cfg.keyPos[1], cfg.keyPos[2]);
-      this.moonLight.castShadow = !this.isSoftwareGl && cfg.castSunShadow;
+      this.moonLight.color.copy(keyCol);
+      this.moonLight.intensity = keyIntensity;
+      this.moonLight.position.set(keyPos[0], keyPos[1], keyPos[2]);
+      this.moonLight.castShadow = !this.isSoftwareGl && castSunShadow;
 
-      this.scene.environmentIntensity = cfg.envIntensity;
-      this.renderer.toneMappingExposure = cfg.exposure;
+      this.scene.environmentIntensity = envIntensity;
+      this.renderer.toneMappingExposure = exposure;
+
+      // Update wet/dry/snowy pavement & ground roughness and tint
+      setRoadSurfaceWetness(pavementWetness);
+      this.sidewalkMat.color.setHex(isSnowing ? 0xdde7f3 : 0xffffff);
+      this.sidewalkMat.roughness = isSnowing ? 0.9 : 0.88 - pavementWetness * 0.54;
+      this.sidewalkMat.metalness = isSnowing ? 0.02 : 0.02 + pavementWetness * 0.16;
+      this.selectedSidewalkMat.roughness = 0.84 - pavementWetness * 0.48;
+      this.curbMat.color.setHex(isSnowing ? 0x94a3b8 : 0x475569);
+      this.curbMat.roughness = isSnowing ? 0.86 : 0.78 - pavementWetness * 0.4;
+      if (this.terrainMat) {
+        this.terrainMat.color.setHex(isSnowing ? 0x6f8096 : 0x0b0f17);
+        this.terrainMat.roughness = isSnowing ? 0.92 : 0.95 - pavementWetness * 0.55;
+        this.terrainMat.metalness = isSnowing ? 0.02 : pavementWetness * 0.12;
+      }
+
+      // Toggle weather particle layers
+      if (this.starField) {
+        this.starField.visible =
+          settings.weather === 'clear' &&
+          (timeOfDay >= 19.3 || timeOfDay <= 6.2);
+      }
+      const isRaining = settings.weather === 'rainy' || settings.weather === 'stormy';
+      if (this.rainLines) {
+        this.rainLines.visible = isRaining;
+        const rainMat = this.rainLines.material as THREE.LineBasicMaterial;
+        rainMat.opacity = settings.weather === 'stormy' ? 0.56 : 0.38;
+        if (this.rainLines.visible) {
+          this.updateRainSystem(0, settings.weather === 'stormy');
+        }
+      }
+      if (this.rainRipples) {
+        this.rainRipples.visible = isRaining;
+      }
+      if (this.fogWispsGroup) {
+        this.fogWispsGroup.visible =
+          settings.weather === 'foggy' || settings.weather === 'stormy';
+        const wispScale = settings.weather === 'stormy' ? 0.55 : 1.0;
+        for (const w of this.fogWispData) {
+          const mat = w.sprite.material as THREE.SpriteMaterial;
+          mat.color.copy(fogCol).lerp(new THREE.Color(0x9cb2d4), 0.35);
+          mat.opacity = w.baseOpacity * wispScale;
+        }
+      }
+      if (this.snowPoints) {
+        this.snowPoints.visible = settings.weather === 'snowing';
+        if (this.snowPoints.visible) {
+          this.updateSnowSystem(0);
+        }
+      }
     }
 
     this.currentLuxThreshold = settings.luxThreshold;
@@ -3936,7 +4837,11 @@ export class StreetSimulatorScene {
       }
 
       let enabledShadowCount = 0;
-      fixtures.forEach((f) => {
+      let activeGoboCount = 0;
+      const orderedFixtures = [...fixtures].sort((a, b) =>
+        a.id === selectedFixtureId ? -1 : b.id === selectedFixtureId ? 1 : 0,
+      );
+      orderedFixtures.forEach((f) => {
         let entry = this.lightEntries.get(f.id);
         if (!entry) {
           const spotLight = new THREE.SpotLight(0xffffff, 0, 55, Math.PI / 4, 0.32, 2);
@@ -3997,6 +4902,19 @@ export class StreetSimulatorScene {
           sectorAnglesSig,
           f.poleYawAngle ?? f.yawAngle,
         );
+        const weatherBeamBoost =
+          this.currentWeather === 'foggy'
+            ? 1.42
+            : this.currentWeather === 'stormy'
+              ? 1.34
+              : this.currentWeather === 'snowing'
+                ? 1.28
+                : this.currentWeather === 'rainy'
+                  ? 1.24
+                  : 1.0;
+        if (weatherBeamBoost !== 1.0) {
+          entry.poleRefs.beamMaterial.uniforms.uIntensity.value *= weatherBeamBoost;
+        }
 
         // Position real Three.js lights at optical center
         entry.spotLight.position.set(f.position.x, f.height, f.position.z);
@@ -4056,11 +4974,20 @@ export class StreetSimulatorScene {
           entry.pointLight.castShadow = canShadow && blend >= 0.35 && openRatio > 0.05;
         }
 
-        if ((shieldMask === 0 && !hasCustomAngles) || !f.enabled || entry.spotLight.intensity <= 0.001) {
+        entry.spotLight.visible = f.enabled && entry.spotLight.intensity > 0.001;
+        entry.pointLight.visible = f.enabled && entry.pointLight.intensity > 0.001;
+
+        if (
+          (shieldMask === 0 && !hasCustomAngles) ||
+          !f.enabled ||
+          entry.spotLight.intensity <= 0.001 ||
+          activeGoboCount >= 6
+        ) {
           if (entry.spotLight.map !== null) {
             entry.spotLight.map = null;
           }
         } else {
+          activeGoboCount++;
           const goboSig = `${shieldMask}:${f.angleRange}:${sectorAnglesSig}:${f.tiltAngle}:${f.yawAngle}:${Math.round(entry.spotLight.angle * 1000)}`;
           if (entry.goboSignature !== goboSig || !entry.goboTex) {
             entry.goboSignature = goboSig;
@@ -4144,6 +5071,7 @@ export class StreetSimulatorScene {
         let liveX = t.position.x;
         let liveZ = t.position.z;
         let liveRotY = t.rotationY;
+        let syncedActor: AnimatedActorState | undefined;
 
         if (t.motion) {
           let actor = this.animatedActors.get(t.id);
@@ -4153,9 +5081,11 @@ export class StreetSimulatorScene {
             actor.kind !== t.kind ||
             actor.routeId !== t.routeId
           ) {
+            const driverAggression = 0.88 + Math.random() * 0.24;
+            const driverCaution = 0.86 + Math.random() * 0.36;
             const baseSpeed =
               t.motion === 'drive'
-                ? getActorBaseSpeed(t.kind, t.rotationY) * (0.82 + Math.random() * 0.36)
+                ? getActorBaseSpeed(t.kind, t.rotationY) * driverAggression * (0.9 + Math.random() * 0.2)
                 : getActorBaseSpeed(t.kind, t.rotationY) * (0.76 + Math.random() * 0.48);
             actor = {
               motion: t.motion,
@@ -4176,6 +5106,13 @@ export class StreetSimulatorScene {
               roundaboutSteps: 0,
               roundaboutTargetSteps: 1 + Math.floor(Math.random() * 8),
               speedDriftTimer: 2.5 + Math.random() * 5.0,
+              driverAggression,
+              driverCaution,
+              speedNoisePhase: Math.random() * Math.PI * 2,
+              speedNoiseFreq: 0.34 + Math.random() * 0.32,
+              driveReactionTimer: 0,
+              driveWasStopped: false,
+              isBraking: false,
               offGraphTurnRate: (Math.random() - 0.5) * 0.45,
               offGraphTimer: 1.5 + Math.random() * 3.0,
               walkPauseTimer: t.motion === 'walk' && Math.random() < 0.25 ? Math.random() * 1.4 : 0,
@@ -4191,6 +5128,12 @@ export class StreetSimulatorScene {
               crossingStepIdx: 0,
               crossingCurbPaused: false,
               lastCrossingPathRef: t.crossingPath,
+              buildingVisitTimer:
+                t.motion === 'walk' ? 300 + Math.random() * 120 : undefined,
+              parkingTripTimer:
+                t.motion === 'drive' && (t.kind === 'sedan' || t.kind === 'van')
+                  ? 420 + Math.random() * 180
+                  : undefined,
             };
             if (actor.motion === 'drive') {
               this.assignInitialGraphRoute(actor);
@@ -4215,9 +5158,14 @@ export class StreetSimulatorScene {
               actor.crossingCurbPaused = false;
               actor.lastCrossingPathRef = t.crossingPath;
               if (actor.motion === 'walk') {
+                this.clearActorBuildingVisit(actor);
+                group.visible = true;
                 this.initPedestrianWalk(actor);
               } else {
                 this.clearActorParkingState(actor);
+                if (actor.kind === 'sedan' || actor.kind === 'van') {
+                  actor.parkingTripTimer = 420 + Math.random() * 180;
+                }
                 actor.roundaboutSteps = 0;
                 actor.roundaboutTargetSteps = 1 + Math.floor(Math.random() * 8);
                 this.assignInitialGraphRoute(actor);
@@ -4251,6 +5199,7 @@ export class StreetSimulatorScene {
           liveX = actor.x;
           liveZ = actor.z;
           liveRotY = actor.rotationY;
+          syncedActor = actor;
         } else {
           this.animatedActors.delete(t.id);
         }
@@ -4258,6 +5207,11 @@ export class StreetSimulatorScene {
         const groundY = this.getGroundPlacementHeight(liveX, liveZ, t.kind);
         group.position.set(liveX, groundY, liveZ);
         group.rotation.y = liveRotY;
+        if (syncedActor && syncedActor.motion === 'walk') {
+          group.visible = syncedActor.buildingVisitPhase !== 'inside';
+        } else {
+          group.visible = true;
+        }
 
         const defaultDims = BUILDING_DEFAULT_DIMENSIONS[t.kind];
         const defaultH = BUILDING_DEFAULT_HEIGHTS[t.kind];
@@ -4280,6 +5234,15 @@ export class StreetSimulatorScene {
             group.getObjectByName('buildingBody');
           if (bodyGroup) {
             bodyGroup.scale.set(wScale, hScale, lScale);
+          }
+          const clockAssembly = group.userData.clockAssembly as THREE.Group | undefined;
+          if (clockAssembly) {
+            const uniformClockScale = Math.min(wScale, hScale);
+            clockAssembly.scale.set(
+              uniformClockScale / Math.max(wScale, 1e-4),
+              uniformClockScale / Math.max(hScale, 1e-4),
+              1,
+            );
           }
           const contactPlane = group.userData.contactPlane as THREE.Mesh | undefined;
           if (contactPlane) {
@@ -4497,7 +5460,7 @@ export class StreetSimulatorScene {
       const cz = bestInt ? bestInt.position.z : tl.position.z;
       const cos = Math.cos(tl.rotationY);
       const sin = Math.sin(tl.rotationY);
-      const offset = ((cx * 0.14 + cz * 0.18) % 24 + 24) % 24;
+      const offset = ((cx * 0.14 + cz * 0.18) % 44 + 44) % 44;
 
       controllers.push({
         targetId: tl.id,
@@ -4525,53 +5488,53 @@ export class StreetSimulatorScene {
     remX: number;
     remZ: number;
   } {
-    const cycle = 24.0;
+    const cycle = 44.0;
     const t = (((this.trafficSignalClock + ctrl.cycleOffset) % cycle) + cycle) % cycle;
-    if (t < 7.5) {
+    if (t < 16.0) {
       return {
         axisX: 'green',
         axisZ: 'red',
-        remX: Math.max(1, Math.ceil(7.5 - t)),
-        remZ: Math.max(1, Math.ceil(12.0 - t)),
+        remX: Math.max(1, Math.ceil(16.0 - t)),
+        remZ: Math.max(1, Math.ceil(22.0 - t)),
       };
     }
-    if (t < 9.5) {
+    if (t < 19.0) {
       return {
         axisX: 'yellow',
         axisZ: 'red',
-        remX: Math.max(1, Math.ceil(9.5 - t)),
-        remZ: Math.max(1, Math.ceil(12.0 - t)),
+        remX: Math.max(1, Math.ceil(19.0 - t)),
+        remZ: Math.max(1, Math.ceil(22.0 - t)),
       };
     }
-    if (t < 12.0) {
+    if (t < 22.0) {
       return {
         axisX: 'red',
         axisZ: 'red',
-        remX: Math.max(1, Math.ceil(24.0 - t)),
-        remZ: Math.max(1, Math.ceil(12.0 - t)),
+        remX: Math.max(1, Math.ceil(44.0 - t)),
+        remZ: Math.max(1, Math.ceil(22.0 - t)),
       };
     }
-    if (t < 19.5) {
+    if (t < 38.0) {
       return {
         axisX: 'red',
         axisZ: 'green',
-        remX: Math.max(1, Math.ceil(24.0 - t)),
-        remZ: Math.max(1, Math.ceil(19.5 - t)),
+        remX: Math.max(1, Math.ceil(44.0 - t)),
+        remZ: Math.max(1, Math.ceil(38.0 - t)),
       };
     }
-    if (t < 21.5) {
+    if (t < 41.0) {
       return {
         axisX: 'red',
         axisZ: 'yellow',
-        remX: Math.max(1, Math.ceil(24.0 - t)),
-        remZ: Math.max(1, Math.ceil(21.5 - t)),
+        remX: Math.max(1, Math.ceil(44.0 - t)),
+        remZ: Math.max(1, Math.ceil(41.0 - t)),
       };
     }
     return {
       axisX: 'red',
       axisZ: 'red',
-      remX: Math.max(1, Math.ceil(24.0 - t)),
-      remZ: Math.max(1, Math.ceil(36.0 - t)),
+      remX: Math.max(1, Math.ceil(44.0 - t)),
+      remZ: Math.max(1, Math.ceil(66.0 - t)),
     };
   }
 
@@ -4945,6 +5908,187 @@ export class StreetSimulatorScene {
     actor.parkingReverseStartYaw = undefined;
     actor.parkingExitRejoinSubIdx = undefined;
     actor.parkingLotPose = undefined;
+  }
+
+  private clearActorBuildingVisit(actor: AnimatedActorState): void {
+    actor.buildingVisitPhase = undefined;
+    actor.visitBuildingId = undefined;
+    actor.visitBuildingPose = undefined;
+    actor.visitDoorPos = undefined;
+    actor.visitInsidePos = undefined;
+    actor.visitSidewalkPos = undefined;
+    actor.visitRouteNodes = undefined;
+    actor.visitStepIdx = undefined;
+    actor.visitDwellTimer = undefined;
+    actor.visitStuckCount = undefined;
+  }
+
+  private isVisitBuildingValid(actor: AnimatedActorState): boolean {
+    if (!actor.visitBuildingId || !actor.visitBuildingPose) return false;
+    const bldg = this.currentTargets.find((t) => t.id === actor.visitBuildingId);
+    if (!bldg) return false;
+    return (
+      Math.hypot(
+        bldg.position.x - actor.visitBuildingPose.x,
+        bldg.position.z - actor.visitBuildingPose.z,
+      ) <= 0.05 && Math.abs(bldg.rotationY - actor.visitBuildingPose.rotationY) <= 0.02
+    );
+  }
+
+  private tryAssignBuildingVisit(actorId: string, actor: AnimatedActorState): boolean {
+    if (this.buildingEntrances.length === 0 || this.walkGraph.nodes.length === 0) {
+      return false;
+    }
+
+    const { nodes, edges } = this.walkGraph;
+    const nNodes = nodes.length;
+    let startNodeId = -1;
+
+    if (
+      actor.walkCurrNodeId !== undefined &&
+      actor.walkCurrNodeId >= 0 &&
+      actor.walkCurrNodeId < nNodes &&
+      edges[actor.walkCurrNodeId].length > 0 &&
+      Math.hypot(nodes[actor.walkCurrNodeId].x - actor.x, nodes[actor.walkCurrNodeId].z - actor.z) < 12
+    ) {
+      startNodeId = actor.walkCurrNodeId;
+    } else {
+      let bestDist = Infinity;
+      for (let i = 0; i < nNodes; i++) {
+        if (edges[i].length === 0) continue;
+        const d = Math.hypot(nodes[i].x - actor.x, nodes[i].z - actor.z);
+        if (d < bestDist) {
+          bestDist = d;
+          startNodeId = i;
+        }
+      }
+    }
+    if (startNodeId < 0) return false;
+
+    const dist = new Float64Array(nNodes).fill(Infinity);
+    const parentNode = new Int32Array(nNodes).fill(-1);
+    const visited = new Uint8Array(nNodes);
+    dist[startNodeId] = 0;
+
+    for (let iter = 0; iter < nNodes; iter++) {
+      let u = -1;
+      let bestD = Infinity;
+      for (let i = 0; i < nNodes; i++) {
+        if (!visited[i] && dist[i] < bestD) {
+          bestD = dist[i];
+          u = i;
+        }
+      }
+      if (u < 0 || bestD === Infinity) break;
+      visited[u] = 1;
+
+      const uNode = nodes[u];
+      for (const edge of edges[u]) {
+        const vNode = nodes[edge.toNodeId];
+        const segLen = Math.hypot(vNode.x - uNode.x, vNode.z - uNode.z);
+        const hits = this.countSegmentBuildingHits(uNode.x, uNode.z, vNode.x, vNode.z, 0.26);
+        const cost = segLen + (hits > 0 ? 500 : 0);
+        const cand = bestD + cost;
+        if (cand < dist[edge.toNodeId]) {
+          dist[edge.toNodeId] = cand;
+          parentNode[edge.toNodeId] = u;
+        }
+      }
+    }
+
+    const visitorCounts = new Map<string, number>();
+    for (const [otherId, other] of this.animatedActors.entries()) {
+      if (otherId === actorId || other.motion !== 'walk') continue;
+      if (
+        other.visitBuildingId &&
+        (other.buildingVisitPhase === 'approaching-building' ||
+          other.buildingVisitPhase === 'entering-door' ||
+          other.buildingVisitPhase === 'exiting-door')
+      ) {
+        visitorCounts.set(
+          other.visitBuildingId,
+          (visitorCounts.get(other.visitBuildingId) ?? 0) + 1,
+        );
+      }
+    }
+
+    const candidates: Array<{ entrance: BuildingEntranceSpec; score: number }> = [];
+    for (const ent of this.buildingEntrances) {
+      if (ent.walkNodeId < 0 || ent.walkNodeId >= nNodes) continue;
+      const activeAtDoor = visitorCounts.get(ent.buildingId) ?? 0;
+      if (activeAtDoor >= 2) continue;
+      const d = dist[ent.walkNodeId];
+      if (!Number.isFinite(d) || d >= 500) continue;
+      const busyPenalty = activeAtDoor * 45;
+      const distPref = d < 6 ? 12 : d > 75 ? (d - 75) * 0.6 : 0;
+      candidates.push({
+        entrance: ent,
+        score: distPref + busyPenalty + Math.random() * 35,
+      });
+    }
+    if (candidates.length === 0) return false;
+    candidates.sort((a, b) => a.score - b.score);
+    const picked = candidates[0].entrance;
+
+    const routeNodes: number[] = [];
+    let cur = picked.walkNodeId;
+    let guard = 0;
+    while (cur !== startNodeId && guard < nNodes + 2) {
+      routeNodes.push(cur);
+      const pn = parentNode[cur];
+      if (pn < 0) return false;
+      cur = pn;
+      guard++;
+    }
+    routeNodes.push(startNodeId);
+    routeNodes.reverse();
+
+    if (routeNodes.length > 1) {
+      const n0 = nodes[routeNodes[0]];
+      if (Math.hypot(n0.x - actor.x, n0.z - actor.z) < 0.65) {
+        routeNodes.shift();
+      }
+    }
+
+    const firstId = routeNodes.shift();
+    actor.buildingVisitPhase = 'approaching-building';
+    actor.visitBuildingId = picked.buildingId;
+    actor.visitBuildingPose = {
+      x: picked.buildingPos.x,
+      z: picked.buildingPos.z,
+      rotationY: picked.buildingPos.rotY,
+    };
+    actor.visitDoorPos = { ...picked.doorPos };
+    actor.visitInsidePos = { ...picked.insidePos };
+    actor.visitSidewalkPos = { ...picked.sidewalkPos };
+    actor.visitRouteNodes = routeNodes;
+    actor.visitStepIdx = 0;
+    actor.visitStuckCount = 0;
+
+    actor.crossingWaypoints = undefined;
+    actor.crossingStepIdx = 0;
+    actor.crossingCurbPaused = false;
+    actor.walkPauseTimer = 0;
+
+    if (firstId !== undefined) {
+      const prevId = actor.walkCurrNodeId;
+      actor.walkPrevNodeId = prevId;
+      actor.walkCurrNodeId = firstId;
+      const firstEdge =
+        prevId !== undefined
+          ? edges[prevId]?.find((e) => e.toNodeId === firstId)
+          : undefined;
+      actor.walkIsCrosswalk = firstEdge?.isCrosswalk ?? false;
+      actor.walkGoalX = nodes[firstId].x;
+      actor.walkGoalZ = nodes[firstId].z;
+    } else {
+      actor.buildingVisitPhase = 'entering-door';
+      actor.visitStepIdx = 0;
+      actor.walkIsCrosswalk = false;
+      actor.walkGoalX = picked.sidewalkPos.x;
+      actor.walkGoalZ = picked.sidewalkPos.z;
+    }
+    return true;
   }
 
   private updateRoadDrivewayCurbs(targets: StreetTarget[]): void {
@@ -5401,8 +6545,9 @@ export class StreetSimulatorScene {
         const oProjW = otherHalfLen * sinH + otherHalfW * Math.abs(dotH);
 
         if (lat < myHalfW + oProjW + 0.45) {
-          const minClearFront = actor.halfLen + oProjL + 0.85;
-          const minClearRear = actor.halfLen + oProjL + 0.6;
+          const isHeavy = actor.kind === 'bus' || actor.kind === 'truck';
+          const minClearFront = actor.halfLen + oProjL + (isHeavy ? 0.3 : 0.25);
+          const minClearRear = actor.halfLen + oProjL + (isHeavy ? 0.3 : 0.2);
           if (relFwd > -minClearRear && relFwd < minClearFront) {
             return false;
           }
@@ -5517,12 +6662,47 @@ export class StreetSimulatorScene {
 
   private isPointBlockedForPedestrian(px: number, pz: number): boolean {
     if (Math.abs(px) > MAP_HALF_X - 1.0 || Math.abs(pz) > MAP_HALF_Z - 1.0) return true;
+    for (const f of this.currentFixtures) {
+      const poleYawRad = degToRad(f.poleYawAngle ?? f.yawAngle);
+      const poleX = f.position.x - 1.05 * Math.sin(poleYawRad);
+      const poleZ = f.position.z - 1.05 * Math.cos(poleYawRad);
+      if (Math.hypot(px - poleX, pz - poleZ) < 0.68) return true;
+    }
     for (const t of this.currentTargets) {
+      if (t.kind === 'pedestrian') continue;
+      if (isVehicleKind(t.kind)) {
+        const animVeh = this.animatedActors.get(t.id);
+        if (animVeh && animVeh.currentSpeed > 1.5) continue;
+        const vx = animVeh ? animVeh.x : t.position.x;
+        const vz = animVeh ? animVeh.z : t.position.z;
+        const vRotY = animVeh ? animVeh.rotationY : t.rotationY;
+        const vHalfL = (animVeh ? animVeh.halfLen : getActorHalfLength(t.kind)) + 0.36;
+        const vHalfW = getActorHalfWidth(t.kind) + 0.36;
+        const dx = px - vx;
+        const dz = pz - vz;
+        const cosR = Math.cos(vRotY);
+        const sinR = Math.sin(vRotY);
+        const lx = dx * cosR - dz * sinR;
+        const lz = dx * sinR + dz * cosR;
+        if (Math.abs(lx) < vHalfL && Math.abs(lz) < vHalfW) return true;
+        continue;
+      }
       if (t.motion || (isRoadOrPathKind(t.kind) && t.kind !== 'parking-lot')) {
         continue;
       }
       if (t.kind === 'traffic-light') {
-        if (Math.hypot(px - t.position.x, pz - t.position.z) < 0.5) return true;
+        const cosR = Math.cos(t.rotationY);
+        const sinR = Math.sin(t.rotationY);
+        for (const [lx, lz] of [
+          [0, 0],
+          [-10.9, 0],
+          [-10.9, -10.9],
+          [0, -10.9],
+        ] as [number, number][]) {
+          const wx = t.position.x + lx * cosR + lz * sinR;
+          const wz = t.position.z - lx * sinR + lz * cosR;
+          if (Math.hypot(px - wx, pz - wz) < 0.68) return true;
+        }
         continue;
       }
       const bDims =
@@ -5530,8 +6710,8 @@ export class StreetSimulatorScene {
           ? { width: 12.8, length: 9.4 }
           : BUILDING_DEFAULT_DIMENSIONS[t.kind];
       if (bDims) {
-        const hw = (t.width ?? bDims.width) * 0.5 + 0.42;
-        const hl = (t.length ?? bDims.length) * 0.5 + 0.42;
+        const hw = (t.width ?? bDims.width) * 0.5 + 0.58;
+        const hl = (t.length ?? bDims.length) * 0.5 + 0.58;
         const dx = px - t.position.x;
         const dz = pz - t.position.z;
         const cosR = Math.cos(t.rotationY);
@@ -5541,12 +6721,19 @@ export class StreetSimulatorScene {
         if (Math.abs(lx) < hw && Math.abs(lz) < hl) return true;
         continue;
       }
-      const rad =
-        t.kind === 'tree'
-          ? 1.45
-          : t.kind === 'hedge' || t.kind === 'bench'
-            ? 1.3
-            : 0.85;
+      if (t.kind === 'hedge' || t.kind === 'bench' || t.kind === 'crate') {
+        const hw = (t.kind === 'hedge' ? 1.3 : t.kind === 'bench' ? 0.93 : 0.62) + 0.32;
+        const hl = (t.kind === 'hedge' ? 0.44 : t.kind === 'bench' ? 0.325 : 0.62) + 0.32;
+        const dx = px - t.position.x;
+        const dz = pz - t.position.z;
+        const cosR = Math.cos(t.rotationY);
+        const sinR = Math.sin(t.rotationY);
+        const lx = dx * cosR - dz * sinR;
+        const lz = dx * sinR + dz * cosR;
+        if (Math.abs(lx) < hw && Math.abs(lz) < hl) return true;
+        continue;
+      }
+      const rad = t.kind === 'tree' ? 0.55 : t.kind === 'bollard' ? 0.44 : 0.65;
       if (Math.hypot(px - t.position.x, pz - t.position.z) < rad) return true;
     }
     return false;
@@ -5558,6 +6745,7 @@ export class StreetSimulatorScene {
     actor.walkGoalX = undefined;
     actor.walkGoalZ = undefined;
     actor.walkIsCrosswalk = false;
+    actor.crosswalkCommitted = false;
     actor.crossingCurbPaused = false;
     actor.seekingSidewalk = false;
 
@@ -5719,6 +6907,7 @@ export class StreetSimulatorScene {
     actor.crossingStepIdx = 0;
     actor.crossingCurbPaused = false;
     actor.walkIsCrosswalk = false;
+    actor.crosswalkCommitted = false;
 
     const nodes = this.walkGraph.nodes;
     let bestId = -1;
@@ -5870,30 +7059,39 @@ export class StreetSimulatorScene {
     dx: number,
     dz: number,
   ): boolean {
+    if (
+      actor.buildingVisitPhase === 'entering-door' ||
+      actor.buildingVisitPhase === 'exiting-door'
+    ) {
+      return false;
+    }
     const stepLen = Math.hypot(dx, dz);
     if (stepLen < 0.25) return false;
     const dirX = dx / stepLen;
     const dirZ = dz / stepLen;
 
     const currentlyOnRoad = this.isOnCrosswalkArea(actor.x, actor.z);
-    // Once a pedestrian has stepped into the roadway/crosswalk, they MUST finish crossing
-    // to the opposite sidewalk instead of freezing mid-intersection when the light turns red.
-    if (currentlyOnRoad) {
+    // Once a pedestrian has stepped onto the crosswalk/roadway, they MUST finish crossing
+    // to the opposite sidewalk instead of freezing mid-crossing when the light turns red.
+    if (currentlyOnRoad || actor.crosswalkCommitted) {
       return false;
     }
 
-    // Strictly wait behind the curb at roads with traffic lights unless the crossing light is GREEN
+    // Wait behind the curb at roads with traffic lights unless the crossing light is GREEN
     if (this.trafficControllers.length > 0 && (actor.walkIsCrosswalk || stepLen > 1.0)) {
       const dNear = Math.min(stepLen, 1.35);
-      const dFar = Math.min(stepLen, 2.15);
+      const dMid = Math.min(stepLen, 1.75);
+      const dFar = Math.min(stepLen, 2.25);
       const aheadNearX = actor.x + dirX * dNear;
       const aheadNearZ = actor.z + dirZ * dNear;
+      const aheadMidX = actor.x + dirX * dMid;
+      const aheadMidZ = actor.z + dirZ * dMid;
       const aheadFarX = actor.x + dirX * dFar;
       const aheadFarZ = actor.z + dirZ * dFar;
       const approachingRoad =
         this.isOnCrosswalkArea(aheadNearX, aheadNearZ) ||
-        this.isOnCrosswalkArea(aheadFarX, aheadFarZ) ||
-        Boolean(actor.walkIsCrosswalk);
+        this.isOnCrosswalkArea(aheadMidX, aheadMidZ) ||
+        this.isOnCrosswalkArea(aheadFarX, aheadFarZ);
 
       if (approachingRoad) {
         for (const ctrl of this.trafficControllers) {
@@ -6106,9 +7304,10 @@ export class StreetSimulatorScene {
       const fwd = dx * fx + dz * fz;
       const lat = Math.abs(dx * rx + dz * rz);
 
+      const aheadPad = actor.kind === 'bus' || actor.kind === 'truck' ? 0.3 : 0.15;
       if (
         fwd > -actor.halfLen * 0.25 &&
-        fwd < actor.halfLen + oProjL + 0.85 &&
+        fwd < actor.halfLen + oProjL + aheadPad &&
         lat < myHalfW + oProjW + 0.24
       ) {
         const curDx = ox - actor.x;
@@ -6138,6 +7337,26 @@ export class StreetSimulatorScene {
     const rx = -fz;
     const rz = fx;
     const myHalfW = getActorHalfWidth(actor.kind);
+    const isHeavyVehicle = actor.kind === 'bus' || actor.kind === 'truck';
+    const stopPad = isHeavyVehicle ? 0.3 : 0.2;
+    const hardFloor = isHeavyVehicle ? 0.3 : 0.15;
+    const caution = actor.driverCaution ?? 1.0;
+    const weatherHeadwayScale =
+      this.currentWeather === 'clear'
+        ? 1.0
+        : this.currentWeather === 'rainy'
+          ? 1.15
+          : 1.26;
+    const headwaySec =
+      (isHeavyVehicle
+        ? 0.92
+        : actor.kind === 'motorcycle'
+          ? 0.62
+          : actor.kind === 'bike'
+            ? 0.55
+            : 0.76) *
+      caution *
+      weatherHeadwayScale;
     let minScale = 1;
     let yieldingToPed = false;
     let hardStop = false;
@@ -6207,7 +7426,7 @@ export class StreetSimulatorScene {
 
         if (aspect === 'red') {
           if (distToStopBar <= 22.0) {
-            const stopGap = distToStopBar - 0.14;
+            const stopGap = distToStopBar - (isHeavyVehicle ? 0.3 : 0.14);
             const s =
               stopGap <= 0.04 ? 0 : clamp(Math.sqrt(stopGap / 20.0) * 0.95, 0, 1);
             if (s < minScale) minScale = s;
@@ -6223,7 +7442,7 @@ export class StreetSimulatorScene {
             distToStopBar <= 22.0 &&
             (distToStopBar >= minStopDist || actor.currentSpeed <= 3.5)
           ) {
-            const stopGap = distToStopBar - 0.14;
+            const stopGap = distToStopBar - (isHeavyVehicle ? 0.3 : 0.14);
             const s =
               stopGap <= 0.04 ? 0 : clamp(Math.sqrt(stopGap / 20.0) * 0.95, 0, 1);
             if (s < minScale) minScale = s;
@@ -6271,7 +7490,7 @@ export class StreetSimulatorScene {
             oHalfW,
             inter.x,
             inter.z,
-            7.6,
+            inter.stopBarDist < 5.0 ? 2.85 : 7.6,
           );
 
           // Also detect an opposing or cross-street moving vehicle actively entering past its stop bar
@@ -6313,7 +7532,7 @@ export class StreetSimulatorScene {
         }
 
         if (occupiedByConflicting) {
-          const stopGap = distToStopBar - 0.14;
+          const stopGap = distToStopBar - (isHeavyVehicle ? 0.3 : 0.14);
           const s = stopGap <= 0.1 ? 0 : clamp(stopGap / 8.5, 0, 1);
           if (s < minScale) minScale = s;
           if (stopGap <= 0.2) hardStop = true;
@@ -6359,6 +7578,85 @@ export class StreetSimulatorScene {
         const s = clamp((bumperDist - 2.6) / 11.0, 0, 1);
         if (s < minScale) minScale = s;
         if (bumperDist < 10.6) yieldingToPed = true;
+      }
+    }
+
+    // 1b. Human defensive slowdown when approaching crosswalks and intersections
+    if (!inParkingManeuver && actor.kind !== 'bike') {
+      // Crosswalks: ease off accelerator and scan for curb pedestrians
+      for (const cw of this.crosswalkEntries) {
+        const relX = cw.x - actor.x;
+        const relZ = cw.z - actor.z;
+        if (relX * relX + relZ * relZ > 23 * 23) continue;
+        // Crosswalk strip spans local Z axis; traffic traverses along local X axis (cw.cos, -cw.sin)
+        if (Math.abs(fx * cw.cos - fz * cw.sin) < 0.72) continue;
+        const fwdDist = relX * fx + relZ * fz;
+        const latDist = Math.abs(relX * rx + relZ * rz);
+        if (latDist > cw.halfW - 0.25) continue;
+
+        const distToCrosswalk = fwdDist - actor.halfLen - cw.halfL;
+        if (distToCrosswalk > 0 && distToCrosswalk <= 15.0) {
+          let curbPedNear = false;
+          for (const t of this.pedestrianTargets) {
+            const animPed = this.animatedActors.get(t.id);
+            if (animPed?.buildingVisitPhase === 'inside') continue;
+            const px = animPed ? animPed.x : t.position.x;
+            const pz = animPed ? animPed.z : t.position.z;
+            if (Math.hypot(px - cw.x, pz - cw.z) < 5.8) {
+              curbPedNear = true;
+              break;
+            }
+          }
+          const edgeSpeedScale = curbPedNear
+            ? clamp(0.38 / caution, 0.28, 0.48)
+            : clamp(0.6 / caution, 0.46, 0.7);
+          const u = clamp(distToCrosswalk / 15.0, 0, 1);
+          const smoothU = u * u * (3 - 2 * u);
+          const cwScale = edgeSpeedScale + (1 - edgeSpeedScale) * smoothU;
+          if (cwScale < minScale) minScale = cwScale;
+        }
+      }
+
+      // Intersections & T-junctions: lift off throttle on approach (slower if unsignalized or turning)
+      if (!actorInsideAnyIntersection) {
+        let isTurningSoon = false;
+        if (actor.graphNodeId !== undefined && actor.graphNodeId < this.roadGraph.nodes.length) {
+          const destNode = this.roadGraph.nodes[actor.graphNodeId];
+          if (destNode && fx * destNode.dirX + fz * destNode.dirZ < 0.78) {
+            isTurningSoon = true;
+          }
+        }
+        for (const inter of this.intersectionEntries) {
+          const relX = inter.x - actor.x;
+          const relZ = inter.z - actor.z;
+          const fwdToInt = relX * fx + relZ * fz;
+          if (fwdToInt <= 0 || fwdToInt > 26.0) continue;
+          const latToInt = Math.abs(relX * rx + relZ * rz);
+          if (latToInt > 4.25) continue;
+
+          const distToStopBar = fwdToInt - actor.halfLen - inter.stopBarDist;
+          if (distToStopBar > 0 && distToStopBar <= 15.5) {
+            let hasSignal = false;
+            for (const ctrl of this.trafficControllers) {
+              if (Math.hypot(ctrl.cx - inter.x, ctrl.cz - inter.z) < 2.2) {
+                hasSignal = true;
+                break;
+              }
+            }
+            const baseApproach = hasSignal
+              ? isTurningSoon
+                ? 0.56
+                : 0.76
+              : isTurningSoon
+                ? 0.42
+                : 0.52;
+            const targetApproach = clamp(baseApproach / caution, 0.34, 0.84);
+            const u = clamp(distToStopBar / 15.5, 0, 1);
+            const smoothU = u * u * (3 - 2 * u);
+            const intScale = targetApproach + (1 - targetApproach) * smoothU;
+            if (intScale < minScale) minScale = intScale;
+          }
+        }
       }
     }
 
@@ -6459,12 +7757,39 @@ export class StreetSimulatorScene {
           while (arcAngle < 0) arcAngle += Math.PI * 2;
           if (arcAngle > 0.02 && arcAngle < Math.PI) {
             const arcDist = arcAngle * ((actorRbR + rB) * 0.5);
-            const safeGap = actor.halfLen + otherHalfLen + 2.5;
-            if (arcDist < safeGap + 7.5) {
-              const s = arcDist <= safeGap ? 0 : clamp((arcDist - safeGap) / 7.5, 0, 1);
+            const bumperGap = arcDist - (actor.halfLen + otherHalfLen);
+            const movingHeadway =
+              otherSpeed > 0.35
+                ? Math.max(otherSpeed * headwaySec * 0.82, actor.currentSpeed * headwaySec * 0.52)
+                : actor.currentSpeed * headwaySec * 0.35;
+            const dynamicGap = stopPad + movingHeadway;
+            const followWindow = dynamicGap + 6.5;
+            if (bumperGap < followWindow) {
+              const leadRatio =
+                otherSpeed > 0.35
+                  ? clamp((otherSpeed * 0.96) / Math.max(actor.speed, 1.0), 0, 1)
+                  : 0;
+              let s: number;
+              if (bumperGap <= stopPad) {
+                s = 0;
+              } else if (bumperGap < dynamicGap) {
+                const tightFrac = clamp(
+                  (bumperGap - stopPad) / Math.max(0.25, dynamicGap - stopPad),
+                  0,
+                  1,
+                );
+                s = leadRatio * tightFrac * 0.86;
+              } else {
+                const gapFrac = clamp((bumperGap - dynamicGap) / 6.5, 0, 1);
+                s = leadRatio + (1 - leadRatio) * gapFrac;
+              }
               if (s < minScale) minScale = s;
-              if (arcDist <= safeGap + 0.35) hardStop = true;
-              if (otherAnim?.isYielding && arcDist < safeGap + 3.5) yieldingToPed = true;
+              if (bumperGap <= hardFloor + 0.04) hardStop = true;
+              if (otherAnim?.isYielding && bumperGap < dynamicGap + 2.0) yieldingToPed = true;
+              maxAdvanceDist = Math.min(
+                maxAdvanceDist,
+                Math.max(0, bumperGap - hardFloor),
+              );
             }
           }
           continue;
@@ -6478,11 +7803,16 @@ export class StreetSimulatorScene {
       const sinHeading = Math.sqrt(Math.max(0, 1 - dotHeading * dotHeading));
       const otherProjHalfL = otherHalfLen * Math.abs(dotHeading) + otherHalfW * sinHeading;
       const otherProjHalfW = otherHalfLen * sinHeading + otherHalfW * Math.abs(dotHeading);
-      const safeGap = actor.halfLen + otherProjHalfL + 2.6;
-      const followRamp = Math.max(11.0, actor.speed * 1.1);
+      const isSameDirection = dotHeading > 0.35;
+      const bumperGap = fwdDist - (actor.halfLen + otherProjHalfL);
+      const movingHeadway =
+        isSameDirection && otherSpeed > 0.35
+          ? Math.max(otherSpeed * headwaySec, actor.currentSpeed * headwaySec * 0.62)
+          : actor.currentSpeed * headwaySec * 0.42;
+      const dynamicGap = stopPad + movingHeadway;
+      const followRamp = Math.max(8.5, actor.speed * 0.95);
 
       // A. Same-lane following / parked obstacle / direct-lane head-on guard
-      const isSameDirection = dotHeading > 0.35;
       const isParkedAhead = otherSpeed < 0.25 && fwdDist > 0;
       const isDirectLaneHeadOn =
         dotHeading < -0.35 && latDist < myHalfW + otherProjHalfW + 0.3;
@@ -6490,11 +7820,32 @@ export class StreetSimulatorScene {
       if (isSameDirection || isParkedAhead || isDirectLaneHeadOn) {
         const laneHalfBand =
           myHalfW + otherProjHalfW + (isSameDirection && dotHeading < 0.92 ? 0.85 : 0.45);
-        if (fwdDist > 0 && latDist < laneHalfBand && fwdDist < safeGap + followRamp) {
-          const s = fwdDist <= safeGap ? 0 : clamp((fwdDist - safeGap) / followRamp, 0, 1);
+        if (fwdDist > 0 && latDist < laneHalfBand && bumperGap < dynamicGap + followRamp) {
+          const leadRatio =
+            isSameDirection && otherSpeed > 0.35
+              ? clamp((otherSpeed * 0.96) / Math.max(actor.speed, 1.0), 0, 1)
+              : 0;
+          let s: number;
+          if (bumperGap <= stopPad) {
+            s = 0;
+          } else if (bumperGap < dynamicGap) {
+            const tightFrac = clamp(
+              (bumperGap - stopPad) / Math.max(0.25, dynamicGap - stopPad),
+              0,
+              1,
+            );
+            s = leadRatio * tightFrac * 0.86;
+          } else {
+            const gapFrac = clamp((bumperGap - dynamicGap) / followRamp, 0, 1);
+            s = leadRatio + (1 - leadRatio) * gapFrac;
+          }
           if (s < minScale) minScale = s;
-          if (fwdDist <= safeGap + 0.5) hardStop = true;
-          if (otherAnim?.isYielding && fwdDist < safeGap + 3.5) yieldingToPed = true;
+          if (bumperGap <= hardFloor + 0.04) hardStop = true;
+          if (otherAnim?.isYielding && bumperGap < dynamicGap + 2.0) yieldingToPed = true;
+          maxAdvanceDist = Math.min(
+            maxAdvanceDist,
+            Math.max(0, bumperGap - hardFloor),
+          );
         }
       }
 
@@ -6566,9 +7917,9 @@ export class StreetSimulatorScene {
               if (mustYield) {
                 const stopDist = sCross - clearA;
                 const brakeWindow = Math.max(7.5, actor.speed * 1.2);
-                const scale = stopDist <= 0.15 ? 0 : clamp(stopDist / brakeWindow, 0, 1);
+                const scale = stopDist <= hardFloor ? 0 : clamp(stopDist / brakeWindow, 0, 1);
                 if (scale < minScale) minScale = scale;
-                if (stopDist <= 0.25 && sCross > -actor.halfLen * 0.4) hardStop = true;
+                if (stopDist <= stopPad + 0.05 && sCross > -actor.halfLen * 0.4) hardStop = true;
               }
             }
           }
@@ -6576,7 +7927,7 @@ export class StreetSimulatorScene {
       }
 
       // C. Exact oriented-box forward corridor collision guard (prevents angled/turning bumper contact)
-      const hitFwd = this.getSweptCorridorHitFwd(
+      const hitFwdRaw = this.getSweptCorridorHitFwd(
         actor.x,
         actor.z,
         fx,
@@ -6591,7 +7942,25 @@ export class StreetSimulatorScene {
         otherHalfLen,
         otherHalfW,
       );
-      if (hitFwd < Infinity && hitFwd >= -actor.halfLen * 0.85) {
+      const hitFwd =
+        hitFwdRaw < actor.halfLen * 0.45
+          ? this.getSweptCorridorHitFwd(
+              actor.x,
+              actor.z,
+              fx,
+              fz,
+              rx,
+              rz,
+              myHalfW + 0.12,
+              ox,
+              oz,
+              ofx,
+              ofz,
+              otherHalfLen,
+              otherHalfW,
+            )
+          : hitFwdRaw;
+      if (hitFwd < Infinity && hitFwd >= -actor.halfLen * 0.25) {
         let ignoreStationarySideTurn = false;
         if (
           otherSpeed < 0.35 &&
@@ -6647,15 +8016,34 @@ export class StreetSimulatorScene {
         }
 
         const bumperGap = Math.max(0, hitFwd) - actor.halfLen;
-        const corridorRamp = Math.max(9.5, actor.speed * 1.0);
-        if (!ignoreStationarySideTurn || bumperGap <= 2.4) {
-          if (bumperGap <= 1.75) {
+        const movingHeadway =
+          dotHeading > 0.35 && otherSpeed > 0.35
+            ? Math.max(otherSpeed * headwaySec * 0.85, actor.currentSpeed * headwaySec * 0.55)
+            : actor.currentSpeed * headwaySec * 0.35;
+        const dynamicCorridorGap = stopPad + movingHeadway;
+        const corridorRamp = Math.max(7.0, actor.speed * 0.85);
+        if (!ignoreStationarySideTurn || (hitFwd >= actor.halfLen * 0.55 && bumperGap <= 0.15)) {
+          const leadRatio =
+            dotHeading > 0.35 && otherSpeed > 0.35
+              ? clamp((otherSpeed * 0.96) / Math.max(actor.speed, 1.0), 0, 1)
+              : 0;
+          if (bumperGap <= stopPad) {
             minScale = 0;
-            hardStop = true;
-          } else if (bumperGap < 1.75 + corridorRamp) {
-            const s = clamp((bumperGap - 1.75) / corridorRamp, 0, 1);
+            if (bumperGap <= hardFloor + 0.04) hardStop = true;
+          } else if (bumperGap < dynamicCorridorGap) {
+            const tightFrac = clamp(
+              (bumperGap - stopPad) / Math.max(0.25, dynamicCorridorGap - stopPad),
+              0,
+              1,
+            );
+            const s = leadRatio * tightFrac * 0.86;
+            if (s < minScale) minScale = s;
+          } else if (bumperGap < dynamicCorridorGap + corridorRamp) {
+            const gapFrac = clamp((bumperGap - dynamicCorridorGap) / corridorRamp, 0, 1);
+            const s = leadRatio + (1 - leadRatio) * gapFrac;
             if (s < minScale) minScale = s;
           }
+          maxAdvanceDist = Math.min(maxAdvanceDist, Math.max(0, bumperGap - hardFloor));
         }
       }
     }
@@ -6680,7 +8068,7 @@ export class StreetSimulatorScene {
           if (distToEnd <= wrapHoldInset + 16.0) {
             const placement = this.resolveWrapPlacement(id, actor, wrapEdge.toNodeId);
             if (!placement.clear) {
-              const stopGap = distToEnd - wrapHoldInset - 0.1;
+              const stopGap = distToEnd - wrapHoldInset - (isHeavyVehicle ? 0.3 : 0.1);
               if (stopGap <= 0.12) {
                 minScale = 0;
                 hardStop = true;
@@ -6866,41 +8254,10 @@ export class StreetSimulatorScene {
       if (this.animatedActors.size > 0 && delta > 0) {
         const stepDelta = Math.min(delta, 0.08);
         this.simElapsedSeconds += stepDelta;
-
-        // Periodically schedule a car to park in a parking lot (once every 10-15 minutes)
-        if (this.roadGraph.nodes.length > 0 && this.vehicleTargets.length > 0) {
-          const hasLots = this.currentTargets.some((t) => t.kind === 'parking-lot');
-          if (hasLots) {
-            this.nextParkingEventTimer -= stepDelta;
-            if (this.nextParkingEventTimer <= 0) {
-              const eligibleCars: Array<{ id: string; actor: AnimatedActorState }> = [];
-              for (const [cid, cActor] of this.animatedActors.entries()) {
-                if (
-                  cActor.motion === 'drive' &&
-                  (cActor.kind === 'sedan' || cActor.kind === 'van') &&
-                  !cActor.seekingRoad &&
-                  cActor.parkingPhase === undefined &&
-                  cActor.graphNodeId !== undefined
-                ) {
-                  eligibleCars.push({ id: cid, actor: cActor });
-                }
-              }
-              eligibleCars.sort(
-                (a, b) =>
-                  (a.actor.lastParkedAt ?? -Infinity) - (b.actor.lastParkedAt ?? -Infinity) +
-                  (Math.random() - 0.5) * 30,
-              );
-              let scheduled = false;
-              for (const cand of eligibleCars) {
-                if (this.tryAssignParkingTrip(cand.id, cand.actor)) {
-                  scheduled = true;
-                  break;
-                }
-              }
-              this.nextParkingEventTimer = scheduled ? 600 + Math.random() * 300 : 15;
-            }
-          }
-        }
+        const hasParkingLots =
+          this.roadGraph.nodes.length > 0 &&
+          this.vehicleTargets.length > 0 &&
+          this.currentTargets.some((t) => t.kind === 'parking-lot');
 
         for (const [id, actor] of this.animatedActors.entries()) {
           const group = this.targetGroups.get(id);
@@ -6909,10 +8266,104 @@ export class StreetSimulatorScene {
           if (this.draggingTargetId === id) {
             actor.x = group.position.x;
             actor.z = group.position.z;
+            if (actor.motion === 'walk') {
+              this.clearActorBuildingVisit(actor);
+              group.visible = true;
+            } else if (actor.motion === 'drive' && actor.parkingPhase !== undefined) {
+              this.clearActorParkingState(actor);
+              actor.parkingTripTimer = 420 + Math.random() * 180;
+            }
             continue;
           }
 
           if (actor.motion === 'walk') {
+            // Handle indoor dwell phase cleanly before ground walking logic
+            if (actor.buildingVisitPhase === 'inside') {
+              if (!this.isVisitBuildingValid(actor)) {
+                if (
+                  actor.visitSidewalkPos &&
+                  !isPointInsideAnyRoadway(actor.visitSidewalkPos.x, actor.visitSidewalkPos.z, this.modularRoadEntries)
+                ) {
+                  actor.x = actor.visitSidewalkPos.x;
+                  actor.z = actor.visitSidewalkPos.z;
+                }
+                this.clearActorBuildingVisit(actor);
+                actor.buildingVisitTimer = 300 + Math.random() * 120;
+                group.visible = true;
+                this.initPedestrianWalk(actor);
+              } else {
+                group.visible = false;
+                actor.currentSpeed = 0;
+                actor.strideBlend = 0;
+                actor.visitDwellTimer = (actor.visitDwellTimer ?? 10) - stepDelta;
+                if (actor.visitDwellTimer <= 0) {
+                  let doorBusy = false;
+                  if (actor.visitDoorPos) {
+                    for (const [otherId, other] of this.animatedActors.entries()) {
+                      if (otherId === id || other.motion !== 'walk') continue;
+                      if (
+                        (other.buildingVisitPhase === 'entering-door' ||
+                          other.buildingVisitPhase === 'exiting-door') &&
+                        Math.hypot(
+                          other.x - actor.visitDoorPos.x,
+                          other.z - actor.visitDoorPos.z,
+                        ) < 0.95
+                      ) {
+                        doorBusy = true;
+                        break;
+                      }
+                    }
+                  }
+                  if (!doorBusy && actor.visitInsidePos && actor.visitDoorPos) {
+                    actor.buildingVisitPhase = 'exiting-door';
+                    actor.visitStepIdx = 0;
+                    actor.x = actor.visitInsidePos.x;
+                    actor.z = actor.visitInsidePos.z;
+                    actor.walkGoalX = actor.visitDoorPos.x;
+                    actor.walkGoalZ = actor.visitDoorPos.z;
+                    actor.walkIsCrosswalk = false;
+                    actor.walkPauseTimer = 0;
+                    actor.rotationY = Math.atan2(
+                      actor.visitDoorPos.x - actor.visitInsidePos.x,
+                      actor.visitDoorPos.z - actor.visitInsidePos.z,
+                    );
+                    group.position.x = actor.x;
+                    group.position.z = actor.z;
+                    group.position.y = 0.12;
+                    group.rotation.y = actor.rotationY;
+                    group.visible = true;
+                  }
+                }
+              }
+              continue;
+            }
+
+            if (
+              actor.buildingVisitPhase !== undefined &&
+              !this.isVisitBuildingValid(actor)
+            ) {
+              this.clearActorBuildingVisit(actor);
+              group.visible = true;
+              this.initPedestrianWalk(actor);
+            }
+
+            if (
+              actor.buildingVisitPhase === undefined &&
+              !actor.seekingSidewalk &&
+              !this.isOnCrosswalkArea(actor.x, actor.z)
+            ) {
+              actor.buildingVisitTimer =
+                (actor.buildingVisitTimer ?? 300 + Math.random() * 120) - stepDelta;
+              if (
+                actor.buildingVisitTimer <= 0 &&
+                (!actor.crossingWaypoints || !actor.walkIsCrosswalk)
+              ) {
+                if (!this.tryAssignBuildingVisit(id, actor)) {
+                  actor.buildingVisitTimer = 15 + Math.random() * 15;
+                }
+              }
+            }
+
             if (actor.walkGoalX === undefined || actor.walkGoalZ === undefined) {
               this.initPedestrianWalk(actor);
             }
@@ -6961,6 +8412,14 @@ export class StreetSimulatorScene {
               }
             }
 
+            const onRoadNow = this.isOnCrosswalkArea(actor.x, actor.z);
+            if (onRoadNow) {
+              actor.crosswalkCommitted = true;
+              actor.walkPauseTimer = 0;
+              actor.crossingCurbPaused = false;
+            }
+            const committedToCross = onRoadNow || Boolean(actor.crosswalkCommitted);
+
             let curbWaitYielding = false;
             let curbLookDirX = 0;
             let curbLookDirZ = 0;
@@ -6971,10 +8430,11 @@ export class StreetSimulatorScene {
                 curbLookDirX = nextCross.x - actor.x;
                 curbLookDirZ = nextCross.z - actor.z;
               }
-              if ((actor.walkPauseTimer ?? 0) <= 0) {
-                const trafficBlocked = nextCross
-                  ? this.shouldPedestrianYield(actor, curbLookDirX, curbLookDirZ)
-                  : false;
+              if ((actor.walkPauseTimer ?? 0) <= 0 || committedToCross) {
+                const trafficBlocked =
+                  !committedToCross && nextCross
+                    ? this.shouldPedestrianYield(actor, curbLookDirX, curbLookDirZ)
+                    : false;
                 if (trafficBlocked) {
                   curbWaitYielding = true;
                 } else {
@@ -6997,21 +8457,41 @@ export class StreetSimulatorScene {
               }
             }
 
+            const inDoorway =
+              actor.buildingVisitPhase === 'entering-door' ||
+              actor.buildingVisitPhase === 'exiting-door';
+            if (
+              !inDoorway &&
+              !activeCrossingStep &&
+              !actor.seekingSidewalk &&
+              actor.walkGoalX !== undefined &&
+              actor.walkGoalZ !== undefined &&
+              Math.hypot(actor.walkGoalX - actor.x, actor.walkGoalZ - actor.z) < 1.6 &&
+              this.isPointBlockedForPedestrian(actor.walkGoalX, actor.walkGoalZ)
+            ) {
+              if (actor.buildingVisitPhase === 'approaching-building') {
+                this.clearActorBuildingVisit(actor);
+                actor.buildingVisitTimer = 20 + Math.random() * 15;
+                this.initPedestrianWalk(actor);
+              } else if (actor.walkCurrNodeId !== undefined) {
+                this.pickNextWalkTarget(actor);
+              } else {
+                this.pickRandomFreeWalkTarget(actor);
+              }
+            }
+
             const goalX = actor.walkGoalX ?? actor.x;
             const goalZ = actor.walkGoalZ ?? actor.z;
             const dx = goalX - actor.x;
             const dz = goalZ - actor.z;
             const dist = Math.hypot(dx, dz);
-            const onRoadNow = this.isOnCrosswalkArea(actor.x, actor.z);
-            if (onRoadNow && (actor.walkPauseTimer ?? 0) > 0) {
-              actor.walkPauseTimer = 0;
-            }
-            const paused = !onRoadNow && (actor.walkPauseTimer ?? 0) > 0;
+            const paused = !committedToCross && (actor.walkPauseTimer ?? 0) > 0;
             const curbYielding =
-              curbWaitYielding || (!paused && this.shouldPedestrianYield(actor, dx, dz));
+              !committedToCross &&
+              (curbWaitYielding || (!paused && this.shouldPedestrianYield(actor, dx, dz)));
 
             // Realistic staggered human reaction delay when light turns green or traffic clears (never mid-road!)
-            if (onRoadNow) {
+            if (committedToCross) {
               actor.walkWasYielding = false;
               actor.walkReactionTimer = 0;
             } else if (curbYielding) {
@@ -7024,12 +8504,12 @@ export class StreetSimulatorScene {
               }
             }
 
-            const reacting = !onRoadNow && !curbYielding && (actor.walkReactionTimer ?? 0) > 0;
+            const reacting = !committedToCross && !curbYielding && (actor.walkReactionTimer ?? 0) > 0;
             const waiting = paused || curbYielding || reacting;
 
             // Hustle briskly across crosswalks—even faster (1.48x) if still crossing when light isn't green
             let paceBoost = 1.0;
-            if (onRoadNow) {
+            if (committedToCross) {
               paceBoost = 1.24;
               if (this.trafficControllers.length > 0 && dist > 1e-4) {
                 const ndx = dx / dist;
@@ -7051,7 +8531,7 @@ export class StreetSimulatorScene {
             actor.currentSpeed = THREE.MathUtils.damp(
               actor.currentSpeed,
               targetWalkSpeed,
-              waiting ? 12 : onRoadNow ? 7.5 : 4.6,
+              waiting ? 12 : committedToCross ? 7.5 : 4.6,
               stepDelta,
             );
             if (waiting && actor.currentSpeed < 0.05) {
@@ -7073,20 +8553,158 @@ export class StreetSimulatorScene {
             if (!waiting) {
               const step = actor.currentSpeed * stepDelta;
 
+              let nearbyPeerCount = 0;
+              let goalCrowdCount = 0;
+              if (!inDoorway) {
+                for (const [otherId, otherActor] of this.animatedActors.entries()) {
+                  if (otherId === id || otherActor.motion !== 'walk') continue;
+                  if (otherActor.buildingVisitPhase === 'inside') continue;
+                  if (Math.hypot(actor.x - otherActor.x, actor.z - otherActor.z) < 1.3) {
+                    nearbyPeerCount++;
+                  }
+                  if (Math.hypot(goalX - otherActor.x, goalZ - otherActor.z) < 1.25) {
+                    goalCrowdCount++;
+                  }
+                }
+              }
+
+              const isStrictWaypoint =
+                inDoorway ||
+                actor.walkIsCrosswalk ||
+                activeCrossingStep?.action === 'pause-at-curb';
+              const arrivalRadius = isStrictWaypoint
+                ? step + 0.14
+                : actor.buildingVisitPhase === 'approaching-building'
+                  ? goalCrowdCount >= 2 || nearbyPeerCount >= 3
+                    ? 1.25
+                    : 0.78
+                  : goalCrowdCount >= 2 || nearbyPeerCount >= 3
+                    ? 1.25
+                    : 0.62;
+
               if (
-                dist <= step + 0.08 ||
+                dist <= arrivalRadius ||
                 (actor.seekingSidewalk &&
                   dist < 1.35 &&
                   isPointOnSidewalkSegment(actor.x, actor.z, this.currentTargets))
               ) {
-                if (!actor.seekingSidewalk) {
+                if (!actor.seekingSidewalk && dist <= step + 0.14) {
                   actor.x = goalX;
                   actor.z = goalZ;
                 }
+                if (!this.isOnCrosswalkArea(actor.x, actor.z)) {
+                  actor.crosswalkCommitted = false;
+                }
                 actor.walkProgressTimer = 0;
+                actor.walkArcDist = 0;
                 actor.walkProgressAnchorX = actor.x;
                 actor.walkProgressAnchorZ = actor.z;
-                if (activeCrossingStep) {
+                if (actor.buildingVisitPhase === 'approaching-building') {
+                  if (actor.visitRouteNodes && actor.visitRouteNodes.length > 0) {
+                    const prevId = actor.walkCurrNodeId;
+                    const nextId = actor.visitRouteNodes.shift()!;
+                    const nextEdge =
+                      prevId !== undefined
+                        ? this.walkGraph.edges[prevId]?.find((e) => e.toNodeId === nextId)
+                        : undefined;
+                    actor.walkPrevNodeId = prevId;
+                    actor.walkCurrNodeId = nextId;
+                    actor.walkIsCrosswalk = nextEdge?.isCrosswalk ?? false;
+                    const nextNode = this.walkGraph.nodes[nextId];
+                    if (nextNode) {
+                      actor.walkGoalX = nextNode.x;
+                      actor.walkGoalZ = nextNode.z;
+                    }
+                  } else if (actor.visitSidewalkPos && actor.visitDoorPos) {
+                    let doorCrowded = 0;
+                    for (const [otherId, otherActor] of this.animatedActors.entries()) {
+                      if (otherId === id || otherActor.motion !== 'walk') continue;
+                      if (
+                        otherActor.visitBuildingId === actor.visitBuildingId &&
+                        (otherActor.buildingVisitPhase === 'entering-door' ||
+                          otherActor.buildingVisitPhase === 'exiting-door')
+                      ) {
+                        doorCrowded++;
+                      } else if (
+                        otherActor.buildingVisitPhase !== 'inside' &&
+                        Math.hypot(
+                          otherActor.x - actor.visitDoorPos.x,
+                          otherActor.z - actor.visitDoorPos.z,
+                        ) < 1.45
+                      ) {
+                        doorCrowded++;
+                      }
+                    }
+                    if (doorCrowded >= 2) {
+                      this.clearActorBuildingVisit(actor);
+                      actor.buildingVisitTimer = 25 + Math.random() * 25;
+                      this.initPedestrianWalk(actor);
+                    } else {
+                      actor.buildingVisitPhase = 'entering-door';
+                      actor.walkIsCrosswalk = false;
+                      if (
+                        Math.hypot(
+                          actor.x - actor.visitSidewalkPos.x,
+                          actor.z - actor.visitSidewalkPos.z,
+                        ) < 0.85
+                      ) {
+                        actor.visitStepIdx = 1;
+                        actor.walkGoalX = actor.visitDoorPos.x;
+                        actor.walkGoalZ = actor.visitDoorPos.z;
+                      } else {
+                        actor.visitStepIdx = 0;
+                        actor.walkGoalX = actor.visitSidewalkPos.x;
+                        actor.walkGoalZ = actor.visitSidewalkPos.z;
+                      }
+                    }
+                  } else {
+                    this.clearActorBuildingVisit(actor);
+                    this.initPedestrianWalk(actor);
+                  }
+                } else if (actor.buildingVisitPhase === 'entering-door') {
+                  if (actor.visitStepIdx === 0 && actor.visitDoorPos) {
+                    actor.visitStepIdx = 1;
+                    actor.walkGoalX = actor.visitDoorPos.x;
+                    actor.walkGoalZ = actor.visitDoorPos.z;
+                  } else if (actor.visitStepIdx === 1 && actor.visitInsidePos) {
+                    actor.visitStepIdx = 2;
+                    actor.walkGoalX = actor.visitInsidePos.x;
+                    actor.walkGoalZ = actor.visitInsidePos.z;
+                  } else {
+                    actor.buildingVisitPhase = 'inside';
+                    actor.visitDwellTimer = 8 + Math.random() * 10;
+                    actor.currentSpeed = 0;
+                    actor.strideBlend = 0;
+                    group.visible = false;
+                  }
+                } else if (actor.buildingVisitPhase === 'exiting-door') {
+                  if (actor.visitStepIdx === 0 && actor.visitSidewalkPos) {
+                    actor.visitStepIdx = 1;
+                    actor.walkGoalX = actor.visitSidewalkPos.x;
+                    actor.walkGoalZ = actor.visitSidewalkPos.z;
+                  } else {
+                    this.clearActorBuildingVisit(actor);
+                    actor.buildingVisitTimer = 300 + Math.random() * 120;
+                    actor.walkPauseTimer = 0;
+                    let bestNodeId = -1;
+                    let bestD = 12;
+                    for (const n of this.walkGraph.nodes) {
+                      if (this.walkGraph.edges[n.id].length === 0) continue;
+                      const d = Math.hypot(n.x - actor.x, n.z - actor.z);
+                      if (d < bestD) {
+                        bestD = d;
+                        bestNodeId = n.id;
+                      }
+                    }
+                    if (bestNodeId >= 0) {
+                      actor.walkCurrNodeId = bestNodeId;
+                      actor.walkPrevNodeId = undefined;
+                      this.pickNextWalkTarget(actor);
+                    } else {
+                      this.initPedestrianWalk(actor);
+                    }
+                  }
+                } else if (activeCrossingStep) {
                   if (
                     activeCrossingStep.action === 'pause-at-curb' &&
                     !actor.crossingCurbPaused
@@ -7163,8 +8781,8 @@ export class StreetSimulatorScene {
                 let moveX = dirX;
                 let moveZ = dirZ;
 
-                // Subtle organic sidewalk meander (no robotic laser-straight marching)
-                if (!onRoadNow && dist > 1.8) {
+                // Subtle organic sidewalk meander (disabled when walking cleanly into/out of a doorway)
+                if (!onRoadNow && !inDoorway && dist > 1.8) {
                   const meander =
                     Math.sin((actor.walkIdleTime ?? 0) * 0.55 + walkSeed) * 0.08;
                   moveX += rightX * meander;
@@ -7172,132 +8790,207 @@ export class StreetSimulatorScene {
                 }
 
                 // Predictive keep-right passing & personal-space steering around other pedestrians
-                for (const [otherId, otherActor] of this.animatedActors.entries()) {
-                  if (otherId === id || otherActor.motion !== 'walk') continue;
-                  const rx = actor.x - otherActor.x;
-                  const rz = actor.z - otherActor.z;
-                  const d = Math.hypot(rx, rz);
-                  if (d > 0.05 && d < 2.2) {
-                    // Forward dot product to check if the other person is ahead of us
-                    const toOtherX = -rx / d;
-                    const toOtherZ = -rz / d;
-                    const ahead = toOtherX * dirX + toOtherZ * dirZ;
-                    if (ahead > 0.35 && d < 2.1) {
-                      const oFx = Math.sin(otherActor.rotationY);
-                      const oFz = Math.cos(otherActor.rotationY);
-                      const oncoming = oFx * dirX + oFz * dirZ < -0.25;
-                      const latOffset = (-rx * rightX - rz * rightZ);
-                      const steerSign = oncoming ? 1 : latOffset >= 0 ? -1 : 1;
-                      const passStrength = ((2.1 - d) / 2.1) * (oncoming ? 0.52 : 0.36);
-                      moveX += rightX * steerSign * passStrength;
-                      moveZ += rightZ * steerSign * passStrength;
-                    }
-                    if (d < 0.92) {
-                      const push = ((0.92 - d) / 0.92) * 0.58;
-                      moveX += (rx / d) * push;
-                      moveZ += (rz / d) * push;
+                if (!inDoorway) {
+                  const goalPassAtten = clamp((dist - 0.7) / 1.3, 0, 1);
+                  for (const [otherId, otherActor] of this.animatedActors.entries()) {
+                    if (otherId === id || otherActor.motion !== 'walk') continue;
+                    if (otherActor.buildingVisitPhase === 'inside') continue;
+                    const rx = actor.x - otherActor.x;
+                    const rz = actor.z - otherActor.z;
+                    const d = Math.hypot(rx, rz);
+                    if (d > 0.05 && d < 2.0) {
+                      const toOtherX = -rx / d;
+                      const toOtherZ = -rz / d;
+                      const ahead = toOtherX * dirX + toOtherZ * dirZ;
+                      if (
+                        ahead > 0.4 &&
+                        d < 1.9 &&
+                        goalPassAtten > 0.05 &&
+                        otherActor.currentSpeed > 0.25
+                      ) {
+                        const oFx = Math.sin(otherActor.rotationY);
+                        const oFz = Math.cos(otherActor.rotationY);
+                        const oncoming = oFx * dirX + oFz * dirZ < -0.25;
+                        const latOffset = -rx * rightX - rz * rightZ;
+                        const steerSign = oncoming ? 1 : latOffset >= 0 ? -1 : 1;
+                        const passStrength =
+                          ((1.9 - d) / 1.9) *
+                          (oncoming ? 0.44 : 0.28) *
+                          goalPassAtten;
+                        moveX += rightX * steerSign * passStrength;
+                        moveZ += rightZ * steerSign * passStrength;
+                      }
+                      if (d < 0.72) {
+                        const push = ((0.72 - d) / 0.72) * 0.36;
+                        moveX += (rx / d) * push;
+                        moveZ += (rz / d) * push;
+                      }
                     }
                   }
                 }
 
-                // Softly slide around trees, benches, signal poles, and oriented buildings without deadlock
-                if (!onRoadNow) {
-                  for (const prop of this.currentTargets) {
-                    if (prop.motion || (isRoadOrPathKind(prop.kind) && prop.kind !== 'parking-lot')) {
-                      continue;
-                    }
-                    if (prop.kind === 'traffic-light') {
-                      const ox = actor.x - prop.position.x;
-                      const oz = actor.z - prop.position.z;
-                      const od = Math.hypot(ox, oz);
-                      if (od > 0.04 && od < 0.55) {
-                        const push = ((0.55 - od) / 0.55) * 0.75;
-                        moveX += (ox / od) * push;
-                        moveZ += (oz / od) * push;
-                      }
-                      continue;
-                    }
-                    const bDims =
-                      prop.kind === 'parking-lot'
-                        ? { width: 12.8, length: 9.4 }
-                        : BUILDING_DEFAULT_DIMENSIONS[prop.kind];
-                    if (bDims) {
-                      const steerPad = 0.46;
-                      const hw = (prop.width ?? bDims.width) * 0.5 + steerPad;
-                      const hl = (prop.length ?? bDims.length) * 0.5 + steerPad;
-                      const rx = actor.x - prop.position.x;
-                      const rz = actor.z - prop.position.z;
-                      const cosR = Math.cos(prop.rotationY);
-                      const sinR = Math.sin(prop.rotationY);
-                      const lx = rx * cosR - rz * sinR;
-                      const lz = rx * sinR + rz * cosR;
-                      if (Math.abs(lx) < hw && Math.abs(lz) < hl) {
-                        const penX = hw - Math.abs(lx);
-                        const penZ = hl - Math.abs(lz);
-                        const gdx = goalX - prop.position.x;
-                        const gdz = goalZ - prop.position.z;
-                        const glx = gdx * cosR - gdz * sinR;
-                        const glz = gdx * sinR + gdz * cosR;
+                // Predictive obstacle avoidance around street light poles, signals, props, buildings, and vehicles
+                _pedMove.x = moveX;
+                _pedMove.z = moveZ;
+                const propLookAhead = Math.min(dist, 1.55);
+                const vehLookAhead = Math.min(dist, 1.9);
 
-                        let nLocalX = 0;
-                        let nLocalZ = 0;
-                        let tLocalX = 0;
-                        let tLocalZ = 0;
-                        let pen = 0;
-                        if (penX < penZ) {
-                          nLocalX = lx >= 0 ? 1 : -1;
-                          pen = penX;
-                          const slideDir =
-                            Math.abs(glz - lz) > 0.2 ? (glz >= lz ? 1 : -1) : lz >= 0 ? 1 : -1;
-                          tLocalZ = slideDir;
-                        } else {
-                          nLocalZ = lz >= 0 ? 1 : -1;
-                          pen = penZ;
-                          const slideDir =
-                            Math.abs(glx - lx) > 0.2 ? (glx >= lx ? 1 : -1) : lx >= 0 ? 1 : -1;
-                          tLocalX = slideDir;
-                        }
-
-                        const nx = nLocalX * cosR + nLocalZ * sinR;
-                        const nz = -nLocalX * sinR + nLocalZ * cosR;
-                        const tx = tLocalX * cosR + tLocalZ * sinR;
-                        const tz = -tLocalX * sinR + tLocalZ * cosR;
-
-                        // Cancel any inward component into the wall so force vectors cannot cancel into a stall
-                        const mDotN = moveX * nx + moveZ * nz;
-                        if (mDotN < 0) {
-                          moveX -= nx * mDotN;
-                          moveZ -= nz * mDotN;
-                        }
-                        const outBias = Math.min(0.65, 0.22 + (pen / steerPad) * 0.45);
-                        moveX += nx * outBias;
-                        moveZ += nz * outBias;
-
-                        // Ensure clean tangential slide around corners if facing wall squarely
-                        const mDotT = moveX * tx + moveZ * tz;
-                        if (mDotT < 0.25) {
-                          moveX += tx * (0.45 - mDotT);
-                          moveZ += tz * (0.45 - mDotT);
-                        }
-                      }
-                      continue;
-                    }
-                    const minClear =
-                      prop.kind === 'tree'
-                        ? 1.45
-                        : prop.kind === 'bench' || prop.kind === 'hedge'
-                          ? 1.32
-                          : 0.88;
-                    const ox = actor.x - prop.position.x;
-                    const oz = actor.z - prop.position.z;
-                    const od = Math.hypot(ox, oz);
-                    if (od > 0.05 && od < minClear) {
-                      const push = ((minClear - od) / minClear) * 0.8;
-                      moveX += (ox / od) * push;
-                      moveZ += (oz / od) * push;
-                    }
-                  }
+                // 1. Street light poles
+                for (const f of this.currentFixtures) {
+                  const poleYawRad = degToRad(f.poleYawAngle ?? f.yawAngle);
+                  const poleX = f.position.x - 1.05 * Math.sin(poleYawRad);
+                  const poleZ = f.position.z - 1.05 * Math.cos(poleYawRad);
+                  steerPedestrianAroundCircle(
+                    _pedMove,
+                    actor.x,
+                    actor.z,
+                    dirX,
+                    dirZ,
+                    poleX,
+                    poleZ,
+                    0.76,
+                    propLookAhead,
+                    goalX,
+                    goalZ,
+                  );
                 }
+
+                // 2. Vehicles (moving, stopped, parked, or static)
+                for (const t of this.vehicleTargets) {
+                  const animVeh = this.animatedActors.get(t.id);
+                  const vx = animVeh ? animVeh.x : t.position.x;
+                  const vz = animVeh ? animVeh.z : t.position.z;
+                  if (Math.abs(actor.x - vx) > 9 || Math.abs(actor.z - vz) > 9) continue;
+                  const vRotY = animVeh ? animVeh.rotationY : t.rotationY;
+                  const vHalfL = animVeh ? animVeh.halfLen : getActorHalfLength(t.kind);
+                  const vHalfW = getActorHalfWidth(t.kind);
+                  const vehSteerPad = animVeh && animVeh.currentSpeed > 1.2 ? 0.72 : 0.52;
+                  steerPedestrianAroundObb(
+                    _pedMove,
+                    actor.x,
+                    actor.z,
+                    dirX,
+                    dirZ,
+                    goalX,
+                    goalZ,
+                    vx,
+                    vz,
+                    vRotY,
+                    vHalfL,
+                    vHalfW,
+                    vehSteerPad,
+                    vehLookAhead,
+                  );
+                }
+
+                // 3. Buildings, parking lots, traffic lights, trees, hedges, benches, crates, bollards
+                for (const prop of this.currentTargets) {
+                  if (
+                    prop.kind === 'pedestrian' ||
+                    isVehicleKind(prop.kind) ||
+                    prop.motion ||
+                    (isRoadOrPathKind(prop.kind) && prop.kind !== 'parking-lot')
+                  ) {
+                    continue;
+                  }
+                  if (inDoorway && prop.id === actor.visitBuildingId) {
+                    continue;
+                  }
+                  if (prop.kind === 'parking-lot' && onRoadNow) {
+                    continue;
+                  }
+                  if (prop.kind === 'traffic-light') {
+                    const cosR = Math.cos(prop.rotationY);
+                    const sinR = Math.sin(prop.rotationY);
+                    for (const [lx, lz] of [
+                      [0, 0],
+                      [-10.9, 0],
+                      [-10.9, -10.9],
+                      [0, -10.9],
+                    ] as [number, number][]) {
+                      const wx = prop.position.x + lx * cosR + lz * sinR;
+                      const wz = prop.position.z - lx * sinR + lz * cosR;
+                      steerPedestrianAroundCircle(
+                        _pedMove,
+                        actor.x,
+                        actor.z,
+                        dirX,
+                        dirZ,
+                        wx,
+                        wz,
+                        0.76,
+                        propLookAhead,
+                        goalX,
+                        goalZ,
+                      );
+                    }
+                    continue;
+                  }
+                  const bDims =
+                    prop.kind === 'parking-lot'
+                      ? { width: 12.8, length: 9.4 }
+                      : BUILDING_DEFAULT_DIMENSIONS[prop.kind];
+                  if (bDims) {
+                    if (onRoadNow) continue;
+                    const hw = (prop.width ?? bDims.width) * 0.5;
+                    const hl = (prop.length ?? bDims.length) * 0.5;
+                    steerPedestrianAroundObb(
+                      _pedMove,
+                      actor.x,
+                      actor.z,
+                      dirX,
+                      dirZ,
+                      goalX,
+                      goalZ,
+                      prop.position.x,
+                      prop.position.z,
+                      prop.rotationY,
+                      hw,
+                      hl,
+                      0.56,
+                      Math.min(dist, 1.45),
+                    );
+                    continue;
+                  }
+                  if (prop.kind === 'hedge' || prop.kind === 'bench' || prop.kind === 'crate') {
+                    const hw = prop.kind === 'hedge' ? 1.3 : prop.kind === 'bench' ? 0.93 : 0.62;
+                    const hl = prop.kind === 'hedge' ? 0.44 : prop.kind === 'bench' ? 0.325 : 0.62;
+                    steerPedestrianAroundObb(
+                      _pedMove,
+                      actor.x,
+                      actor.z,
+                      dirX,
+                      dirZ,
+                      goalX,
+                      goalZ,
+                      prop.position.x,
+                      prop.position.z,
+                      prop.rotationY,
+                      hw,
+                      hl,
+                      0.46,
+                      propLookAhead,
+                    );
+                    continue;
+                  }
+                  const steerR = prop.kind === 'tree' ? 0.9 : prop.kind === 'bollard' ? 0.64 : 0.76;
+                  steerPedestrianAroundCircle(
+                    _pedMove,
+                    actor.x,
+                    actor.z,
+                    dirX,
+                    dirZ,
+                    prop.position.x,
+                    prop.position.z,
+                    steerR,
+                    propLookAhead,
+                    goalX,
+                    goalZ,
+                  );
+                }
+
+                moveX = _pedMove.x;
+                moveZ = _pedMove.z;
 
                 const mLen = Math.hypot(moveX, moveZ);
                 if (mLen > 1e-4) {
@@ -7309,63 +9002,184 @@ export class StreetSimulatorScene {
                   faceDirZ = stepZ;
                 }
 
-                // Hard wall clamp: keep pedestrians cleanly outside solid building footprints (+0.34m)
-                if (!onRoadNow) {
-                  for (const prop of this.currentTargets) {
-                    if (prop.motion || isRoadOrPathKind(prop.kind) || prop.kind === 'traffic-light') {
-                      continue;
-                    }
-                    const bDims = BUILDING_DEFAULT_DIMENSIONS[prop.kind];
-                    if (!bDims) continue;
-                    const hw = (prop.width ?? bDims.width) * 0.5 + 0.34;
-                    const hl = (prop.length ?? bDims.length) * 0.5 + 0.34;
-                    const rx = actor.x - prop.position.x;
-                    const rz = actor.z - prop.position.z;
-                    const cosR = Math.cos(prop.rotationY);
-                    const sinR = Math.sin(prop.rotationY);
-                    const lx = rx * cosR - rz * sinR;
-                    const lz = rx * sinR + rz * cosR;
-                    if (Math.abs(lx) < hw && Math.abs(lz) < hl) {
-                      const penX = hw - Math.abs(lx);
-                      const penZ = hl - Math.abs(lz);
-                      const clampedLX = penX <= penZ ? (lx >= 0 ? hw : -hw) : lx;
-                      const clampedLZ = penX <= penZ ? lz : (lz >= 0 ? hl : -hl);
-                      actor.x = prop.position.x + clampedLX * cosR + clampedLZ * sinR;
-                      actor.z = prop.position.z - clampedLX * sinR + clampedLZ * cosR;
+                // Hard non-penetration clamps (ordered: vehicles -> peers -> poles/props -> buildings)
+                for (const t of this.vehicleTargets) {
+                  const animVeh = this.animatedActors.get(t.id);
+                  const vx = animVeh ? animVeh.x : t.position.x;
+                  const vz = animVeh ? animVeh.z : t.position.z;
+                  if (Math.abs(actor.x - vx) > 7 || Math.abs(actor.z - vz) > 7) continue;
+                  const vRotY = animVeh ? animVeh.rotationY : t.rotationY;
+                  const vHalfL = animVeh ? animVeh.halfLen : getActorHalfLength(t.kind);
+                  const vHalfW = getActorHalfWidth(t.kind);
+                  clampActorOutsideObb(actor, vx, vz, vRotY, vHalfL + 0.22, vHalfW + 0.22);
+                }
+
+                if (!inDoorway) {
+                  for (const [otherId, otherActor] of this.animatedActors.entries()) {
+                    if (otherId === id || otherActor.motion !== 'walk') continue;
+                    if (otherActor.buildingVisitPhase === 'inside') continue;
+                    const rx = actor.x - otherActor.x;
+                    const rz = actor.z - otherActor.z;
+                    const d = Math.hypot(rx, rz);
+                    if (d > 1e-4 && d < 0.4) {
+                      const sep = (0.4 - d) * 0.5;
+                      actor.x += (rx / d) * sep;
+                      actor.z += (rz / d) * sep;
                     }
                   }
                 }
 
-                // Stuck watchdog: if net progress over ~1.4s is negligible, re-route to a clear node/target
-                if (actor.walkProgressAnchorX === undefined || actor.walkProgressAnchorZ === undefined) {
+                for (const f of this.currentFixtures) {
+                  const poleYawRad = degToRad(f.poleYawAngle ?? f.yawAngle);
+                  const poleX = f.position.x - 1.05 * Math.sin(poleYawRad);
+                  const poleZ = f.position.z - 1.05 * Math.cos(poleYawRad);
+                  clampActorOutsideCircle(actor, poleX, poleZ, 0.42);
+                }
+
+                for (const prop of this.currentTargets) {
+                  if (
+                    prop.kind === 'pedestrian' ||
+                    isVehicleKind(prop.kind) ||
+                    prop.motion ||
+                    isRoadOrPathKind(prop.kind)
+                  ) {
+                    continue;
+                  }
+                  if (inDoorway && prop.id === actor.visitBuildingId) {
+                    continue;
+                  }
+                  if (prop.kind === 'traffic-light') {
+                    const cosR = Math.cos(prop.rotationY);
+                    const sinR = Math.sin(prop.rotationY);
+                    for (const [lx, lz] of [
+                      [0, 0],
+                      [-10.9, 0],
+                      [-10.9, -10.9],
+                      [0, -10.9],
+                    ] as [number, number][]) {
+                      const wx = prop.position.x + lx * cosR + lz * sinR;
+                      const wz = prop.position.z - lx * sinR + lz * cosR;
+                      clampActorOutsideCircle(actor, wx, wz, 0.42);
+                    }
+                    continue;
+                  }
+                  if (prop.kind === 'hedge' || prop.kind === 'bench' || prop.kind === 'crate') {
+                    const hw = (prop.kind === 'hedge' ? 1.3 : prop.kind === 'bench' ? 0.93 : 0.62) + 0.28;
+                    const hl = (prop.kind === 'hedge' ? 0.44 : prop.kind === 'bench' ? 0.325 : 0.62) + 0.28;
+                    clampActorOutsideObb(actor, prop.position.x, prop.position.z, prop.rotationY, hw, hl);
+                    continue;
+                  }
+                  if (prop.kind === 'tree' || prop.kind === 'bollard') {
+                    clampActorOutsideCircle(
+                      actor,
+                      prop.position.x,
+                      prop.position.z,
+                      prop.kind === 'tree' ? 0.45 : 0.38,
+                    );
+                    continue;
+                  }
+                  const bDims = BUILDING_DEFAULT_DIMENSIONS[prop.kind];
+                  if (bDims && !onRoadNow) {
+                    const hw = (prop.width ?? bDims.width) * 0.5 + 0.34;
+                    const hl = (prop.length ?? bDims.length) * 0.5 + 0.34;
+                    clampActorOutsideObb(actor, prop.position.x, prop.position.z, prop.rotationY, hw, hl);
+                  }
+                }
+
+                // Stuck & circle-orbit watchdog: detect both stationary stalls and endless circular orbiting
+                if (inDoorway) {
+                  actor.walkProgressTimer = 0;
+                  actor.walkArcDist = 0;
+                  actor.walkProgressAnchorX = actor.x;
+                  actor.walkProgressAnchorZ = actor.z;
+                } else if (actor.walkProgressAnchorX === undefined || actor.walkProgressAnchorZ === undefined) {
                   actor.walkProgressAnchorX = actor.x;
                   actor.walkProgressAnchorZ = actor.z;
                   actor.walkProgressTimer = 0;
+                  actor.walkArcDist = 0;
                 } else {
                   actor.walkProgressTimer = (actor.walkProgressTimer ?? 0) + stepDelta;
-                  if (actor.walkProgressTimer >= 1.4) {
+                  actor.walkArcDist =
+                    (actor.walkArcDist ?? 0) + Math.hypot(actor.x - prevPedX, actor.z - prevPedZ);
+                  if (actor.walkProgressTimer >= 2.2) {
                     const netProgress = Math.hypot(
                       actor.x - actor.walkProgressAnchorX,
                       actor.z - actor.walkProgressAnchorZ,
                     );
+                    const arcDist = actor.walkArcDist ?? 0;
+                    const isStalled = netProgress < 0.45;
+                    const isCircling = arcDist > 2.4 && arcDist > netProgress * 2.4;
                     actor.walkProgressAnchorX = actor.x;
                     actor.walkProgressAnchorZ = actor.z;
                     actor.walkProgressTimer = 0;
-                    if (netProgress < 0.3) {
-                      if (activeCrossingStep) {
+                    actor.walkArcDist = 0;
+                    if (isStalled || isCircling) {
+                      if (actor.buildingVisitPhase === 'approaching-building') {
+                        actor.visitStuckCount = (actor.visitStuckCount ?? 0) + 1;
+                        if (isCircling || actor.visitStuckCount >= 2) {
+                          this.clearActorBuildingVisit(actor);
+                          actor.buildingVisitTimer = 30 + Math.random() * 25;
+                          this.initPedestrianWalk(actor);
+                        } else {
+                          this.tryAssignBuildingVisit(id, actor);
+                        }
+                      } else if (activeCrossingStep) {
                         this.initPedestrianWalk(actor);
                       } else if (actor.walkCurrNodeId !== undefined) {
-                        actor.walkPrevNodeId = undefined;
-                        this.pickNextWalkTarget(actor);
+                        // Escape any local crowd vortex by picking a neighbor node >2.2m away
+                        const currNode = this.walkGraph.nodes[actor.walkCurrNodeId];
+                        const escapeCandidates = this.walkGraph.nodes
+                          .filter(
+                            (n) =>
+                              this.walkGraph.edges[n.id].length > 0 &&
+                              Math.hypot(n.x - actor.x, n.z - actor.z) >= 2.2 &&
+                              Math.hypot(n.x - actor.x, n.z - actor.z) <= 16.0 &&
+                              !this.isPointBlockedForPedestrian(n.x, n.z) &&
+                              !isPointInsideAnyRoadway(
+                                (actor.x + n.x) * 0.5,
+                                (actor.z + n.z) * 0.5,
+                                this.modularRoadEntries,
+                              ) &&
+                              this.countSegmentBuildingHits(
+                                actor.x,
+                                actor.z,
+                                n.x,
+                                n.z,
+                                0.35,
+                              ) === 0,
+                          )
+                          .sort(
+                            (a, b) =>
+                              Math.hypot(a.x - actor.x, a.z - actor.z) -
+                              Math.hypot(b.x - actor.x, b.z - actor.z),
+                          );
+                        if (escapeCandidates.length > 0 && currNode) {
+                          const pickIdx = Math.min(
+                            escapeCandidates.length - 1,
+                            Math.floor(Math.random() * Math.min(3, escapeCandidates.length)),
+                          );
+                          const esc = escapeCandidates[pickIdx];
+                          actor.walkPrevNodeId = actor.walkCurrNodeId;
+                          actor.walkCurrNodeId = esc.id;
+                          actor.walkIsCrosswalk = false;
+                          actor.walkGoalX = esc.x;
+                          actor.walkGoalZ = esc.z;
+                        } else {
+                          actor.walkPrevNodeId = undefined;
+                          this.pickNextWalkTarget(actor);
+                        }
                       } else {
                         this.pickRandomFreeWalkTarget(actor);
                       }
+                    } else if (actor.buildingVisitPhase === 'approaching-building') {
+                      actor.visitStuckCount = 0;
                     }
                   }
                 }
               }
             } else {
               actor.walkProgressTimer = 0;
+              actor.walkArcDist = 0;
               actor.walkProgressAnchorX = actor.x;
               actor.walkProgressAnchorZ = actor.z;
             }
@@ -7379,7 +9193,13 @@ export class StreetSimulatorScene {
               actor.rotationY += angleDiff * Math.min(1, 7.5 * stepDelta);
             }
 
-            const targetY = this.getGroundPlacementHeight(actor.x, actor.z, 'pedestrian');
+            let targetY = this.getGroundPlacementHeight(actor.x, actor.z, 'pedestrian');
+            if (
+              actor.buildingVisitPhase === 'entering-door' ||
+              actor.buildingVisitPhase === 'exiting-door'
+            ) {
+              targetY = Math.max(targetY, 0.12);
+            }
             group.position.x = actor.x;
             group.position.z = actor.z;
             group.position.y = THREE.MathUtils.damp(group.position.y, targetY, 12, stepDelta);
@@ -7696,12 +9516,47 @@ export class StreetSimulatorScene {
               continue;
             }
 
+            if (
+              hasParkingLots &&
+              (actor.kind === 'sedan' || actor.kind === 'van') &&
+              actor.parkingPhase === undefined &&
+              !actor.seekingRoad &&
+              actor.graphNodeId !== undefined
+            ) {
+              actor.parkingTripTimer =
+                (actor.parkingTripTimer ?? 420 + Math.random() * 180) - stepDelta;
+              if (actor.parkingTripTimer <= 0) {
+                if (!this.tryAssignParkingTrip(id, actor)) {
+                  actor.parkingTripTimer = 15 + Math.random() * 15;
+                }
+              }
+            }
+
             actor.speedDriftTimer = (actor.speedDriftTimer ?? 4.0) - stepDelta;
             if (actor.speedDriftTimer <= 0) {
-              actor.speedDriftTimer = 3.5 + Math.random() * 5.0;
+              actor.speedDriftTimer = 3.2 + Math.random() * 4.8;
+              const aggression = actor.driverAggression ?? 1.0;
               actor.speed =
-                getActorBaseSpeed(actor.kind, actor.rotationY) * (0.82 + Math.random() * 0.36);
+                getActorBaseSpeed(actor.kind, actor.rotationY) *
+                aggression *
+                (0.9 + Math.random() * 0.2);
             }
+            const noisePhase = actor.speedNoisePhase ?? 0;
+            const noiseFreq = actor.speedNoiseFreq ?? 0.45;
+            const throttleRipple =
+              1.0 +
+              Math.sin(this.simElapsedSeconds * noiseFreq + noisePhase) * 0.045 +
+              Math.sin(this.simElapsedSeconds * 0.23 + noisePhase * 1.7) * 0.025;
+            const weatherSpeedScale =
+              this.currentWeather === 'clear'
+                ? 1.0
+                : this.currentWeather === 'rainy'
+                  ? 0.88
+                  : this.currentWeather === 'foggy'
+                    ? 0.82
+                    : this.currentWeather === 'stormy'
+                      ? 0.8
+                      : 0.78;
 
             if (
               actor.subPath === undefined &&
@@ -7742,19 +9597,45 @@ export class StreetSimulatorScene {
                   } else if (Math.abs(diff) > 0.25) {
                     cornerScale = clamp(1 - Math.abs(diff) * 0.65, 0.28, 1);
                   }
-                } else if (Math.abs(diff) > 0.25) {
-                  cornerScale = clamp(1 - Math.abs(diff) * 0.42, 0.48, 1);
+                } else if (Math.abs(diff) > 0.2) {
+                  const isDenseCurve = (actor.subPath?.length ?? 0) >= 5 && !actor.parkingPhase;
+                  const heavyPenalty =
+                    isDenseCurve && (actor.kind === 'bus' || actor.kind === 'truck') ? 0.55 : 0.42;
+                  const minTurnScale =
+                    isDenseCurve && (actor.kind === 'bus' || actor.kind === 'truck') ? 0.38 : 0.48;
+                  cornerScale = clamp(1 - Math.abs(diff) * heavyPenalty, minTurnScale, 1);
                 }
               }
             }
 
             const traffic = this.getVehicleTrafficScale(id, actor);
             actor.isYielding = traffic.yieldingToPed || traffic.scale < 0.15;
+
+            // Human reaction pause when rolling away from a full stop
+            const trafficBlocked = traffic.hardStop || traffic.scale < 0.22;
+            if (trafficBlocked && actor.currentSpeed <= 0.18) {
+              actor.driveWasStopped = true;
+              actor.driveReactionTimer = 0.16 + Math.random() * 0.38;
+            } else if (!trafficBlocked && actor.driveWasStopped) {
+              actor.driveReactionTimer = Math.max(
+                0,
+                (actor.driveReactionTimer ?? 0) - stepDelta,
+              );
+              if ((actor.driveReactionTimer ?? 0) <= 0) {
+                actor.driveWasStopped = false;
+              }
+            }
+            const driverReacting =
+              !trafficBlocked && actor.driveWasStopped && (actor.driveReactionTimer ?? 0) > 0;
+
             if (traffic.hardStop) {
               actor.currentSpeed = 0;
+              actor.isBraking = true;
             } else {
               let effectiveBaseSpeed =
-                actor.seekingRoad && !onRoadNow ? Math.min(actor.speed, 6.8) : actor.speed;
+                actor.seekingRoad && !onRoadNow
+                  ? Math.min(actor.speed, 6.8)
+                  : actor.speed * throttleRipple * weatherSpeedScale;
               if (actor.parkingPhase === 'entering-lot') {
                 effectiveBaseSpeed = Math.min(effectiveBaseSpeed, 3.3);
               } else if (actor.parkingPhase === 'exiting-lot' && (actor.subPathIdx ?? 0) <= 1) {
@@ -7762,8 +9643,33 @@ export class StreetSimulatorScene {
               } else if (actor.parkingOnFinalEdge) {
                 effectiveBaseSpeed = Math.min(effectiveBaseSpeed, 6.2);
               }
-              const targetSpeed = effectiveBaseSpeed * traffic.scale * cornerScale;
-              const dampRate = targetSpeed < actor.currentSpeed ? 14.5 : 5.2;
+              const targetSpeed = driverReacting
+                ? 0
+                : effectiveBaseSpeed * traffic.scale * cornerScale;
+              const accelRate =
+                actor.kind === 'bus'
+                  ? 2.2
+                  : actor.kind === 'truck'
+                    ? 2.5
+                    : actor.kind === 'van'
+                      ? 3.6
+                      : actor.kind === 'motorcycle'
+                        ? 6.2
+                        : actor.kind === 'bike'
+                          ? 5.6
+                          : 4.5;
+              const brakeRate =
+                actor.kind === 'bus'
+                  ? 6.6
+                  : actor.kind === 'truck'
+                    ? 7.0
+                    : actor.kind === 'van'
+                      ? 8.4
+                      : 9.8;
+              const urgencyBoost = traffic.scale < 0.15 ? 1.45 : 1.0;
+              const dampRate =
+                targetSpeed < actor.currentSpeed ? brakeRate * urgencyBoost : accelRate;
+              const prevSpeed = actor.currentSpeed;
               actor.currentSpeed = THREE.MathUtils.damp(
                 actor.currentSpeed,
                 targetSpeed,
@@ -7782,6 +9688,11 @@ export class StreetSimulatorScene {
                     ? 0
                     : traffic.maxAdvanceDist / Math.max(stepDelta, 1e-4);
               }
+              actor.isBraking =
+                driverReacting ||
+                traffic.scale < 0.72 ||
+                actor.currentSpeed < prevSpeed - 0.04 ||
+                (actor.currentSpeed < 0.2 && traffic.scale < 0.9);
             }
 
             if (
@@ -7814,16 +9725,20 @@ export class StreetSimulatorScene {
                       ? 14.5
                       : actor.seekingRoad && !onRoadNow
                         ? 14.0
-                        : actor.subPath.length >= 3
-                          ? 12.5
-                          : 10.0;
+                        : actor.subPath.length >= 5
+                          ? 18.0
+                          : actor.subPath.length >= 3
+                            ? 13.5
+                            : 10.0;
                   actor.rotationY += angleDiff * Math.min(1, turnGain * stepDelta);
                 }
 
                 const baseSnapTolerance =
                   actor.parkingPhase === 'entering-lot' || actor.parkingPhase === 'exiting-lot'
                     ? 0.2
-                    : 0.35;
+                    : actor.subPath.length >= 5
+                      ? 0.18
+                      : 0.35;
                 const snapTolerance =
                   traffic.maxAdvanceDist < Infinity
                     ? Math.min(baseSnapTolerance, Math.max(0, traffic.maxAdvanceDist - step))
@@ -7881,6 +9796,7 @@ export class StreetSimulatorScene {
                       const needSeek = actor.graphNodeId === undefined;
                       this.clearActorParkingState(actor);
                       actor.lastParkedAt = this.simElapsedSeconds;
+                      actor.parkingTripTimer = 420 + Math.random() * 180;
                       if (needSeek) {
                         this.assignInitialGraphRoute(actor);
                       }
@@ -8036,6 +9952,17 @@ export class StreetSimulatorScene {
             group.position.y = THREE.MathUtils.damp(group.position.y, targetY, 14, stepDelta);
             group.rotation.y = actor.rotationY;
 
+            const tailMat = group.userData.tailMat as THREE.MeshStandardMaterial | undefined;
+            if (tailMat) {
+              const targetBrakeEmissive = actor.isBraking ? 2.35 : 0.52;
+              tailMat.emissiveIntensity = THREE.MathUtils.damp(
+                tailMat.emissiveIntensity,
+                targetBrakeEmissive,
+                14,
+                stepDelta,
+              );
+            }
+
             const wheelPivots = group.userData.wheelPivots as THREE.Group[] | undefined;
             if (wheelPivots && actor.currentSpeed > 0) {
               const wheelR = (group.userData.wheelRadius as number | undefined) ?? 0.32;
@@ -8045,6 +9972,7 @@ export class StreetSimulatorScene {
               }
             }
 
+            const scanningCaution = actor.isYielding || traffic.scale < 0.78;
             const bikeRiderRefs = group.userData.bikeRiderRefs as BikeRiderRefs | undefined;
             if (bikeRiderRefs) {
               if (actor.currentSpeed > 0.08) {
@@ -8054,20 +9982,42 @@ export class StreetSimulatorScene {
               const speedRatio = clamp(actor.currentSpeed / 4.0, 0, 1);
               bikeRiderRefs.upperBody.rotation.x =
                 Math.sin(bikeRiderRefs.pedalPhase) * 0.032 * speedRatio;
-              const lookPhase = this.simElapsedSeconds * (actor.isYielding ? 1.3 : 0.65) + (actor.walkSeed ?? 0);
+              const lookPhase =
+                this.simElapsedSeconds * (scanningCaution ? 1.3 : 0.65) + (actor.walkSeed ?? 0);
               bikeRiderRefs.head.rotation.y =
-                Math.sin(lookPhase) * (actor.isYielding ? 0.34 : 0.08);
+                Math.sin(lookPhase) * (scanningCaution ? 0.34 : 0.08);
             }
 
             const motoRiderRefs = group.userData.motoRiderRefs as MotoRiderRefs | undefined;
             if (motoRiderRefs) {
-              const lookPhase = this.simElapsedSeconds * (actor.isYielding ? 1.1 : 0.55) + (actor.walkSeed ?? 0);
+              const lookPhase =
+                this.simElapsedSeconds * (scanningCaution ? 1.1 : 0.55) + (actor.walkSeed ?? 0);
               motoRiderRefs.head.rotation.y =
-                Math.sin(lookPhase) * (actor.isYielding ? 0.28 : 0.06);
+                Math.sin(lookPhase) * (scanningCaution ? 0.28 : 0.06);
             }
           }
         }
         keepAnimating = true;
+      }
+
+      // 5. Advance weather atmospheric particles & storm lightning
+      if (delta > 0) {
+        const weatherDelta = Math.min(delta, 0.08);
+        if (this.currentWeather === 'rainy') {
+          this.updateRainSystem(weatherDelta, false);
+          keepAnimating = true;
+        } else if (this.currentWeather === 'stormy') {
+          this.updateRainSystem(weatherDelta, true);
+          this.updateFogWisps(weatherDelta * 1.85);
+          this.updateStormLightning(weatherDelta);
+          keepAnimating = true;
+        } else if (this.currentWeather === 'foggy') {
+          this.updateFogWisps(weatherDelta);
+          keepAnimating = true;
+        } else if (this.currentWeather === 'snowing') {
+          this.updateSnowSystem(weatherDelta);
+          keepAnimating = true;
+        }
       }
 
       this.camera.layers.mask = (1 << 0) | (1 << 2);
@@ -8110,10 +10060,186 @@ export class StreetSimulatorScene {
     this.curbMat.dispose();
     this.sidewalkMat.dispose();
     this.selectedSidewalkMat.dispose();
+    this.fogMistTex?.dispose();
+    this.rainOffsets = null;
+    this.rainSpeeds = null;
+    this.rainRippleData = [];
+    this.fogWispData = [];
     disposeCachedRoadTextures();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);
+    }
+  }
+
+  private updateRainSystem(dt: number, isStorm = false): void {
+    const focusX = this.controls.target.x;
+    const focusZ = this.controls.target.z;
+    const speedScale = isStorm ? 1.45 : 1.0;
+    const slantX = isStorm ? 0.24 : 0.09;
+    const slantZ = isStorm ? 0.09 : 0.045;
+
+    if (this.rainLines && this.rainOffsets && this.rainSpeeds) {
+      const posAttr = this.rainLines.geometry.getAttribute(
+        'position',
+      ) as THREE.BufferAttribute;
+      const arr = posAttr.array as Float32Array;
+      const count = this.rainSpeeds.length;
+      for (let i = 0; i < count; i++) {
+        let rx = this.rainOffsets[i * 3] + dt * (isStorm ? 4.2 : 0.8);
+        let ry = this.rainOffsets[i * 3 + 1] - this.rainSpeeds[i] * speedScale * dt;
+        let rz = this.rainOffsets[i * 3 + 2] + dt * (isStorm ? 1.5 : 0.35);
+        if (ry < 0) {
+          ry += 26;
+          rx = (Math.random() - 0.5) * 56;
+          rz = (Math.random() - 0.5) * 56;
+        }
+        if (rx > 28) rx -= 56;
+        if (rz > 28) rz -= 56;
+        this.rainOffsets[i * 3] = rx;
+        this.rainOffsets[i * 3 + 1] = ry;
+        this.rainOffsets[i * 3 + 2] = rz;
+
+        const wx = focusX + rx;
+        const wz = focusZ + rz;
+        const streakLen = (isStorm ? 1.15 : 0.85) + (this.rainSpeeds[i] - 19) * 0.04;
+        const vIdx = i * 6;
+        arr[vIdx] = wx;
+        arr[vIdx + 1] = ry;
+        arr[vIdx + 2] = wz;
+        arr[vIdx + 3] = wx + streakLen * slantX;
+        arr[vIdx + 4] = Math.max(0.02, ry - streakLen);
+        arr[vIdx + 5] = wz + streakLen * slantZ;
+      }
+      posAttr.needsUpdate = true;
+    }
+
+    if (this.rainRipples && this.rainRippleData.length > 0) {
+      const dummyPos = _vec3A;
+      const dummyQuat = _quatA;
+      const dummyScale = _vec3B;
+      const rippleDt = dt * (isStorm ? 1.45 : 1.0);
+      for (let i = 0; i < this.rainRippleData.length; i++) {
+        const rip = this.rainRippleData[i];
+        rip.age += rippleDt;
+        if (rip.age >= rip.duration) {
+          rip.age = 0;
+          rip.duration = (isStorm ? 0.3 : 0.4) + Math.random() * 0.24;
+          rip.x = focusX + (Math.random() - 0.5) * 44;
+          rip.z = focusZ + (Math.random() - 0.5) * 44;
+          rip.y = this.getGroundPlacementHeight(rip.x, rip.z, 'pedestrian') + 0.024;
+        }
+        const t = rip.age / rip.duration;
+        const s = t < 0.85 ? 0.25 + t * 1.55 : Math.max(0.001, (1 - t) * 10);
+        dummyPos.set(rip.x, rip.y, rip.z);
+        dummyScale.set(s, 1, s);
+        _mat4.compose(dummyPos, dummyQuat, dummyScale);
+        this.rainRipples.setMatrixAt(i, _mat4);
+      }
+      this.rainRipples.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  private updateFogWisps(dt: number): void {
+    const tNow = this.simElapsedSeconds;
+    const isStormy = this.currentWeather === 'stormy';
+    for (const w of this.fogWispData) {
+      w.sprite.position.x += w.vx * dt;
+      w.sprite.position.z += w.vz * dt;
+      if (w.sprite.position.x > 86) w.sprite.position.x = -86;
+      if (w.sprite.position.x < -86) w.sprite.position.x = 86;
+      if (w.sprite.position.z > 58) w.sprite.position.z = -58;
+      if (w.sprite.position.z < -58) w.sprite.position.z = 58;
+      const mat = w.sprite.material as THREE.SpriteMaterial;
+      mat.opacity =
+        w.baseOpacity *
+        (isStormy ? 0.55 : 1.0) *
+        (0.82 + 0.18 * Math.sin(tNow * 0.45 + w.phase));
+    }
+  }
+
+  private updateSnowSystem(dt: number): void {
+    if (!this.snowPoints || !this.snowOffsets || !this.snowSpeeds || !this.snowSwaySeeds) {
+      return;
+    }
+    const focusX = this.controls.target.x;
+    const focusZ = this.controls.target.z;
+    const posAttr = this.snowPoints.geometry.getAttribute(
+      'position',
+    ) as THREE.BufferAttribute;
+    const arr = posAttr.array as Float32Array;
+    const count = this.snowSpeeds.length;
+    const tNow = this.simElapsedSeconds;
+
+    for (let i = 0; i < count; i++) {
+      let sx = this.snowOffsets[i * 3];
+      let sy = this.snowOffsets[i * 3 + 1] - this.snowSpeeds[i] * dt;
+      let sz = this.snowOffsets[i * 3 + 2];
+      const seed = this.snowSwaySeeds[i];
+
+      sx += (0.55 + Math.sin(tNow * 0.9 + seed) * 0.65) * dt;
+      sz += Math.cos(tNow * 0.75 + seed * 1.3) * 0.45 * dt;
+
+      if (sy < 0.05) {
+        sy += 24;
+        sx = (Math.random() - 0.5) * 58;
+        sz = (Math.random() - 0.5) * 58;
+      }
+      if (sx > 29) sx -= 58;
+      if (sx < -29) sx += 58;
+      if (sz > 29) sz -= 58;
+      if (sz < -29) sz += 58;
+
+      this.snowOffsets[i * 3] = sx;
+      this.snowOffsets[i * 3 + 1] = sy;
+      this.snowOffsets[i * 3 + 2] = sz;
+
+      arr[i * 3] = focusX + sx;
+      arr[i * 3 + 1] = sy;
+      arr[i * 3 + 2] = focusZ + sz;
+    }
+    posAttr.needsUpdate = true;
+  }
+
+  private updateStormLightning(dt: number): void {
+    this.stormFlashTimer -= dt;
+    if (this.stormFlashTimer <= 0) {
+      this.stormFlashIntensity = 1.0;
+      this.stormFlashTimer = 4.2 + Math.random() * 5.2;
+      if (this.stormLightningLight) {
+        const angle = Math.random() * Math.PI * 2;
+        this.stormLightningLight.position.set(
+          Math.cos(angle) * 38,
+          44,
+          Math.sin(angle) * 38,
+        );
+      }
+    }
+
+    if (this.stormFlashIntensity > 0) {
+      this.stormFlashIntensity = Math.max(0, this.stormFlashIntensity - dt * 2.8);
+      // Double-flicker envelope on decay
+      const flicker =
+        this.stormFlashIntensity > 0.45 && this.stormFlashIntensity < 0.68
+          ? this.stormFlashIntensity * 0.45
+          : this.stormFlashIntensity;
+      if (this.stormLightningLight) {
+        this.stormLightningLight.intensity = flicker * 3.4;
+      }
+      const flashTint = _colorA.setHex(0xcbe0ff);
+      (this.scene.background as THREE.Color)
+        .copy(this.baseSkyColor)
+        .lerp(flashTint, flicker * 0.45);
+      const fog = this.scene.fog as THREE.FogExp2;
+      fog.color.copy(this.baseFogColor).lerp(flashTint, flicker * 0.4);
+      this.renderer.toneMappingExposure = this.baseExposure + flicker * 0.25;
+    } else {
+      if (this.stormLightningLight && this.stormLightningLight.intensity !== 0) {
+        this.stormLightningLight.intensity = 0;
+        (this.scene.background as THREE.Color).copy(this.baseSkyColor);
+        (this.scene.fog as THREE.FogExp2).color.copy(this.baseFogColor);
+        this.renderer.toneMappingExposure = this.baseExposure;
+      }
     }
   }
 }

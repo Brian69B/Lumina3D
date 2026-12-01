@@ -1,9 +1,8 @@
-export const MAX_FIXTURES = 8;
 export const SHIELD_SECTORS = 24; // 15 deg per sector around full 360 deg azimuth
-export const MAP_HALF_X = 64;
-export const MAP_HALF_Z = 44;
-export const FIXTURE_MAX_X = 62;
-export const FIXTURE_MAX_Z = 42;
+export const MAP_HALF_X = 88;
+export const MAP_HALF_Z = 60;
+export const FIXTURE_MAX_X = 86;
+export const FIXTURE_MAX_Z = 58;
 
 export interface LightFixture {
   id: string;
@@ -44,6 +43,21 @@ export type TargetKind =
   | 'building-civic'
   | 'building-apartments'
   | 'building-skyscraper'
+  | 'building-hospital'
+  | 'building-fire-station'
+  | 'building-school'
+  | 'building-hotel'
+  | 'building-theater'
+  | 'building-bank'
+  | 'building-office'
+  | 'building-garage'
+  | 'building-cafe'
+  | 'building-gas-station'
+  | 'building-library'
+  | 'building-townhouse'
+  | 'building-curtain-tower'
+  | 'building-supertall'
+  | 'building-mixed-use'
   | 'tree'
   | 'hedge'
   | 'bench'
@@ -81,6 +95,21 @@ export const BUILDING_DEFAULT_DIMENSIONS: Partial<Record<TargetKind, BuildingDim
   'building-civic': { width: 10.4, length: 6.8, height: 10.4 },
   'building-apartments': { width: 9.0, length: 7.0, height: 15.2 },
   'building-skyscraper': { width: 7.8, length: 6.2, height: 30.0 },
+  'building-hospital': { width: 9.6, length: 6.4, height: 15.8 },
+  'building-fire-station': { width: 8.6, length: 6.0, height: 7.6 },
+  'building-school': { width: 10.2, length: 6.0, height: 8.8 },
+  'building-hotel': { width: 7.4, length: 5.8, height: 19.5 },
+  'building-theater': { width: 8.4, length: 6.2, height: 9.6 },
+  'building-bank': { width: 8.8, length: 6.0, height: 9.2 },
+  'building-office': { width: 7.8, length: 5.6, height: 13.8 },
+  'building-garage': { width: 9.6, length: 6.4, height: 9.8 },
+  'building-cafe': { width: 4.8, length: 4.4, height: 4.6 },
+  'building-gas-station': { width: 9.2, length: 5.8, height: 4.6 },
+  'building-library': { width: 9.2, length: 5.8, height: 7.4 },
+  'building-townhouse': { width: 6.8, length: 4.8, height: 8.8 },
+  'building-curtain-tower': { width: 7.0, length: 6.0, height: 26.5 },
+  'building-supertall': { width: 7.6, length: 6.4, height: 38.0 },
+  'building-mixed-use': { width: 8.0, length: 6.4, height: 24.0 },
 };
 
 export const BUILDING_DEFAULT_HEIGHTS: Partial<Record<TargetKind, number>> = {
@@ -94,6 +123,21 @@ export const BUILDING_DEFAULT_HEIGHTS: Partial<Record<TargetKind, number>> = {
   'building-civic': 10.4,
   'building-apartments': 15.2,
   'building-skyscraper': 30.0,
+  'building-hospital': 15.8,
+  'building-fire-station': 7.6,
+  'building-school': 8.8,
+  'building-hotel': 19.5,
+  'building-theater': 9.6,
+  'building-bank': 9.2,
+  'building-office': 13.8,
+  'building-garage': 9.8,
+  'building-cafe': 4.6,
+  'building-gas-station': 4.6,
+  'building-library': 7.4,
+  'building-townhouse': 8.8,
+  'building-curtain-tower': 26.5,
+  'building-supertall': 38.0,
+  'building-mixed-use': 24.0,
 };
 
 export function isBuildingKind(kind: TargetKind): boolean {
@@ -185,17 +229,88 @@ export type AmbientMode =
   | 'twilight'
   | 'night';
 
+export const MIN_TIME_OF_DAY = 6.0; // 06:00 Dawn
+export const MAX_TIME_OF_DAY = 24.0; // 00:00 Night
+
 export const TIME_OF_DAY_OPTIONS: ReadonlyArray<{
   id: AmbientMode;
   label: string;
   timeLabel: string;
+  hour: number;
 }> = [
-  { id: 'dawn', label: 'Dawn', timeLabel: '06:00' },
-  { id: 'morning', label: 'Morning', timeLabel: '09:30' },
-  { id: 'noon', label: 'Midday', timeLabel: '13:00' },
-  { id: 'sunset', label: 'Sunset', timeLabel: '18:30' },
-  { id: 'twilight', label: 'Twilight', timeLabel: '20:00' },
-  { id: 'night', label: 'Night', timeLabel: '23:00' },
+  { id: 'dawn', label: 'Dawn', timeLabel: '06:00', hour: 6.0 },
+  { id: 'morning', label: 'Morning', timeLabel: '09:30', hour: 9.5 },
+  { id: 'noon', label: 'Midday', timeLabel: '13:00', hour: 13.0 },
+  { id: 'sunset', label: 'Sunset', timeLabel: '18:30', hour: 18.5 },
+  { id: 'twilight', label: 'Twilight', timeLabel: '20:00', hour: 20.0 },
+  { id: 'night', label: 'Night', timeLabel: '23:00', hour: 23.0 },
+];
+
+export function formatTimeOfDay(hours: number): string {
+  const clamped = Math.min(MAX_TIME_OF_DAY, Math.max(MIN_TIME_OF_DAY, hours));
+  const totalMinutes = Math.round(clamped * 60) % (24 * 60);
+  const hh = Math.floor(totalMinutes / 60);
+  const mm = totalMinutes % 60;
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+export function getAmbientModeFromTimeOfDay(hours: number): AmbientMode {
+  if (hours < 7.5) return 'dawn';
+  if (hours < 11.2) return 'morning';
+  if (hours < 16.5) return 'noon';
+  if (hours < 19.3) return 'sunset';
+  if (hours < 21.2) return 'twilight';
+  return 'night';
+}
+
+export function getTimeOfDayPhaseLabel(hours: number): string {
+  if (hours < 7.5) return 'Dawn';
+  if (hours < 11.2) return 'Morning';
+  if (hours < 16.5) return 'Daylight';
+  if (hours < 19.3) return 'Sunset';
+  if (hours < 21.2) return 'Twilight';
+  return 'Night';
+}
+
+export function getTimeOfDayFromAmbientMode(mode: AmbientMode): number {
+  const match = TIME_OF_DAY_OPTIONS.find((opt) => opt.id === mode);
+  return match ? match.hour : 23.0;
+}
+
+export function getTimeOfDayKelvin(hours: number): number {
+  const stops: ReadonlyArray<[number, number]> = [
+    [6.0, 3000],
+    [9.5, 5200],
+    [13.0, 6500],
+    [16.8, 4300],
+    [18.5, 2400],
+    [20.0, 7600],
+    [23.0, 9000],
+    [24.0, 9200],
+  ];
+  const h = Math.min(MAX_TIME_OF_DAY, Math.max(MIN_TIME_OF_DAY, hours));
+  for (let i = 0; i < stops.length - 1; i++) {
+    const [h0, k0] = stops[i];
+    const [h1, k1] = stops[i + 1];
+    if (h >= h0 && h <= h1) {
+      const t = (h - h0) / Math.max(0.0001, h1 - h0);
+      return Math.round(k0 + (k1 - k0) * t);
+    }
+  }
+  return 9000;
+}
+
+export type WeatherMode = 'clear' | 'foggy' | 'rainy' | 'stormy' | 'snowing';
+
+export const WEATHER_OPTIONS: ReadonlyArray<{
+  id: WeatherMode;
+  label: string;
+}> = [
+  { id: 'clear', label: 'Clear' },
+  { id: 'foggy', label: 'Foggy' },
+  { id: 'rainy', label: 'Rainy' },
+  { id: 'stormy', label: 'Stormy' },
+  { id: 'snowing', label: 'Snowing' },
 ];
 
 export interface ViewportSettings {
@@ -203,6 +318,8 @@ export interface ViewportSettings {
   showLuxHeatmap: boolean;
   showGrid: boolean;
   ambientMode: AmbientMode;
+  timeOfDay: number;
+  weather: WeatherMode;
   luxThreshold: number;
 }
 
@@ -244,6 +361,12 @@ export interface InputControlsConfig {
   zoomSensitivity: number;
   keybinds: Record<KeybindAction, string>;
 }
+
+export const MIN_MOVE_SPEED = 0.4;
+export const MAX_MOVE_SPEED = 4.0;
+export const MOVE_SPEED_PRESETS: readonly number[] = [
+  0.4, 0.7, 1.0, 1.4, 1.8, 2.3, 2.8, 3.4, 4.0,
+];
 
 export const DEFAULT_INPUT_CONTROLS: InputControlsConfig = {
   rotateMouseButton: 'right',

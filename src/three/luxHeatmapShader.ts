@@ -11,54 +11,69 @@ import {
   hasCustomSectorAngles,
 } from '../utils/photometrics';
 
-export const MAX_HEATMAP_LIGHTS = 8;
+const INITIAL_HEATMAP_CAPACITY = 32;
+const MAX_HEATMAP_SHADER_ITERATIONS = 512;
 const SHIELD_LUT_WIDTH = 256;
+const LIGHT_DATA_WIDTH = 4;
 
 export interface LuxOverlayUniformState {
   uLuxOverlayEnabled: { value: number };
-  uLightPos: { value: THREE.Vector3[] };
-  uLightAim: { value: THREE.Vector3[] };
-  uLightParams: { value: THREE.Vector4[] };
-  uLightHasShield: { value: Float32Array };
-  uLightNadirAngle: { value: Float32Array };
+  uLightCount: { value: number };
+  uLightCapacity: { value: number };
+  uLightDataTex: { value: THREE.DataTexture };
   uShieldTex: { value: THREE.DataTexture };
   uLuxThreshold: { value: number };
 }
 
-export function createLuxOverlayUniformState(): LuxOverlayUniformState {
-  const lightPos = Array.from({ length: MAX_HEATMAP_LIGHTS }, () => new THREE.Vector3());
-  const lightAim = Array.from({ length: MAX_HEATMAP_LIGHTS }, () => new THREE.Vector3(0, -1, 0));
-  const lightParams = Array.from({ length: MAX_HEATMAP_LIGHTS }, () => new THREE.Vector4(0, 0, 0, 0));
-  const lightHasShield = new Float32Array(MAX_HEATMAP_LIGHTS);
-  const lightNadirAngle = new Float32Array(MAX_HEATMAP_LIGHTS);
+function createLightDataTexture(capacity: number): THREE.DataTexture {
+  const data = new Float32Array(LIGHT_DATA_WIDTH * capacity * 4);
+  const tex = new THREE.DataTexture(
+    data,
+    LIGHT_DATA_WIDTH,
+    capacity,
+    THREE.RGBAFormat,
+    THREE.FloatType,
+  );
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.minFilter = THREE.NearestFilter;
+  tex.magFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
+}
 
-  const shieldData = new Uint8Array(SHIELD_LUT_WIDTH * MAX_HEATMAP_LIGHTS * 4);
-  shieldData.fill(255);
-  const shieldTex = new THREE.DataTexture(
-    shieldData,
+function createShieldTexture(capacity: number): THREE.DataTexture {
+  const data = new Uint8Array(SHIELD_LUT_WIDTH * capacity * 4);
+  data.fill(255);
+  const tex = new THREE.DataTexture(
+    data,
     SHIELD_LUT_WIDTH,
-    MAX_HEATMAP_LIGHTS,
+    capacity,
     THREE.RGBAFormat,
   );
-  shieldTex.wrapS = THREE.RepeatWrapping;
-  shieldTex.wrapT = THREE.ClampToEdgeWrapping;
-  shieldTex.minFilter = THREE.LinearFilter;
-  shieldTex.magFilter = THREE.LinearFilter;
-  shieldTex.needsUpdate = true;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
+}
 
+export function createLuxOverlayUniformState(): LuxOverlayUniformState {
   return {
     uLuxOverlayEnabled: { value: 0 },
-    uLightPos: { value: lightPos },
-    uLightAim: { value: lightAim },
-    uLightParams: { value: lightParams },
-    uLightHasShield: { value: lightHasShield },
-    uLightNadirAngle: { value: lightNadirAngle },
-    uShieldTex: { value: shieldTex },
+    uLightCount: { value: 0 },
+    uLightCapacity: { value: INITIAL_HEATMAP_CAPACITY },
+    uLightDataTex: { value: createLightDataTexture(INITIAL_HEATMAP_CAPACITY) },
+    uShieldTex: { value: createShieldTexture(INITIAL_HEATMAP_CAPACITY) },
     uLuxThreshold: { value: 2.0 },
   };
 }
 
 export function disposeLuxOverlayState(state: LuxOverlayUniformState): void {
+  state.uLightDataTex.value.dispose();
   state.uShieldTex.value.dispose();
 }
 
@@ -83,11 +98,9 @@ vLuxWorldNormal = normalize( vec3(
 const LUX_OVERLAY_FRAG_PARS = /* glsl */ `
 #include <fog_pars_fragment>
 uniform float uLuxOverlayEnabled;
-uniform vec3 uLightPos[${MAX_HEATMAP_LIGHTS}];
-uniform vec3 uLightAim[${MAX_HEATMAP_LIGHTS}];
-uniform vec4 uLightParams[${MAX_HEATMAP_LIGHTS}];
-uniform float uLightHasShield[${MAX_HEATMAP_LIGHTS}];
-uniform float uLightNadirAngle[${MAX_HEATMAP_LIGHTS}];
+uniform float uLightCount;
+uniform float uLightCapacity;
+uniform sampler2D uLightDataTex;
 uniform sampler2D uShieldTex;
 uniform float uLuxThreshold;
 varying vec3 vLuxWorldPos;
@@ -117,33 +130,40 @@ float luxOverlaySectorAngular(float cosTheta, float degAngle) {
 `;
 
 const LUX_OVERLAY_FRAG_BODY = /* glsl */ `
-if (uLuxOverlayEnabled > 0.5) {
+if (uLuxOverlayEnabled > 0.5 && uLightCount > 0.5) {
   float luxTotal = 0.0;
   vec3 luxSurfNormal = normalize(vLuxWorldNormal + vec3(0.0, 1e-5, 0.0));
 
-  for (int i = 0; i < ${MAX_HEATMAP_LIGHTS}; i++) {
-    vec4 params = uLightParams[i];
+  for (int i = 0; i < ${MAX_HEATMAP_SHADER_ITERATIONS}; i++) {
+    if (float(i) >= uLightCount) break;
+
+    float rowV = (float(i) + 0.5) / uLightCapacity;
+    vec4 params = texture2D(uLightDataTex, vec2(0.625, rowV));
     if (params.x < 0.5) continue;
 
-    vec3 delta = vLuxWorldPos - uLightPos[i];
+    vec4 posData = texture2D(uLightDataTex, vec2(0.125, rowV));
+    vec4 aimData = texture2D(uLightDataTex, vec2(0.375, rowV));
+
+    vec3 delta = vLuxWorldPos - posData.xyz;
     float distSq = max(dot(delta, delta), 0.09);
     vec3 ray = delta / sqrt(distSq);
 
     float cosIncidence = max(0.0, dot(luxSurfNormal, -ray));
     if (cosIncidence <= 0.0) continue;
 
-    float cosTheta = clamp(dot(uLightAim[i], ray), -1.0, 1.0);
+    float cosTheta = clamp(dot(aimData.xyz, ray), -1.0, 1.0);
     float angular = 1.0;
     float shield = 1.0;
     float candelaRatio = 1.0;
+    float hasShield = posData.w;
+    float nadirAngle = aimData.w;
 
-    if (uLightHasShield[i] > 0.5) {
+    if (hasShield > 0.5) {
       float horiz = length(delta.xz);
-      float rowV = (float(i) + 0.5) / float(${MAX_HEATMAP_LIGHTS});
       if (horiz < 0.06) {
         shield = texture2D(uShieldTex, vec2(0.0, rowV)).g;
-        if (uLightHasShield[i] > 1.5) {
-          angular = luxOverlaySectorAngular(cosTheta, uLightNadirAngle[i]);
+        if (hasShield > 1.5) {
+          angular = luxOverlaySectorAngular(cosTheta, nadirAngle);
         } else if (params.y > -1.5) {
           angular = smoothstep(params.y, params.z, cosTheta);
         }
@@ -151,7 +171,7 @@ if (uLuxOverlayEnabled > 0.5) {
         float azimU = atan(delta.x, -delta.z) / 6.28318530718;
         vec4 lut = texture2D(uShieldTex, vec2(azimU, rowV));
         shield = lut.r;
-        if (uLightHasShield[i] > 1.5) {
+        if (hasShield > 1.5) {
           angular = luxOverlaySectorAngular(cosTheta, lut.b * 180.0);
           candelaRatio = lut.a;
         } else if (params.y > -1.5) {
@@ -214,7 +234,7 @@ export function attachLuxOverlayToMaterial(
 
   mat.customProgramCacheKey = () => {
     const base = prevCacheKey ? prevCacheKey.call(mat) : '';
-    return base ? `${base}|lux-overlay-v1` : 'lux-overlay-v1';
+    return base ? `${base}|lux-overlay-v2` : 'lux-overlay-v2';
   };
 
   mat.onBeforeCompile = (shader, renderer) => {
@@ -224,11 +244,9 @@ export function attachLuxOverlayToMaterial(
 
     const activeState = (mat.userData.luxOverlayTargetState as LuxOverlayUniformState | undefined) ?? state;
     shader.uniforms.uLuxOverlayEnabled = activeState.uLuxOverlayEnabled;
-    shader.uniforms.uLightPos = activeState.uLightPos;
-    shader.uniforms.uLightAim = activeState.uLightAim;
-    shader.uniforms.uLightParams = activeState.uLightParams;
-    shader.uniforms.uLightHasShield = activeState.uLightHasShield;
-    shader.uniforms.uLightNadirAngle = activeState.uLightNadirAngle;
+    shader.uniforms.uLightCount = activeState.uLightCount;
+    shader.uniforms.uLightCapacity = activeState.uLightCapacity;
+    shader.uniforms.uLightDataTex = activeState.uLightDataTex;
     shader.uniforms.uShieldTex = activeState.uShieldTex;
     shader.uniforms.uLuxThreshold = activeState.uLuxThreshold;
 
@@ -270,27 +288,34 @@ export function updateLuxOverlayUniforms(
   state.uLuxThreshold.value = Math.max(0.1, luxThreshold);
   if (!enabled) return;
 
-  const posArr = state.uLightPos.value;
-  const aimArr = state.uLightAim.value;
-  const paramArr = state.uLightParams.value;
-  const hasShieldArr = state.uLightHasShield.value;
-  const nadirAngleArr = state.uLightNadirAngle.value;
+  const activeFixtures = fixtures
+    .filter((f) => f.enabled && f.lumens > 0)
+    .slice(0, MAX_HEATMAP_SHADER_ITERATIONS);
+
+  if (activeFixtures.length > state.uLightCapacity.value) {
+    let nextCap = state.uLightCapacity.value;
+    while (nextCap < activeFixtures.length) {
+      nextCap = Math.min(MAX_HEATMAP_SHADER_ITERATIONS, nextCap * 2);
+    }
+    state.uLightDataTex.value.dispose();
+    state.uShieldTex.value.dispose();
+    state.uLightDataTex.value = createLightDataTexture(nextCap);
+    state.uShieldTex.value = createShieldTexture(nextCap);
+    state.uLightCapacity.value = nextCap;
+  }
+
+  state.uLightCount.value = activeFixtures.length;
+
+  const lightDataTex = state.uLightDataTex.value;
+  const lightData = lightDataTex.image.data as Float32Array;
   const shieldTex = state.uShieldTex.value;
   const texData = shieldTex.image.data as Uint8Array;
-  let texDirty = false;
+  let shieldDirty = false;
 
-  const activeFixtures = fixtures.filter((f) => f.enabled && f.lumens > 0);
-  for (let i = 0; i < MAX_HEATMAP_LIGHTS; i++) {
+  for (let i = 0; i < activeFixtures.length; i++) {
     const f = activeFixtures[i];
-    if (!f) {
-      paramArr[i].set(0, 0, 0, 0);
-      hasShieldArr[i] = 0;
-      continue;
-    }
-
-    posArr[i].set(f.position.x, f.height, f.position.z);
     const aim = getAimDirection(f.tiltAngle, f.yawAngle);
-    aimArr[i].set(aim.x, aim.y, aim.z).normalize();
+    const aimLen = Math.hypot(aim.x, aim.y, aim.z) || 1;
 
     let coneCos = -2.0;
     let penumbraCos = -2.0;
@@ -302,19 +327,29 @@ export function updateLuxOverlayUniforms(
     }
 
     const peakCandela = computePeakCandela(f.lumens, f.angleRange);
-    paramArr[i].set(1.0, coneCos, penumbraCos, peakCandela);
-
     const mask = (f.shieldSectors ?? 0) & ((1 << SHIELD_SECTORS) - 1);
     const hasCustom = hasCustomSectorAngles(f.sectorAngles);
+    const hasShield = mask === 0 && !hasCustom ? 0.0 : hasCustom ? 2.0 : 1.0;
+    const nadirAngle = hasCustom ? getNadirEffectiveAngle(f) : f.angleRange;
 
-    if (mask === 0 && !hasCustom) {
-      if (hasShieldArr[i] !== 0) {
-        hasShieldArr[i] = 0;
-      }
-    } else {
-      hasShieldArr[i] = hasCustom ? 2.0 : 1.0;
-      nadirAngleArr[i] = hasCustom ? getNadirEffectiveAngle(f) : f.angleRange;
+    const baseFloat = i * LIGHT_DATA_WIDTH * 4;
+    // Col 0: pos.xyz, hasShield
+    lightData[baseFloat] = f.position.x;
+    lightData[baseFloat + 1] = f.height;
+    lightData[baseFloat + 2] = f.position.z;
+    lightData[baseFloat + 3] = hasShield;
+    // Col 1: aim.xyz, nadirAngle
+    lightData[baseFloat + 4] = aim.x / aimLen;
+    lightData[baseFloat + 5] = aim.y / aimLen;
+    lightData[baseFloat + 6] = aim.z / aimLen;
+    lightData[baseFloat + 7] = nadirAngle;
+    // Col 2: active, coneCos, penumbraCos, peakCandela
+    lightData[baseFloat + 8] = 1.0;
+    lightData[baseFloat + 9] = coneCos;
+    lightData[baseFloat + 10] = penumbraCos;
+    lightData[baseFloat + 11] = peakCandela;
 
+    if (hasShield > 0.5) {
       let openCount = 0;
       for (let s = 0; s < SHIELD_SECTORS; s++) {
         if (((mask >> s) & 1) === 0) openCount++;
@@ -346,13 +381,14 @@ export function updateLuxOverlayUniforms(
           texData[idx + 1] = avgByte;
           texData[idx + 2] = angleByte;
           texData[idx + 3] = ratioByte;
-          texDirty = true;
+          shieldDirty = true;
         }
       }
     }
   }
 
-  if (texDirty) {
+  lightDataTex.needsUpdate = true;
+  if (shieldDirty) {
     shieldTex.needsUpdate = true;
   }
 }

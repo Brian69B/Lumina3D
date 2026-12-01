@@ -2,7 +2,10 @@ import { memo, useState } from 'react';
 import {
   Armchair,
   Bike,
+  BookOpen,
   Box,
+  Briefcase,
+  Building,
   Building2,
   Bus,
   Camera,
@@ -10,14 +13,25 @@ import {
   ChevronDown,
   ChevronUp,
   CircleDot,
+  CloudFog,
+  CloudLightning,
+  CloudRain,
+  Coffee,
   Copy,
   CornerDownRight,
   Eye,
   EyeOff,
+  Film,
+  Flame,
   Footprints,
+  Fuel,
   GitFork,
+  GraduationCap,
   Hammer,
+  Home,
+  Hotel,
   Keyboard,
+  Landmark,
   LayoutGrid,
   Lightbulb,
   Milestone,
@@ -26,7 +40,9 @@ import {
   Plus,
   RotateCw,
   Route,
+  ShieldPlus,
   Sliders,
+  Snowflake,
   Sprout,
   Spline,
   Sun,
@@ -50,12 +66,13 @@ import {
   InputControlsConfig,
   isBuildingKind,
   LightFixture,
-  MAX_FIXTURES,
   PhotometricStats,
   StreetTarget,
   TargetKind,
   TIME_OF_DAY_OPTIONS,
   ViewportSettings,
+  WEATHER_OPTIONS,
+  WeatherMode,
 } from '../types/lighting';
 import { getFixtureHex, kelvinToRgb, rgbToHex, SCENE_PRESETS } from '../utils/photometrics';
 import { ControlsTabPanel } from './ControlsTabPanel';
@@ -125,11 +142,20 @@ type BuilderCategory =
   | 'People & Vehicles'
   | 'Props & Lights';
 
+type BuildingSubFilter =
+  | 'All'
+  | 'Civic'
+  | 'Commercial'
+  | 'Neighborhood'
+  | 'Skyline'
+  | 'Scenery';
+
 const BUILDER_CATALOG: Array<{
   id: Exclude<BuilderTool, null>;
   label: string;
   detail: string;
   category: BuilderCategory;
+  buildingGroup?: Exclude<BuildingSubFilter, 'All'>;
   icon: typeof Building2;
 }> = [
   {
@@ -235,6 +261,7 @@ const BUILDER_CATALOG: Array<{
     label: '1-Story',
     detail: 'Pavilion · 3.8×3.8×3.8m',
     category: 'Buildings & Scenery',
+    buildingGroup: 'Neighborhood',
     icon: Building2,
   },
   {
@@ -242,34 +269,135 @@ const BUILDER_CATALOG: Array<{
     label: '2-Story',
     detail: 'Storefront · 4.4×4.4×6.3m',
     category: 'Buildings & Scenery',
+    buildingGroup: 'Neighborhood',
     icon: Building2,
   },
   {
-    id: 'building-tall',
-    label: '4-Story',
-    detail: 'Mid-Rise · 5.2×5.2×11.6m',
+    id: 'building-cafe',
+    label: 'Corner Cafe',
+    detail: 'Awning · 4.8×4.4×4.6m',
     category: 'Buildings & Scenery',
-    icon: Building2,
+    buildingGroup: 'Neighborhood',
+    icon: Coffee,
   },
   {
-    id: 'building-highrise',
-    label: '8-Story',
-    detail: 'Tower · 5.6×5.6×22m',
+    id: 'building-gas-station',
+    label: 'Gas Station',
+    detail: 'Pump Canopy · 9.2×5.8×4.6m',
     category: 'Buildings & Scenery',
-    icon: Building2,
+    buildingGroup: 'Neighborhood',
+    icon: Fuel,
+  },
+  {
+    id: 'building-library',
+    label: 'Public Library',
+    detail: 'Timber Glass · 9.2×5.8×7.4m',
+    category: 'Buildings & Scenery',
+    buildingGroup: 'Neighborhood',
+    icon: BookOpen,
+  },
+  {
+    id: 'building-townhouse',
+    label: 'Twin Townhouse',
+    detail: 'Brownstone · 6.8×4.8×8.8m',
+    category: 'Buildings & Scenery',
+    buildingGroup: 'Neighborhood',
+    icon: Home,
   },
   {
     id: 'building-rowhouse',
     label: 'Rowhouse',
-    detail: 'Brownstone · 9.4×4.6×8.2m',
+    detail: '3-Bay Brick · 9.4×4.6×8.2m',
     category: 'Buildings & Scenery',
-    icon: Building2,
+    buildingGroup: 'Neighborhood',
+    icon: Home,
+  },
+  {
+    id: 'building-apartments',
+    label: 'L-Apartments',
+    detail: 'Balcony · 9.0×7.0×15.2m',
+    category: 'Buildings & Scenery',
+    buildingGroup: 'Neighborhood',
+    icon: Building,
+  },
+  {
+    id: 'building-hospital',
+    label: 'Hospital',
+    detail: 'Helipad · 9.6×6.4×15.8m',
+    category: 'Buildings & Scenery',
+    buildingGroup: 'Civic',
+    icon: ShieldPlus,
+  },
+  {
+    id: 'building-fire-station',
+    label: 'Fire Station',
+    detail: 'Twin Bays · 8.6×6.0×7.6m',
+    category: 'Buildings & Scenery',
+    buildingGroup: 'Civic',
+    icon: Flame,
+  },
+  {
+    id: 'building-school',
+    label: 'Public School',
+    detail: 'Clock Cupola · 10.2×6.0×8.8m',
+    category: 'Buildings & Scenery',
+    buildingGroup: 'Civic',
+    icon: GraduationCap,
+  },
+  {
+    id: 'building-hotel',
+    label: 'Boutique Hotel',
+    detail: 'Valet Canopy · 7.4×5.8×19.5m',
+    category: 'Buildings & Scenery',
+    buildingGroup: 'Civic',
+    icon: Hotel,
+  },
+  {
+    id: 'building-civic',
+    label: 'Civic Hall',
+    detail: 'Colonnade · 10.4×6.8×10.4m',
+    category: 'Buildings & Scenery',
+    buildingGroup: 'Civic',
+    icon: Landmark,
+  },
+  {
+    id: 'building-theater',
+    label: 'Cinema Theater',
+    detail: 'Lit Marquee · 8.4×6.2×9.6m',
+    category: 'Buildings & Scenery',
+    buildingGroup: 'Commercial',
+    icon: Film,
+  },
+  {
+    id: 'building-bank',
+    label: 'Reserve Bank',
+    detail: 'Columns · 8.8×6.0×9.2m',
+    category: 'Buildings & Scenery',
+    buildingGroup: 'Commercial',
+    icon: Landmark,
+  },
+  {
+    id: 'building-office',
+    label: 'Modern Office',
+    detail: 'Spandrel · 7.8×5.6×13.8m',
+    category: 'Buildings & Scenery',
+    buildingGroup: 'Commercial',
+    icon: Briefcase,
+  },
+  {
+    id: 'building-garage',
+    label: 'Parking Garage',
+    detail: '4-Level · 9.6×6.4×9.8m',
+    category: 'Buildings & Scenery',
+    buildingGroup: 'Commercial',
+    icon: Car,
   },
   {
     id: 'building-commercial',
     label: 'Retail Strip',
     detail: 'Canopy Plaza · 10.6×4.8×4.8m',
     category: 'Buildings & Scenery',
+    buildingGroup: 'Commercial',
     icon: Building2,
   },
   {
@@ -277,41 +405,71 @@ const BUILDER_CATALOG: Array<{
     label: 'Industrial Hall',
     detail: 'Sawtooth · 10.2×6.4×7.4m',
     category: 'Buildings & Scenery',
+    buildingGroup: 'Commercial',
     icon: Building2,
   },
   {
-    id: 'building-civic',
-    label: 'Civic Hall',
-    detail: 'Colonnade · 10.4×6.8×10.4m',
+    id: 'building-tall',
+    label: '4-Story',
+    detail: 'Mid-Rise · 5.2×5.2×11.6m',
     category: 'Buildings & Scenery',
-    icon: Building2,
+    buildingGroup: 'Commercial',
+    icon: Building,
   },
   {
-    id: 'building-apartments',
-    label: 'L-Apartments',
-    detail: 'Balcony · 9.0×7.0×15.2m',
+    id: 'building-highrise',
+    label: '8-Story',
+    detail: 'Tower · 5.6×5.6×22m',
     category: 'Buildings & Scenery',
-    icon: Building2,
+    buildingGroup: 'Skyline',
+    icon: Building,
+  },
+  {
+    id: 'building-curtain-tower',
+    label: 'Curtain Tower',
+    detail: 'Glass Wall · 7.0×6.0×26.5m',
+    category: 'Buildings & Scenery',
+    buildingGroup: 'Skyline',
+    icon: Building,
+  },
+  {
+    id: 'building-supertall',
+    label: 'Supertall Spire',
+    detail: 'Beacon · 7.6×6.4×38.0m',
+    category: 'Buildings & Scenery',
+    buildingGroup: 'Skyline',
+    icon: Building,
+  },
+  {
+    id: 'building-mixed-use',
+    label: 'Mixed-Use Tower',
+    detail: 'Retail Base · 8.0×6.4×24.0m',
+    category: 'Buildings & Scenery',
+    buildingGroup: 'Skyline',
+    icon: Building,
   },
   {
     id: 'building-skyscraper',
     label: 'Skyscraper',
     detail: 'Setback · 7.8×6.2×30m',
     category: 'Buildings & Scenery',
-    icon: Building2,
+    buildingGroup: 'Skyline',
+    icon: Building,
   },
   {
     id: 'tree',
     label: 'Street Tree',
     detail: 'Canopy · 4.2m',
     category: 'Buildings & Scenery',
+    buildingGroup: 'Scenery',
     icon: Trees,
   },
   {
     id: 'hedge',
     label: 'Hedge',
-    detail: 'Planter · 2.6×0.9m',
+    detail: 'Planter · 2.6×1.1m',
     category: 'Buildings & Scenery',
+    buildingGroup: 'Scenery',
     icon: Sprout,
   },
   {
@@ -319,6 +477,7 @@ const BUILDER_CATALOG: Array<{
     label: 'Park Bench',
     detail: 'Timber · 1.9m',
     category: 'Buildings & Scenery',
+    buildingGroup: 'Scenery',
     icon: Armchair,
   },
   {
@@ -441,6 +600,7 @@ export const ControlDock = memo(function ControlDock({
 }: ControlDockProps) {
   const [activeTab, setActiveTab] = useState<DockTab>('lighting');
   const [builderFilter, setBuilderFilter] = useState<'All' | BuilderCategory>('All');
+  const [buildingSubFilter, setBuildingSubFilter] = useState<BuildingSubFilter>('All');
 
   const hasRemovableSidewalk = targets.some(
     (t) =>
@@ -478,7 +638,7 @@ export const ControlDock = memo(function ControlDock({
   };
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-4 z-20 flex flex-col items-center px-3">
+    <div className="pointer-events-none fixed inset-x-0 bottom-2 z-20 flex flex-col items-center px-2.5 sm:px-3">
       {/* Active Placement Strip (visible even when dock is collapsed) */}
       {builderTool !== null && (
         <div className="pointer-events-auto mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-cyan-500/50 bg-[#0b0e17]/95 px-3 py-1.5 text-xs shadow-lg">
@@ -514,36 +674,36 @@ export const ControlDock = memo(function ControlDock({
       )}
 
       {/* Dock Handle + Builder Trigger */}
-      <div className="pointer-events-auto mb-1.5 flex items-center gap-2">
+      <div className="pointer-events-auto mb-1 flex items-center gap-1.5">
 
         <button
           type="button"
           onClick={handleOpenBuilder}
-          className={`flex items-center gap-1.5 rounded-t-lg border border-b-0 px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+          className={`flex items-center gap-1.5 rounded-t-lg border border-b-0 px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
             builderTool !== null || (!collapsed && activeTab === 'builder')
               ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-200'
               : 'border-slate-800 bg-[#0b0e17]/95 text-slate-300 hover:bg-slate-900 hover:text-white'
           }`}
           title="Open Street Builder palette to place buildings, people, and extra lights"
         >
-          <Hammer className="h-3.5 w-3.5 text-cyan-400" />
+          <Hammer className="h-3 w-3 text-cyan-400" />
           <span>{builderTool !== null ? 'Exit Builder' : 'Builder'}</span>
         </button>
 
         <button
           type="button"
           onClick={onToggleCollapse}
-          className="flex items-center gap-1.5 rounded-t-lg border border-b-0 border-slate-800 bg-[#0b0e17]/95 px-3.5 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-900 hover:text-white whitespace-nowrap shrink-0"
+          className="flex items-center gap-1.5 rounded-t-lg border border-b-0 border-slate-800 bg-[#0b0e17]/95 px-3 py-1 text-[11px] font-medium text-slate-300 transition-colors hover:bg-slate-900 hover:text-white whitespace-nowrap shrink-0"
           title={`Toggle control dock (${formatKeyCode(controlsConfig.keybinds.toggleDock)})`}
         >
           {collapsed ? (
             <>
-              <ChevronUp className="h-3.5 w-3.5 text-amber-400" />
+              <ChevronUp className="h-3 w-3 text-amber-400" />
               <span>Show Controls</span>
             </>
           ) : (
             <>
-              <ChevronDown className="h-3.5 w-3.5 text-amber-400" />
+              <ChevronDown className="h-3 w-3 text-amber-400" />
               <span>Hide Controls</span>
             </>
           )}
@@ -554,11 +714,11 @@ export const ControlDock = memo(function ControlDock({
       {!collapsed && (
         <section
           aria-label="Photometric lighting controls"
-          className="pointer-events-auto w-full max-w-[1040px] rounded-xl border border-slate-800 bg-[#0b0e17]/96 shadow-2xl"
+          className="pointer-events-auto flex max-h-[min(350px,44vh)] w-full max-w-[1040px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0b0e17]/96 shadow-2xl"
         >
           {/* Tab Bar + Quick Fixture Switcher */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/90 px-4 py-2.5">
-            <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-900/90 p-1">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800/90 px-3 py-1.5">
+            <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-900/90 p-0.5">
               {(
                 [
                   { id: 'lighting', label: 'Beam & Optics', icon: Sliders },
@@ -575,7 +735,7 @@ export const ControlDock = memo(function ControlDock({
                     key={tab.id}
                     type="button"
                     onClick={() => setActiveTab(tab.id)}
-                    className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                       isActive
                         ? tab.id === 'builder'
                           ? 'bg-cyan-400 text-slate-950 font-semibold'
@@ -583,7 +743,7 @@ export const ControlDock = memo(function ControlDock({
                         : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                     }`}
                   >
-                    <Icon className="h-3.5 w-3.5" />
+                    <Icon className="h-3 w-3" />
                     <span>{tab.label}</span>
                   </button>
                 );
@@ -591,7 +751,7 @@ export const ControlDock = memo(function ControlDock({
             </div>
 
             {/* Active fixture selector when multiple lights exist */}
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               {fixtures.length > 1 && (
                 <div className="flex items-center gap-1">
                   {fixtures.map((f, idx) => (
@@ -599,7 +759,7 @@ export const ControlDock = memo(function ControlDock({
                       key={f.id}
                       type="button"
                       onClick={() => onSelectFixture(f.id)}
-                      className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      className={`flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                         f.id === activeFixture.id
                           ? 'border-amber-500/70 bg-amber-500/15 text-amber-200'
                           : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200'
@@ -616,13 +776,13 @@ export const ControlDock = memo(function ControlDock({
               )}
 
               {/* Quick overlay toggles */}
-              <div className="hidden sm:flex items-center gap-1 border-l border-slate-800 pl-2.5">
+              <div className="hidden sm:flex items-center gap-1 border-l border-slate-800 pl-2">
                 <button
                   type="button"
                   onClick={() =>
                     onUpdateSettings({ showBeamEnvelope: !settings.showBeamEnvelope })
                   }
-                  className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                     settings.showBeamEnvelope
                       ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200'
                       : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200'
@@ -635,7 +795,7 @@ export const ControlDock = memo(function ControlDock({
                   onClick={() =>
                     onUpdateSettings({ showLuxHeatmap: !settings.showLuxHeatmap })
                   }
-                  className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                     settings.showLuxHeatmap
                       ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200'
                       : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200'
@@ -648,21 +808,21 @@ export const ControlDock = memo(function ControlDock({
           </div>
 
           {/* Tab Content */}
-          <div className="p-4">
+          <div className="dock-scroll min-h-0 flex-1 overflow-y-auto p-2.5 sm:p-3">
             {activeTab === 'lighting' && (
-              <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-stretch">
-                <div className="flex flex-col justify-between gap-3 lg:col-span-8">
-                  <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="grid grid-cols-1 gap-2.5 md:grid-cols-12 md:items-start">
+                <div className="flex flex-col justify-between gap-2 md:col-span-8">
+                  <div className="grid grid-cols-1 gap-x-3 gap-y-1.5 sm:grid-cols-2 lg:grid-cols-3">
                     {/* 1. Pole Mounting Height */}
-                    <div className="space-y-1.5">
+                    <div className="space-y-0.5">
                       <div className="flex items-baseline justify-between">
                         <label
                           htmlFor="slider-height"
-                          className="text-xs font-medium text-slate-300"
+                          className="text-[11px] font-medium text-slate-300"
                         >
                           Light Height
                         </label>
-                        <span className="font-mono-tabular text-sm font-semibold text-amber-400">
+                        <span className="font-mono-tabular text-xs font-semibold text-amber-400">
                           {activeFixture.height.toFixed(1)} m
                         </span>
                       </div>
@@ -680,22 +840,22 @@ export const ControlDock = memo(function ControlDock({
                         }
                         className="instrument-slider"
                       />
-                      <div className="flex justify-between text-[11px] font-mono-tabular text-slate-500">
+                      <div className="flex justify-between text-[10px] font-mono-tabular text-slate-500">
                         <span>0.5 m bollard</span>
                         <span>15 m mast</span>
                       </div>
                     </div>
 
                     {/* 2. Light Tilt Angle */}
-                    <div className="space-y-1.5">
+                    <div className="space-y-0.5">
                       <div className="flex items-baseline justify-between">
                         <label
                           htmlFor="slider-tilt"
-                          className="text-xs font-medium text-slate-300"
+                          className="text-[11px] font-medium text-slate-300"
                         >
                           Light Tilt Angle
                         </label>
-                        <span className="font-mono-tabular text-sm font-semibold text-amber-400">
+                        <span className="font-mono-tabular text-xs font-semibold text-amber-400">
                           {activeFixture.tiltAngle}°
                         </span>
                       </div>
@@ -713,7 +873,7 @@ export const ControlDock = memo(function ControlDock({
                         }
                         className="instrument-slider"
                       />
-                      <div className="flex justify-between text-[11px] font-mono-tabular text-slate-500">
+                      <div className="flex justify-between text-[10px] font-mono-tabular text-slate-500">
                         <span>0° down</span>
                         <span>90° horiz</span>
                         <span>180° up</span>
@@ -721,15 +881,15 @@ export const ControlDock = memo(function ControlDock({
                     </div>
 
                     {/* 3. Beam Angle Range */}
-                    <div className="space-y-1.5">
+                    <div className="space-y-0.5">
                       <div className="flex items-baseline justify-between">
                         <label
                           htmlFor="slider-range"
-                          className="text-xs font-medium text-slate-300"
+                          className="text-[11px] font-medium text-slate-300"
                         >
                           Angle Range
                         </label>
-                        <span className="font-mono-tabular text-sm font-semibold text-cyan-400">
+                        <span className="font-mono-tabular text-xs font-semibold text-cyan-400">
                           {activeFixture.angleRange}°
                         </span>
                       </div>
@@ -747,21 +907,21 @@ export const ControlDock = memo(function ControlDock({
                         }
                         className="instrument-slider"
                       />
-                      <div className="text-[11px] text-slate-400 truncate">
+                      <div className="text-[10px] text-slate-400 truncate">
                         {spreadDescription}
                       </div>
                     </div>
 
                     {/* 4. Azimuth / Yaw + Position */}
-                    <div className="space-y-1.5">
+                    <div className="space-y-0.5">
                       <div className="flex items-baseline justify-between">
                         <label
                           htmlFor="slider-yaw"
-                          className="text-xs font-medium text-slate-300"
+                          className="text-[11px] font-medium text-slate-300"
                         >
                           Aim Direction (Yaw)
                         </label>
-                        <span className="font-mono-tabular text-sm font-semibold text-slate-200">
+                        <span className="font-mono-tabular text-xs font-semibold text-slate-200">
                           {activeFixture.yawAngle}°
                         </span>
                       </div>
@@ -779,8 +939,8 @@ export const ControlDock = memo(function ControlDock({
                         }
                         className="instrument-slider"
                       />
-                      <div className="flex items-center gap-1.5 pt-0.5">
-                        <span className="text-[11px] text-slate-500 whitespace-nowrap">
+                      <div className="flex items-center gap-1 pt-0.5">
+                        <span className="text-[10px] text-slate-500 whitespace-nowrap">
                           X/Z:
                         </span>
                         <input
@@ -798,7 +958,7 @@ export const ControlDock = memo(function ControlDock({
                               },
                             })
                           }
-                          className="w-14 rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono-tabular text-xs text-slate-200"
+                          className="w-12 rounded border border-slate-700 bg-slate-900 px-1 py-0.5 font-mono-tabular text-[11px] text-slate-200"
                         />
                         <input
                           type="number"
@@ -815,21 +975,21 @@ export const ControlDock = memo(function ControlDock({
                               },
                             })
                           }
-                          className="w-14 rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono-tabular text-xs text-slate-200"
+                          className="w-12 rounded border border-slate-700 bg-slate-900 px-1 py-0.5 font-mono-tabular text-[11px] text-slate-200"
                         />
                       </div>
                     </div>
 
                     {/* 5. Luminous Flux */}
-                    <div className="space-y-1.5">
+                    <div className="space-y-0.5">
                       <div className="flex items-baseline justify-between">
                         <label
                           htmlFor="slider-lumens"
-                          className="text-xs font-medium text-slate-300"
+                          className="text-[11px] font-medium text-slate-300"
                         >
                           Luminous Flux
                         </label>
-                        <span className="font-mono-tabular text-sm font-semibold text-amber-400">
+                        <span className="font-mono-tabular text-xs font-semibold text-amber-400">
                           {activeFixture.lumens.toLocaleString()} lm
                         </span>
                       </div>
@@ -847,7 +1007,7 @@ export const ControlDock = memo(function ControlDock({
                         }
                         className="instrument-slider"
                       />
-                      <div className="flex justify-between text-[11px] font-mono-tabular text-slate-500">
+                      <div className="flex justify-between text-[10px] font-mono-tabular text-slate-500">
                         <span>500 lm</span>
                         <span>15k</span>
                         <span>30,000 lm</span>
@@ -855,15 +1015,15 @@ export const ControlDock = memo(function ControlDock({
                     </div>
 
                     {/* 6. Color Temperature (Kelvin) */}
-                    <div className="space-y-1.5">
+                    <div className="space-y-0.5">
                       <div className="flex items-baseline justify-between">
                         <label
                           htmlFor="slider-kelvin"
-                          className="text-xs font-medium text-slate-300"
+                          className="text-[11px] font-medium text-slate-300"
                         >
                           Color Temp
                         </label>
-                        <span className="font-mono-tabular text-sm font-semibold text-slate-100">
+                        <span className="font-mono-tabular text-xs font-semibold text-slate-100">
                           {activeFixture.kelvin} K
                         </span>
                       </div>
@@ -883,7 +1043,7 @@ export const ControlDock = memo(function ControlDock({
                         className="instrument-slider"
                       />
                       <div
-                        className="h-1.5 w-full rounded-full"
+                        className="h-1 w-full rounded-full"
                         style={{
                           background:
                             'linear-gradient(90deg, #ff7e2e 0%, #ffb46b 25%, #fff2dc 50%, #dceaff 75%, #a8c9ff 100%)',
@@ -900,7 +1060,7 @@ export const ControlDock = memo(function ControlDock({
                                 useCustomColor: false,
                               })
                             }
-                            className={`rounded border px-1.5 py-0.5 text-[10px] font-mono-tabular transition-colors whitespace-nowrap shrink-0 ${
+                            className={`rounded border px-1 py-0.5 text-[10px] font-mono-tabular transition-colors whitespace-nowrap shrink-0 ${
                               !activeFixture.useCustomColor &&
                               Math.abs(activeFixture.kelvin - k.value) <= 150
                                 ? 'border-amber-500 bg-amber-500/20 text-amber-200'
@@ -916,11 +1076,11 @@ export const ControlDock = memo(function ControlDock({
                   </div>
 
                   {/* Lux Threshold Slider + Quick Presets + Live Coverage Info */}
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-slate-800/80 pt-2.5">
-                    <div className="flex min-w-[200px] flex-1 items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-slate-800/80 pt-1.5">
+                    <div className="flex min-w-[180px] flex-1 items-center gap-2">
                       <label
                         htmlFor="slider-lux-threshold"
-                        className="text-xs font-medium text-slate-300 whitespace-nowrap shrink-0"
+                        className="text-[11px] font-medium text-slate-300 whitespace-nowrap shrink-0"
                       >
                         Lux Threshold
                       </label>
@@ -992,9 +1152,9 @@ export const ControlDock = memo(function ControlDock({
                   </div>
 
                   {/* Unified Bottom Controls Strip: Spread Presets, Custom Tint & Environment */}
-                  <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-slate-800/80 pt-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-800/80 pt-1.5">
                     <div className="flex flex-wrap items-center gap-1">
-                      <span className="mr-0.5 text-[11px] font-medium text-slate-400">
+                      <span className="mr-0.5 text-[10px] font-medium text-slate-400">
                         Spread:
                       </span>
                       {ANGLE_QUICK_STOPS.map((stop) => (
@@ -1004,7 +1164,7 @@ export const ControlDock = memo(function ControlDock({
                           onClick={() =>
                             onUpdateFixture(activeFixture.id, { angleRange: stop.value })
                           }
-                          className={`rounded border px-2 py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                          className={`rounded border px-1.5 py-0.5 text-[10px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                             activeFixture.angleRange === stop.value
                               ? 'border-cyan-500 bg-cyan-500/20 text-cyan-200'
                               : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700 hover:text-white'
@@ -1103,13 +1263,36 @@ export const ControlDock = memo(function ControlDock({
                             ))}
                           </select>
                         </label>
+                        <label className="flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] font-medium text-slate-300 whitespace-nowrap shrink-0">
+                          <span className="text-slate-400">Weather:</span>
+                          <select
+                            aria-label="Weather"
+                            value={settings.weather}
+                            onChange={(e) =>
+                              onUpdateSettings({
+                                weather: e.target.value as WeatherMode,
+                              })
+                            }
+                            className="bg-transparent text-slate-100 outline-none cursor-pointer"
+                          >
+                            {WEATHER_OPTIONS.map((opt) => (
+                              <option
+                                key={opt.id}
+                                value={opt.id}
+                                className="bg-slate-900 text-slate-100"
+                              >
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
                       </div>
                     </div>
                   </div>
                 </div>
 
                 {/* 360-degree Interactive Light Shield Circle */}
-                <div className="lg:col-span-4 flex flex-col">
+                <div className="md:col-span-4 flex flex-col">
                   <LightShieldDial
                     fixture={activeFixture}
                     onChangeMask={(mask) =>
@@ -1124,8 +1307,8 @@ export const ControlDock = memo(function ControlDock({
             )}
 
             {activeTab === 'builder' && (
-              <div className="space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2">
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-800/80 pb-1.5">
                   <div className="flex flex-wrap items-center gap-1">
                     {(
                       [
@@ -1194,7 +1377,7 @@ export const ControlDock = memo(function ControlDock({
                   </div>
                 </div>
 
-                <div className="max-h-[210px] space-y-3 overflow-y-auto pr-1">
+                <div className="space-y-2.5">
                   {(
                     [
                       'Roads & Paths',
@@ -1205,26 +1388,55 @@ export const ControlDock = memo(function ControlDock({
                   )
                     .filter((cat) => builderFilter === 'All' || builderFilter === cat)
                     .map((category) => {
-                      const items = BUILDER_CATALOG.filter((i) => i.category === category);
+                      const rawItems = BUILDER_CATALOG.filter((i) => i.category === category);
+                      const items =
+                        category === 'Buildings & Scenery' && buildingSubFilter !== 'All'
+                          ? rawItems.filter((i) => i.buildingGroup === buildingSubFilter)
+                          : rawItems;
                       return (
-                        <div key={category} className="space-y-1.5">
-                          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                            {category}
+                        <div key={category} className="space-y-1">
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                              {category}
+                            </div>
+                            {category === 'Buildings & Scenery' && (
+                              <div className="flex flex-wrap items-center gap-1">
+                                {(
+                                  [
+                                    'All',
+                                    'Civic',
+                                    'Commercial',
+                                    'Neighborhood',
+                                    'Skyline',
+                                    'Scenery',
+                                  ] as const
+                                ).map((sub) => (
+                                  <button
+                                    key={sub}
+                                    type="button"
+                                    onClick={() => setBuildingSubFilter(sub)}
+                                    className={`rounded border px-1.5 py-0.5 text-[10px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                                      buildingSubFilter === sub
+                                        ? 'border-amber-500/70 bg-amber-500/15 text-amber-200'
+                                        : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200'
+                                    }`}
+                                  >
+                                    {sub}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
                           </div>
                           <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 lg:grid-cols-5">
                             {items.map((item) => {
                               const Icon = item.icon;
-                              const isLightLimit =
-                                item.id === 'light' && fixtures.length >= MAX_FIXTURES;
                               const isArmed = builderTool === item.id;
                               return (
                                 <button
                                   key={item.id}
                                   type="button"
-                                  disabled={isLightLimit}
-                                  draggable={!isLightLimit}
+                                  draggable
                                   onDragStart={(e) => {
-                                    if (isLightLimit) return;
                                     e.dataTransfer.setData(
                                       'application/x-luminastreet-builder',
                                       item.id,
@@ -1237,9 +1449,7 @@ export const ControlDock = memo(function ControlDock({
                                   onClick={() =>
                                     onSelectBuilderTool(isArmed ? null : item.id)
                                   }
-                                  className={`flex items-start gap-2 rounded-lg border p-2 text-left transition-colors disabled:opacity-40 ${
-                                    isLightLimit ? 'cursor-not-allowed' : 'cursor-grab active:cursor-grabbing'
-                                  } ${
+                                  className={`flex items-start gap-1.5 rounded-lg border p-1.5 text-left transition-colors cursor-grab active:cursor-grabbing ${
                                     isArmed
                                       ? 'border-cyan-400 bg-cyan-500/15 text-white'
                                       : 'border-slate-800 bg-slate-900/80 text-slate-200 hover:border-slate-700 hover:bg-slate-900'
@@ -1263,7 +1473,7 @@ export const ControlDock = memo(function ControlDock({
                                     </div>
                                     <div className="text-[10px] text-slate-400 truncate">
                                       {item.id === 'light'
-                                        ? `${fixtures.length}/${MAX_FIXTURES} placed`
+                                        ? `${fixtures.length} placed`
                                         : item.detail}
                                     </div>
                                   </div>
@@ -1277,25 +1487,24 @@ export const ControlDock = memo(function ControlDock({
                 </div>
 
                 <p className="text-[11px] text-slate-400">
-                  Tip: Drag any road, path, building, vehicle, or light pole onto the 128×88m map. Click any road, sidewalk, or object and press <span className="font-mono-tabular text-slate-200">R</span> to rotate 45° or <span className="font-mono-tabular text-slate-200">Del</span> to remove it.
+                  Tip: Drag any road, path, building, vehicle, or light pole onto the 176×120m map. Click any road, sidewalk, or object and press <span className="font-mono-tabular text-slate-200">R</span> to rotate 45° or <span className="font-mono-tabular text-slate-200">Del</span> to remove it.
                 </p>
               </div>
             )}
 
             {activeTab === 'fixtures' && (
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                 {/* Multiple Lights Column */}
-                <div className="space-y-2.5">
+                <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-slate-200">
-                      Light Fixtures ({fixtures.length}/{MAX_FIXTURES})
+                      Light Fixtures ({fixtures.length})
                     </span>
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => onDuplicateFixture(activeFixture.id)}
-                        disabled={fixtures.length >= MAX_FIXTURES}
-                        className="flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap shrink-0"
+                        className="flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
                       >
                         <Copy className="h-3 w-3" />
                         <span>Duplicate</span>
@@ -1303,16 +1512,15 @@ export const ControlDock = memo(function ControlDock({
                       <button
                         type="button"
                         onClick={onAddFixture}
-                        disabled={fixtures.length >= MAX_FIXTURES}
-                        className="flex items-center gap-1 rounded bg-amber-500 px-2.5 py-1 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-40 whitespace-nowrap shrink-0"
+                        className="flex items-center gap-1 rounded bg-amber-500 px-2 py-0.5 text-[11px] font-semibold text-slate-950 hover:bg-amber-400 whitespace-nowrap shrink-0"
                       >
-                        <Plus className="h-3.5 w-3.5" />
+                        <Plus className="h-3 w-3" />
                         <span>Add Light</span>
                       </button>
                     </div>
                   </div>
 
-                  <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                  <div className="dock-scroll space-y-1 max-h-36 overflow-y-auto pr-1">
                     {fixtures.map((f) => {
                       const isSel = f.id === activeFixture.id;
                       return (
@@ -1382,19 +1590,19 @@ export const ControlDock = memo(function ControlDock({
                 </div>
 
                 {/* Movable Shadow-Casting Targets Column */}
-                <div className="space-y-2.5">
+                <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-slate-200">
                       Scene Objects ({targets.length})
                     </span>
-                    <div className="flex items-center gap-1">
+                    <div className="flex flex-wrap items-center gap-1">
                       {(['pedestrian', 'sedan', 'traffic-light', 'building-small'] as TargetKind[]).map(
                         (kind) => (
                           <button
                             key={kind}
                             type="button"
                             onClick={() => onAddTarget(kind)}
-                            className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
+                            className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[11px] font-medium text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
                           >
                             + {kind === 'building-small' ? 'Building' : kind === 'pedestrian' ? 'Person' : kind === 'sedan' ? 'Sedan' : 'Signal'}
                           </button>
@@ -1403,14 +1611,14 @@ export const ControlDock = memo(function ControlDock({
                       <button
                         type="button"
                         onClick={() => setActiveTab('builder')}
-                        className="rounded border border-cyan-500/40 bg-cyan-500/10 px-2 py-1 text-[11px] font-medium text-cyan-200 hover:bg-cyan-500/20 whitespace-nowrap shrink-0"
+                        className="rounded border border-cyan-500/40 bg-cyan-500/10 px-1.5 py-0.5 text-[11px] font-medium text-cyan-200 hover:bg-cyan-500/20 whitespace-nowrap shrink-0"
                       >
                         Builder…
                       </button>
                     </div>
                   </div>
 
-                  <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                  <div className="dock-scroll space-y-1 max-h-36 overflow-y-auto pr-1">
                     {targets.map((t) => {
                       const isSel = t.id === selectedTargetId;
                       const deg =
@@ -1483,12 +1691,12 @@ export const ControlDock = memo(function ControlDock({
             )}
 
             {activeTab === 'presets' && (
-              <div className="space-y-4">
+              <div className="space-y-2.5">
                 <div>
-                  <div className="mb-2 text-xs font-semibold text-slate-300">
+                  <div className="mb-1.5 text-xs font-semibold text-slate-300">
                     Street Lighting Presets
                   </div>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
+                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-5">
                     {SCENE_PRESETS.map((preset) => {
                       const active = preset.id === activePresetId;
                       return (
@@ -1496,7 +1704,7 @@ export const ControlDock = memo(function ControlDock({
                           key={preset.id}
                           type="button"
                           onClick={() => onApplyPreset(preset.id)}
-                          className={`rounded-lg border p-2.5 text-left transition-colors ${
+                          className={`rounded-lg border p-2 text-left transition-colors ${
                             active
                               ? 'border-amber-500 bg-amber-500/15'
                               : 'border-slate-800 bg-slate-900/80 hover:border-slate-700 hover:bg-slate-900'
@@ -1505,7 +1713,7 @@ export const ControlDock = memo(function ControlDock({
                           <div className="text-xs font-semibold text-slate-100 truncate">
                             {preset.name}
                           </div>
-                          <div className="mt-1 text-[11px] leading-snug text-slate-400">
+                          <div className="mt-0.5 text-[10px] leading-snug text-slate-400">
                             {preset.subtitle}
                           </div>
                         </button>
@@ -1514,11 +1722,11 @@ export const ControlDock = memo(function ControlDock({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/80 pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2">
                   <span className="text-xs font-semibold text-slate-300">
                     Time of Day
                   </span>
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1">
                     {TIME_OF_DAY_OPTIONS.map((opt) => {
                       const active = settings.ambientMode === opt.id;
                       const Icon =
@@ -1534,13 +1742,13 @@ export const ControlDock = memo(function ControlDock({
                           key={opt.id}
                           type="button"
                           onClick={() => onUpdateSettings({ ambientMode: opt.id })}
-                          className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                          className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                             active
                               ? 'border-amber-500 bg-amber-500/20 text-amber-200'
                               : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-600 hover:bg-slate-800'
                           }`}
                         >
-                          <Icon className="h-3.5 w-3.5" />
+                          <Icon className="h-3 w-3" />
                           <span>{opt.label}</span>
                           <span className="font-mono-tabular text-[10px] text-slate-400">
                             {opt.timeLabel}
@@ -1551,11 +1759,49 @@ export const ControlDock = memo(function ControlDock({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/80 pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2">
                   <span className="text-xs font-semibold text-slate-300">
+                    Weather
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {WEATHER_OPTIONS.map((opt) => {
+                      const active = settings.weather === opt.id;
+                      const Icon =
+                        opt.id === 'clear'
+                          ? settings.ambientMode === 'night' || settings.ambientMode === 'twilight'
+                            ? Moon
+                            : Sun
+                          : opt.id === 'foggy'
+                            ? CloudFog
+                            : opt.id === 'rainy'
+                              ? CloudRain
+                              : opt.id === 'stormy'
+                                ? CloudLightning
+                                : Snowflake;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => onUpdateSettings({ weather: opt.id })}
+                          className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                            active
+                              ? 'border-cyan-500 bg-cyan-500/20 text-cyan-200'
+                              : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-600 hover:bg-slate-800'
+                          }`}
+                        >
+                          <Icon className="h-3 w-3" />
+                          <span>{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2">
+                  <span className="text-[11px] font-semibold text-slate-300">
                     Camera: {formatMouseButton(controlsConfig.rotateMouseButton)} rotate · {formatMouseButton(controlsConfig.panMouseButton)} pan · {formatKeyCode(controlsConfig.keybinds.moveForward)}/{formatKeyCode(controlsConfig.keybinds.moveLeft)}/{formatKeyCode(controlsConfig.keybinds.moveBackward)}/{formatKeyCode(controlsConfig.keybinds.moveRight)} move · {formatKeyCode(controlsConfig.keybinds.moveUp)} up · {formatKeyCode(controlsConfig.keybinds.moveDown)} down · Scroll zoom
                   </span>
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1">
                     {(
                       [
                         { id: 'perspective', label: 'Perspective Street' },
@@ -1568,7 +1814,7 @@ export const ControlDock = memo(function ControlDock({
                         key={cam.id}
                         type="button"
                         onClick={() => onCameraPreset(cam.id)}
-                        className="rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-cyan-500/60 hover:bg-slate-800 whitespace-nowrap shrink-0"
+                        className="rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition-colors hover:border-cyan-500/60 hover:bg-slate-800 whitespace-nowrap shrink-0"
                       >
                         {cam.label}
                       </button>

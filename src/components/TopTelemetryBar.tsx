@@ -1,5 +1,14 @@
 import { memo } from 'react';
-import { LightFixture, PhotometricStats } from '../types/lighting';
+import { Moon, Sun, Sunrise, Sunset } from 'lucide-react';
+import {
+  formatTimeOfDay,
+  getTimeOfDayKelvin,
+  getTimeOfDayPhaseLabel,
+  LightFixture,
+  MAX_TIME_OF_DAY,
+  MIN_TIME_OF_DAY,
+  PhotometricStats,
+} from '../types/lighting';
 import { getFixtureHex } from '../utils/photometrics';
 
 interface TopTelemetryBarProps {
@@ -8,6 +17,10 @@ interface TopTelemetryBarProps {
   stats: PhotometricStats;
   showLuxHeatmap: boolean;
   luxThreshold: number;
+  moveSpeed: number;
+  speedHighlighted: boolean;
+  timeOfDay: number;
+  onTimeOfDayChange: (timeOfDay: number) => void;
 }
 
 export const TopTelemetryBar = memo(function TopTelemetryBar({
@@ -16,6 +29,10 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
   stats,
   showLuxHeatmap,
   luxThreshold,
+  moveSpeed,
+  speedHighlighted,
+  timeOfDay,
+  onTimeOfDayChange,
 }: TopTelemetryBarProps) {
   const activeColor = activeFixture ? getFixtureHex(activeFixture) : '#f59e0b';
   const thresholdLabel = Number.isInteger(luxThreshold)
@@ -24,14 +41,34 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
   const scaleMax = Math.round(Math.max(luxThreshold * 16, 250));
   const meetsThreshold = stats.cursorLux !== null && stats.cursorLux >= luxThreshold;
 
+  const formattedTime = formatTimeOfDay(timeOfDay);
+  const phaseLabel = getTimeOfDayPhaseLabel(timeOfDay);
+  const ambientKelvin = getTimeOfDayKelvin(timeOfDay);
+  const TimeIcon =
+    timeOfDay < 7.5
+      ? Sunrise
+      : timeOfDay < 17.5
+        ? Sun
+        : timeOfDay < 19.6
+          ? Sunset
+          : Moon;
+  const iconTone =
+    timeOfDay < 7.5
+      ? 'text-amber-300'
+      : timeOfDay < 17.5
+        ? 'text-sky-300'
+        : timeOfDay < 19.6
+          ? 'text-orange-400'
+          : 'text-indigo-300';
+
   return (
-    <header className="pointer-events-auto relative z-20 flex h-12 w-full items-center justify-between gap-6 border-b border-slate-800/90 bg-[#0b0e17]/95 px-4 sm:px-6">
+    <header className="pointer-events-auto relative z-20 flex h-12 w-full items-center justify-between gap-4 border-b border-slate-800/90 bg-[#0b0e17]/95 px-4 sm:px-6">
       <div className="flex items-center gap-4 min-w-0">
         <span className="text-sm font-semibold tracking-tight text-slate-100 whitespace-nowrap shrink-0">
           LuminaStreet 3D
         </span>
         {activeFixture && (
-          <div className="hidden md:flex items-center gap-2 text-xs text-slate-400 whitespace-nowrap truncate">
+          <div className="hidden lg:flex items-center gap-2 text-xs text-slate-400 whitespace-nowrap truncate">
             <span
               className="inline-block h-2.5 w-2.5 rounded-sm border border-white/20 shrink-0"
               style={{ backgroundColor: activeColor }}
@@ -60,7 +97,59 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
         )}
       </div>
 
-      <div className="flex items-center gap-5 sm:gap-7 shrink-0">
+      <div className="flex items-center gap-4 lg:gap-6 shrink-0">
+        {/* Time-of-Day Ambient Slider */}
+        <div
+          className="flex items-center gap-2.5 whitespace-nowrap border-r border-slate-800/90 pr-4"
+          title={`Time of day: ${formattedTime} (${phaseLabel}, ~${ambientKelvin} K ambient)`}
+        >
+          <TimeIcon className={`h-3.5 w-3.5 shrink-0 ${iconTone}`} aria-hidden="true" />
+          <label
+            htmlFor="top-time-of-day-slider"
+            className="hidden sm:inline text-[11px] font-medium text-slate-400"
+          >
+            Time
+          </label>
+          <input
+            id="top-time-of-day-slider"
+            type="range"
+            min={MIN_TIME_OF_DAY}
+            max={MAX_TIME_OF_DAY}
+            step={0.1}
+            value={timeOfDay}
+            onChange={(e) => onTimeOfDayChange(parseFloat(e.target.value))}
+            aria-label="Time of day"
+            aria-valuetext={`${formattedTime} ${phaseLabel}, ${ambientKelvin} Kelvin`}
+            className="instrument-slider time-of-day-slider w-24 sm:w-28"
+          />
+          <div className="flex items-baseline gap-1.5 min-w-[88px]">
+            <span className="font-mono-tabular text-xs font-semibold text-slate-100">
+              {formattedTime}
+            </span>
+            <span className="text-[11px] font-medium text-slate-400">
+              {phaseLabel}
+            </span>
+            <span className="hidden xl:inline font-mono-tabular text-[10px] text-slate-500">
+              {ambientKelvin}K
+            </span>
+          </div>
+        </div>
+
+        {/* Camera Fly Speed (1-9 hotkeys) */}
+        <div
+          className="hidden sm:flex items-baseline gap-1.5 whitespace-nowrap"
+          title="Camera fly & pan speed (press keys 1–9)"
+        >
+          <span className="text-[11px] font-medium text-slate-400">Fly</span>
+          <span
+            className={`font-mono-tabular text-sm font-semibold transition-colors ${
+              speedHighlighted ? 'text-amber-400' : 'text-slate-200'
+            }`}
+          >
+            {moveSpeed.toFixed(1)}×
+          </span>
+        </div>
+
         {/* Live Cursor Lux Probe */}
         <div className="flex items-baseline gap-2 whitespace-nowrap">
           <span className="text-[11px] font-medium text-slate-400">Cursor Probe</span>
