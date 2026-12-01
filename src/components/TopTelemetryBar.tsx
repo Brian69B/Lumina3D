@@ -90,7 +90,12 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
   return (
     <header className="pointer-events-auto relative z-20 flex h-12 w-full items-center justify-between gap-3 border-b border-slate-800/90 bg-[#0b0e17]/95 px-3 sm:px-5">
       {/* Zone 1: Brand & Active Fixture Summary */}
-      <div className="flex items-center gap-3 min-w-0">
+      <div className="flex items-center gap-2.5 min-w-0">
+        <img
+          src="/assets/aistudio/img_7223797c.jpg"
+          alt="LuminaStreet 3D"
+          className="h-7 w-7 rounded-lg border border-amber-500/35 object-cover shadow-sm shrink-0"
+        />
         <span className="text-sm font-semibold tracking-tight text-slate-100 whitespace-nowrap shrink-0">
           LuminaStreet 3D
         </span>

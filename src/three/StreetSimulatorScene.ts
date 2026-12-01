@@ -1986,6 +1986,11 @@ export class StreetSimulatorScene {
   private freePitch = 0;
   private savedOrbitDistance = 18;
   private orbitGroundLift = 0;
+  private activeTouchPointers = new Map<number, { x: number; y: number }>();
+  private draggingPointerId: number | null = null;
+  private isTouchRotating = false;
+  private lastTouchRotateMid = { x: 0, y: 0 };
+  private suppressTouchUntilZero = false;
 
   constructor(container: HTMLElement, callbacks: SceneCallbacks) {
     this.container = container;
@@ -2038,7 +2043,8 @@ export class StreetSimulatorScene {
     this.controls.maxDistance = 210.0;
     this.controls.mouseButtons.LEFT = THREE.MOUSE.PAN;
     this.controls.mouseButtons.RIGHT = THREE.MOUSE.ROTATE;
-    this.controls.touches.ONE = THREE.TOUCH.ROTATE;
+    this.controls.touches.ONE = null;
+    this.controls.touches.TWO = THREE.TOUCH.DOLLY_ROTATE;
     this.camera.lookAt(this.controls.target);
     this.applyControlsConfig();
     this.setCameraControlMode('pan');
@@ -3411,6 +3417,7 @@ export class StreetSimulatorScene {
     dom.addEventListener('contextmenu', this.onContextMenu);
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
+    window.addEventListener('pointercancel', this.onPointerUp);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onWindowBlur);
@@ -3426,6 +3433,7 @@ export class StreetSimulatorScene {
     dom.removeEventListener('contextmenu', this.onContextMenu);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
+    window.removeEventListener('pointercancel', this.onPointerUp);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onWindowBlur);
@@ -3576,6 +3584,10 @@ export class StreetSimulatorScene {
     this.touchMoveInput.forward = 0;
     this.touchMoveInput.right = 0;
     this.touchMoveInput.up = 0;
+    this.activeTouchPointers.clear();
+    this.draggingPointerId = null;
+    this.isTouchRotating = false;
+    this.suppressTouchUntilZero = false;
     this.isFreeLooking = false;
     this.isFreePanning = false;
   };
@@ -3666,7 +3678,8 @@ export class StreetSimulatorScene {
       this.controls.target.y = clamp(this.controls.target.y, -80, 140);
       this.controls.enabled = true;
       this.applyControlsConfig();
-      this.controls.touches.ONE = THREE.TOUCH.ROTATE;
+      this.controls.touches.ONE = null;
+      this.controls.touches.TWO = THREE.TOUCH.DOLLY_ROTATE;
       this.controls.update();
       this.renderer.domElement.style.cursor = 'crosshair';
     }
@@ -3971,28 +3984,126 @@ export class StreetSimulatorScene {
     return true;
   }
 
+  private findPickableHitAtClient(
+    clientX: number,
+    clientY: number,
+    isTouch: boolean,
+  ): THREE.Intersection | null {
+    if (!this.updateNormalizedPointer(clientX, clientY)) return null;
+    this.raycaster.layers.set(1);
+    this.raycaster.setFromCamera(_mouse, this.camera);
+    const exactHits = this.raycaster.intersectObjects(this.pickables, true);
+    if (exactHits.length > 0) {
+      this.raycaster.layers.set(0);
+      return exactHits[0];
+    }
+
+    if (isTouch) {
+      const touchOffsets = [
+        [0, -14],
+        [0, 14],
+        [-14, 0],
+        [14, 0],
+      ];
+      for (const [ox, oy] of touchOffsets) {
+        if (!this.updateNormalizedPointer(clientX + ox, clientY + oy)) continue;
+        this.raycaster.setFromCamera(_mouse, this.camera);
+        const nearHits = this.raycaster.intersectObjects(this.pickables, true);
+        for (const hit of nearHits) {
+          if (hit.object.userData.selectFixtureId) {
+            this.raycaster.layers.set(0);
+            this.updateNormalizedPointer(clientX, clientY);
+            return hit;
+          }
+          if (hit.object.userData.selectTargetId) {
+            const tgt = this.currentTargets.find(
+              (t) => t.id === String(hit.object.userData.selectTargetId),
+            );
+            if (tgt && !isRoadOrPathKind(tgt.kind) && !isBuildingKind(tgt.kind)) {
+              this.raycaster.layers.set(0);
+              this.updateNormalizedPointer(clientX, clientY);
+              return hit;
+            }
+          }
+        }
+      }
+      this.updateNormalizedPointer(clientX, clientY);
+    }
+
+    this.raycaster.layers.set(0);
+    return null;
+  }
+
+  private getFirstTwoTouchMid(): { x: number; y: number } | null {
+    if (this.activeTouchPointers.size < 2) return null;
+    const iter = this.activeTouchPointers.values();
+    const p0 = iter.next().value;
+    const p1 = iter.next().value;
+    if (!p0 || !p1) return null;
+    return {
+      x: (p0.x + p1.x) * 0.5,
+      y: (p0.y + p1.y) * 0.5,
+    };
+  }
+
   private onPointerDown = (event: PointerEvent) => {
+    const isTouch = event.pointerType === 'touch';
+    if (isTouch) {
+      this.activeTouchPointers.set(event.pointerId, {
+        x: event.clientX,
+        y: event.clientY,
+      });
+
+      // 2+ fingers always switch cleanly into 2-finger camera rotation
+      if (this.activeTouchPointers.size >= 2) {
+        this.draggingTargetId = null;
+        this.draggingFixtureId = null;
+        this.draggingPointerId = null;
+        this.pendingSidewalkClick = null;
+        this.pointerDownHitPickable = false;
+        this.isFreeLooking = false;
+        this.isFreePanning = false;
+        this.suppressTouchUntilZero = true;
+        this.controls.enabled = this.cameraControlMode === 'orbit';
+
+        if (this.cameraControlMode === 'pan') {
+          const mid = this.getFirstTwoTouchMid();
+          if (mid) {
+            this.cameraTransition.active = false;
+            _euler.setFromQuaternion(this.camera.quaternion, 'YXZ');
+            this.freePitch = _euler.x;
+            this.freeYaw = _euler.y;
+            this.isTouchRotating = true;
+            this.lastTouchRotateMid.x = mid.x;
+            this.lastTouchRotateMid.y = mid.y;
+            this.renderer.domElement.style.cursor = 'grabbing';
+          }
+        }
+        return;
+      }
+    }
+
     this.pointerDownClient = { x: event.clientX, y: event.clientY, button: event.button };
     this.pointerDownHitPickable = false;
     this.pendingSidewalkClick = null;
     if (!this.updateNormalizedPointer(event.clientX, event.clientY)) return;
 
-    if (event.button === 0 && this.builderTool === null) {
-      this.raycaster.layers.set(1);
-      this.raycaster.setFromCamera(_mouse, this.camera);
-      const hits = this.raycaster.intersectObjects(this.pickables, true);
-      this.raycaster.layers.set(0);
-
-      if (hits.length > 0) {
-        const hitObj = hits[0].object;
+    if (event.button === 0 && this.builderTool === null && !(isTouch && this.suppressTouchUntilZero)) {
+      const hit = this.findPickableHitAtClient(event.clientX, event.clientY, isTouch);
+      if (hit) {
+        const hitObj = hit.object;
         if (hitObj.userData.selectTargetId) {
-          event.stopImmediatePropagation();
+          if (!isTouch) {
+            event.stopImmediatePropagation();
+            this.controls.enabled = false;
+          }
           const targetId = String(hitObj.userData.selectTargetId);
           this.pointerDownHitPickable = true;
           this.callbacks.onSelectTarget(targetId);
           this.draggingTargetId = targetId;
-          this.controls.enabled = false;
+          this.draggingPointerId = event.pointerId;
 
+          this.raycaster.setFromCamera(_mouse, this.camera);
           if (this.raycaster.ray.intersectPlane(_groundPlane, _dragHit)) {
             const group = this.targetGroups.get(targetId);
             if (group) {
@@ -4004,13 +4115,17 @@ export class StreetSimulatorScene {
         }
 
         if (hitObj.userData.selectFixtureId) {
-          event.stopImmediatePropagation();
+          if (!isTouch) {
+            event.stopImmediatePropagation();
+            this.controls.enabled = false;
+          }
           const fixtureId = String(hitObj.userData.selectFixtureId);
           this.pointerDownHitPickable = true;
           this.callbacks.onSelectFixture(fixtureId);
           this.draggingFixtureId = fixtureId;
-          this.controls.enabled = false;
+          this.draggingPointerId = event.pointerId;
 
+          this.raycaster.setFromCamera(_mouse, this.camera);
           if (this.raycaster.ray.intersectPlane(_groundPlane, _dragHit)) {
             const entry = this.lightEntries.get(fixtureId);
             if (entry) {
@@ -4031,15 +4146,12 @@ export class StreetSimulatorScene {
       }
     }
 
-    // In Move Camera mode, configured rotate/pan mouse buttons rotate look direction in place or pan
-    if (this.cameraControlMode === 'pan') {
+    // In Move Camera mode, configured mouse buttons rotate look direction or pan (1-finger touch does not rotate)
+    if (this.cameraControlMode === 'pan' && !isTouch) {
       this.cameraTransition.active = false;
       this.lastLookPointer.x = event.clientX;
       this.lastLookPointer.y = event.clientY;
-      if (
-        (event.pointerType === 'touch' && event.isPrimary) ||
-        event.button === this.mouseButtonToIndex(this.controlsConfig.rotateMouseButton)
-      ) {
+      if (event.button === this.mouseButtonToIndex(this.controlsConfig.rotateMouseButton)) {
         _euler.setFromQuaternion(this.camera.quaternion, 'YXZ');
         this.freePitch = _euler.x;
         this.freeYaw = _euler.y;
@@ -4118,10 +4230,49 @@ export class StreetSimulatorScene {
   }
 
   private onPointerMove = (event: PointerEvent) => {
+    const isTouch = event.pointerType === 'touch';
+    if (isTouch && this.activeTouchPointers.has(event.pointerId)) {
+      this.activeTouchPointers.set(event.pointerId, {
+        x: event.clientX,
+        y: event.clientY,
+      });
+
+      if (this.isTouchRotating && this.activeTouchPointers.size >= 2) {
+        const mid = this.getFirstTwoTouchMid();
+        if (mid) {
+          const dx = mid.x - this.lastTouchRotateMid.x;
+          const dy = mid.y - this.lastTouchRotateMid.y;
+          this.lastTouchRotateMid.x = mid.x;
+          this.lastTouchRotateMid.y = mid.y;
+
+          const lookSens = 0.0046 * this.controlsConfig.rotateSensitivity;
+          this.freeYaw -= dx * lookSens;
+          this.freePitch = clamp(
+            this.freePitch - dy * lookSens,
+            -Math.PI * 0.49,
+            Math.PI * 0.49,
+          );
+          _euler.set(this.freePitch, this.freeYaw, 0, 'YXZ');
+          this.camera.quaternion.setFromEuler(_euler);
+
+          this.camera.getWorldDirection(_vec3A);
+          this.controls.target
+            .copy(this.camera.position)
+            .addScaledVector(_vec3A, this.savedOrbitDistance);
+          this.updateCursorProbe(false);
+          this.requestRender();
+        }
+        return;
+      }
+    }
+
     this.lastPointerClient = { x: event.clientX, y: event.clientY };
     const inside = this.updateNormalizedPointer(event.clientX, event.clientY);
 
-    if (this.draggingTargetId) {
+    if (
+      this.draggingTargetId &&
+      (this.draggingPointerId === null || event.pointerId === this.draggingPointerId)
+    ) {
       this.raycaster.setFromCamera(_mouse, this.camera);
       if (this.raycaster.ray.intersectPlane(_groundPlane, _dragHit)) {
         const nx = clamp(_dragHit.x + this.dragOffset.x, -MAP_HALF_X, MAP_HALF_X);
@@ -4149,7 +4300,10 @@ export class StreetSimulatorScene {
       return;
     }
 
-    if (this.draggingFixtureId) {
+    if (
+      this.draggingFixtureId &&
+      (this.draggingPointerId === null || event.pointerId === this.draggingPointerId)
+    ) {
       this.raycaster.setFromCamera(_mouse, this.camera);
       if (this.raycaster.ray.intersectPlane(_groundPlane, _dragHit)) {
         const nx = clamp(_dragHit.x + this.dragOffset.x, -FIXTURE_MAX_X, FIXTURE_MAX_X);
@@ -4282,9 +4436,28 @@ export class StreetSimulatorScene {
   };
 
   private onPointerUp = (event: PointerEvent) => {
-    if (this.draggingTargetId || this.draggingFixtureId) {
+    const isTouch = event.pointerType === 'touch';
+    let wasSuppressedTouch = false;
+    if (isTouch) {
+      this.activeTouchPointers.delete(event.pointerId);
+      if (this.activeTouchPointers.size < 2 && this.isTouchRotating) {
+        this.isTouchRotating = false;
+        this.renderer.domElement.style.cursor =
+          this.builderTool !== null ? 'copy' : 'grab';
+      }
+      wasSuppressedTouch = this.suppressTouchUntilZero;
+      if (this.activeTouchPointers.size === 0) {
+        this.suppressTouchUntilZero = false;
+      }
+    }
+
+    if (
+      (this.draggingTargetId || this.draggingFixtureId) &&
+      (this.draggingPointerId === null || event.pointerId === this.draggingPointerId)
+    ) {
       this.draggingTargetId = null;
       this.draggingFixtureId = null;
+      this.draggingPointerId = null;
       this.controls.enabled = this.cameraControlMode === 'orbit';
       this.renderer.domElement.style.cursor =
         this.cameraControlMode === 'pan' ? 'grab' : 'crosshair';
@@ -4298,7 +4471,13 @@ export class StreetSimulatorScene {
         this.builderTool !== null ? 'copy' : 'grab';
     }
 
-    // Click-to-place in Builder Mode (distinguishes crisp click < 5px from camera drag)
+    if (event.type === 'pointercancel' || (isTouch && wasSuppressedTouch)) {
+      this.pendingSidewalkClick = null;
+      return;
+    }
+
+    // Click-to-place in Builder Mode (allow slight 10px fingertip jitter vs 5px mouse click)
+    const tapTolerance = isTouch ? 10 : 5;
     const moveDist = Math.hypot(
       event.clientX - this.pointerDownClient.x,
       event.clientY - this.pointerDownClient.y,
@@ -4310,7 +4489,7 @@ export class StreetSimulatorScene {
       this.pointerDownClient.button === 0 &&
       this.updateNormalizedPointer(event.clientX, event.clientY)
     ) {
-      if (moveDist < 5) {
+      if (moveDist < tapTolerance) {
         this.raycaster.setFromCamera(_mouse, this.camera);
         const groundHits = this.raycaster.intersectObjects(this.groundPickMeshes, false);
         if (groundHits.length > 0) {
@@ -4331,7 +4510,7 @@ export class StreetSimulatorScene {
         }
       }
     } else if (this.builderTool !== null && event.button === 2) {
-      if (moveDist < 5) {
+      if (moveDist < tapTolerance) {
         this.callbacks.onCancelBuilderTool();
       }
     } else if (
@@ -4342,7 +4521,7 @@ export class StreetSimulatorScene {
     ) {
       const clickInfo = this.pendingSidewalkClick;
       this.pendingSidewalkClick = null;
-      if (moveDist < 5) {
+      if (moveDist < tapTolerance) {
         this.callbacks.onSelectSidewalk?.(clickInfo);
       }
     } else if (
@@ -4350,7 +4529,7 @@ export class StreetSimulatorScene {
       event.button === 0 &&
       this.pointerDownClient.button === 0 &&
       !this.pointerDownHitPickable &&
-      moveDist < 5
+      moveDist < tapTolerance
     ) {
       // Crisp click on empty street/terrain clears object selection
       this.callbacks.onSelectTarget(null);

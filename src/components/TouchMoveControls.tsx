@@ -101,6 +101,7 @@ export const TouchMoveControls = memo(function TouchMoveControls({
         role="group"
         aria-label="Touch camera movement pad"
         onContextMenu={(e) => e.preventDefault()}
+        onPointerMove={(e) => e.stopPropagation()}
         className={`pointer-events-auto absolute left-3 z-20 rounded-xl border border-slate-700/80 bg-[#0b0e17]/80 p-1.5 backdrop-blur-md shadow-2xl touch-none select-none transition-[bottom] duration-150 ${posBottomClass}`}
       >
         <div className="grid grid-cols-3 gap-1">
@@ -165,6 +166,7 @@ export const TouchMoveControls = memo(function TouchMoveControls({
         role="group"
         aria-label="Touch camera elevation controls"
         onContextMenu={(e) => e.preventDefault()}
+        onPointerMove={(e) => e.stopPropagation()}
         className={`pointer-events-auto absolute right-3 z-20 flex flex-col items-center gap-1 rounded-xl border border-slate-700/80 bg-[#0b0e17]/80 p-1.5 backdrop-blur-md shadow-2xl touch-none select-none transition-[bottom] duration-150 ${posBottomClass}`}
       >
         <div className="flex w-full items-center justify-between px-1 pb-0.5">

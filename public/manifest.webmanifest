@@ -1,0 +1,17 @@
+{
+  "name": "LuminaStreet 3D",
+  "short_name": "LuminaStreet 3D",
+  "description": "Interactive 3D photometric street lighting simulator with real-time height, tilt, 0–180° beam spread, Kelvin color temperature, inverse-square lux readout, and movable shadow-casting targets.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#07090e",
+  "theme_color": "#0b0e17",
+  "icons": [
+    {
+      "src": "/assets/aistudio/img_7223797c.jpg",
+      "sizes": "1024x1024",
+      "type": "image/jpeg",
+      "purpose": "any"
+    }
+  ]
+}
