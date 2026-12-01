@@ -92,9 +92,9 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
       {/* Zone 1: Brand & Active Fixture Summary */}
       <div className="flex items-center gap-2.5 min-w-0">
         <img
-          src="/assets/aistudio/img_7223797c.jpg"
+          src="/assets/app-icon.png"
           alt="LuminaStreet 3D"
-          className="h-7 w-7 rounded-lg border border-amber-500/35 object-cover shadow-sm shrink-0"
+          className="h-7 w-7 rounded-lg object-cover shadow-sm shrink-0"
         />
         <span className="text-sm font-semibold tracking-tight text-slate-100 whitespace-nowrap shrink-0">
           LuminaStreet 3D

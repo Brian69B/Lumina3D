@@ -8,9 +8,9 @@
   "theme_color": "#0b0e17",
   "icons": [
     {
-      "src": "/assets/aistudio/img_7223797c.jpg",
+      "src": "/assets/app-icon.png",
       "sizes": "1024x1024",
-      "type": "image/jpeg",
+      "type": "image/png",
       "purpose": "any"
     }
   ]
