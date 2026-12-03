@@ -148,8 +148,8 @@ export function setRoadSurfaceWetness(wetness: number): void {
       mat.roughness = 0.84 - w * 0.62; // 0.84 dry -> 0.22 slick wet asphalt
       mat.metalness = 0.04 + w * 0.24;
     } else if (key === 'parking:asphalt') {
-      mat.roughness = 0.9 - w * 0.66;
-      mat.metalness = 0.02 + w * 0.22;
+      mat.roughness = 0.84 - w * 0.62;
+      mat.metalness = 0.04 + w * 0.24;
     } else if (key === 'road:curb' || key === 'path:edge' || key === 'bike:curb') {
       mat.roughness = 0.78 - w * 0.42;
       mat.metalness = 0.06 + w * 0.1;
@@ -1284,7 +1284,7 @@ export function createStreetTargetGroup(
     'building-office': { sx: 9.4, sz: 7.0, ringR: 5.1 },
     'building-garage': { sx: 11.2, sz: 7.8, ringR: 6.1 },
     'building-cafe': { sx: 6.2, sz: 5.8, ringR: 3.4 },
-    'building-gas-station': { sx: 10.8, sz: 7.2, ringR: 5.7 },
+    'building-gas-station': { sx: 13.0, sz: 9.2, ringR: 7.0 },
     'building-library': { sx: 10.8, sz: 7.2, ringR: 5.7 },
     'building-townhouse': { sx: 8.2, sz: 6.2, ringR: 4.5 },
     'building-curtain-tower': { sx: 8.6, sz: 7.4, ringR: 4.9 },
@@ -2737,8 +2737,8 @@ export function createStreetTargetGroup(
       parent.add(cd);
     };
 
-    // 4 intersection corners: SE (0,0), SW (-10.9,0), NW (-10.9,-10.9), NE (0,-10.9)
-    // Positioned 0.95m behind the ±4.5m curb corners so turning buses & trucks have generous clearance
+    // 4 intersection corners: SE (0,0), SW (-10.02,0), NW (-10.02,-10.02), NE (0,-10.02)
+    // Base plate (0.54x0.54) sits flush against the ±4.74m intersection curb corners with zero gap
     const cornerSpecs: Array<{
       x: number;
       z: number;
@@ -2746,9 +2746,9 @@ export function createStreetTargetGroup(
       bucket: TrafficSignalLensMaterials;
     }> = [
       { x: 0, z: 0, rotY: 0, bucket: signalMaterials.axisZ },
-      { x: -10.9, z: 0, rotY: -Math.PI / 2, bucket: signalMaterials.axisX },
-      { x: -10.9, z: -10.9, rotY: Math.PI, bucket: signalMaterials.axisZ },
-      { x: 0, z: -10.9, rotY: Math.PI / 2, bucket: signalMaterials.axisX },
+      { x: -10.02, z: 0, rotY: -Math.PI / 2, bucket: signalMaterials.axisX },
+      { x: -10.02, z: -10.02, rotY: Math.PI, bucket: signalMaterials.axisZ },
+      { x: 0, z: -10.02, rotY: Math.PI / 2, bucket: signalMaterials.axisX },
     ];
 
     for (const corner of cornerSpecs) {
@@ -2794,11 +2794,11 @@ export function createStreetTargetGroup(
 
       // 4 single-sided black arrow heads + central digital countdown facing approaching drivers
       // From approaching driver's left to right: Left <- | Up | Countdown | Up | Right ->
-      addSignalHead(rig, -2.3, 4.9, 0, corner.bucket, 'left', 1.0, false, true);
-      addSignalHead(rig, -3.75, 4.9, 0, corner.bucket, 'up', 1.0, false, true);
-      addCountdownBox(rig, -5.45, 5.42, 0, corner.bucket.countdown);
-      addSignalHead(rig, -6.85, 4.9, 0, corner.bucket, 'up', 1.0, false, true);
-      addSignalHead(rig, -8.25, 4.9, 0, corner.bucket, 'right', 1.0, false, true);
+      addSignalHead(rig, -1.95, 4.9, 0, corner.bucket, 'left', 1.0, false, true);
+      addSignalHead(rig, -3.35, 4.9, 0, corner.bucket, 'up', 1.0, false, true);
+      addCountdownBox(rig, -5.01, 5.42, 0, corner.bucket.countdown);
+      addSignalHead(rig, -6.55, 4.9, 0, corner.bucket, 'up', 1.0, false, true);
+      addSignalHead(rig, -7.95, 4.9, 0, corner.bucket, 'right', 1.0, false, true);
 
       // Secondary lower post-mounted head (tucked tightly on pole, clear of turning vehicle roofs)
       addSignalHead(rig, 0, 3.15, -0.18, corner.bucket, 'up', 0.8, false, false);
@@ -4378,7 +4378,7 @@ export function createStreetTargetGroup(
       addBuildingDoor(bodyGroup, {
         x: 3.55,
         y: 0.25,
-        z: 3.12,
+        z: 3.26,
         width: 1.15,
         height: 2.2,
         style: 'steel',
@@ -4455,13 +4455,33 @@ export function createStreetTargetGroup(
       vent.castShadow = true;
       bodyGroup.add(vent);
     } else if (kind === 'building-gas-station') {
-      // Neighborhood Service & Fuel Station (9.2m W x 5.8m D x 4.6m H)
+      // Neighborhood Service & Fuel Station (11.4m W x 7.8m D x 5.0m H) with Asphalt Pump Forecourt
       const bodyGroup = new THREE.Group();
       bodyGroup.name = 'buildingBody';
       group.userData.buildingBody = bodyGroup;
       group.add(bodyGroup);
 
+      const asphaltMat = getSharedStdMat('parking:asphalt', {
+        map: getRoadPathTexture('asphalt-plain', maxAnisotropy),
+        color: 0xffffff,
+        roughness: 0.84,
+        metalness: 0.04,
+      });
       const padMat = getSharedStdMat('bgas:pad', { color: 0x334155, roughness: 0.88, metalness: 0.06 });
+      const curbMat = getSharedStdMat('parking:curb', { color: 0x64748b, roughness: 0.78, metalness: 0.08 });
+      const stripeMat = getSharedStdMat('parking:stripe', {
+        color: 0xf1f5f9,
+        roughness: 0.65,
+        metalness: 0.04,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      const safetyYellowMat = getSharedStdMat('parking:safetyYellow', {
+        color: 0xeab308,
+        roughness: 0.55,
+        metalness: 0.12,
+      });
       const canopyMat = getSharedStdMat('bgas:canopy', { color: 0xe2e8f0, roughness: 0.42, metalness: 0.35 });
       const fasciaMat = getSharedStdMat('bgas:fascia', {
         color: 0xdc2626,
@@ -4479,60 +4499,136 @@ export function createStreetTargetGroup(
         roughness: 0.1,
         metalness: 0.85,
       });
+      const canopyLightMat = getSharedStdMat('bgas:canopyLight', {
+        color: 0xfefce8,
+        emissive: 0xfef9c3,
+        emissiveIntensity: 0.85,
+        roughness: 0.25,
+        metalness: 0.1,
+      });
 
-      const pad = new THREE.Mesh(getSharedBoxGeo(9.2, 0.18, 5.8), padMat);
-      pad.position.y = 0.09;
-      pad.receiveShadow = true;
-      bodyGroup.add(pad);
+      // Front pump forecourt asphalt deck (flush at y = 0.015 with street road & connector)
+      const forecourtAsphalt = new THREE.Mesh(getSharedBoxGeo(11.4, 0.02, 4.8), asphaltMat);
+      forecourtAsphalt.position.set(0, 0.005, 1.5);
+      forecourtAsphalt.receiveShadow = true;
+      bodyGroup.add(forecourtAsphalt);
+
+      // Perimeter concrete curbs flanking the asphalt forecourt (front +Z stays open to road)
+      for (const sideX of [-5.58, 5.58]) {
+        const sideCurb = new THREE.Mesh(getSharedBoxGeo(0.24, 0.12, 4.8), curbMat);
+        sideCurb.position.set(sideX, 0.06, 1.5);
+        sideCurb.castShadow = true;
+        sideCurb.receiveShadow = true;
+        bodyGroup.add(sideCurb);
+      }
+
+      // Asphalt drive-through bay stripes around pump lanes
+      for (const laneX of [-4.25, 0, 4.25]) {
+        for (const dashZ of [0.15, 1.35, 2.55]) {
+          const dash = new THREE.Mesh(getSharedBoxGeo(0.12, 0.006, 0.65), stripeMat);
+          dash.position.set(laneX, 0.017, dashZ);
+          dash.receiveShadow = true;
+          bodyGroup.add(dash);
+        }
+      }
+
+      // Rear convenience shop raised sidewalk plinth (z: -3.9 .. -0.9)
+      const shopPad = new THREE.Mesh(getSharedBoxGeo(11.4, 0.18, 3.0), padMat);
+      shopPad.position.set(0, 0.09, -2.4);
+      shopPad.receiveShadow = true;
+      bodyGroup.add(shopPad);
+
+      const walkwayCurb = new THREE.Mesh(getSharedBoxGeo(11.4, 0.06, 0.12), safetyYellowMat);
+      walkwayCurb.position.set(0, 0.16, -0.92);
+      bodyGroup.add(walkwayCurb);
 
       // Rear convenience shop kiosk
-      const kiosk = new THREE.Mesh(getSharedBoxGeo(4.8, 3.3, 2.2), shopMat);
-      kiosk.position.set(0, 1.83, -1.65);
+      const kiosk = new THREE.Mesh(getSharedBoxGeo(6.4, 3.5, 2.45), shopMat);
+      kiosk.position.set(0, 1.93, -2.55);
       kiosk.castShadow = true;
       kiosk.receiveShadow = true;
       bodyGroup.add(kiosk);
 
-      const shopWin = new THREE.Mesh(getSharedBoxGeo(2.3, 1.85, 0.1), glassMat);
-      shopWin.position.set(-0.9, 1.55, -0.54);
+      const kioskParapet = new THREE.Mesh(getSharedBoxGeo(6.58, 0.24, 2.62), steelMat);
+      kioskParapet.position.set(0, 3.78, -2.55);
+      kioskParapet.castShadow = true;
+      bodyGroup.add(kioskParapet);
+
+      const shopWin = new THREE.Mesh(getSharedBoxGeo(3.0, 2.0, 0.1), glassMat);
+      shopWin.position.set(-1.2, 1.65, -1.32);
       bodyGroup.add(shopWin);
 
       addBuildingDoor(bodyGroup, {
-        x: 0.9,
+        x: 1.35,
         y: 0.18,
-        z: -0.54,
-        width: 1.1,
-        height: 2.15,
+        z: -1.32,
+        width: 1.25,
+        height: 2.25,
         style: 'glass-metal',
         hasStep: true,
       });
 
-      // Illuminated cantilevered pump canopy + support columns + 2 pump islands
-      const canopyRoof = new THREE.Mesh(getSharedBoxGeo(8.4, 0.36, 3.0), canopyMat);
-      canopyRoof.position.set(0, 4.18, 1.15);
+      // Illuminated cantilevered pump canopy over asphalt forecourt
+      const canopyRoof = new THREE.Mesh(getSharedBoxGeo(10.2, 0.42, 4.0), canopyMat);
+      canopyRoof.position.set(0, 4.46, 1.35);
       canopyRoof.castShadow = true;
       bodyGroup.add(canopyRoof);
 
-      const canopyStripe = new THREE.Mesh(getSharedBoxGeo(8.46, 0.22, 3.06), fasciaMat);
-      canopyStripe.position.set(0, 4.44, 1.15);
+      const canopyStripe = new THREE.Mesh(getSharedBoxGeo(10.28, 0.28, 4.08), fasciaMat);
+      canopyStripe.position.set(0, 4.81, 1.35);
       bodyGroup.add(canopyStripe);
 
-      for (const px of [-2.4, 2.4]) {
-        const pillar = new THREE.Mesh(getSharedBoxGeo(0.32, 3.9, 0.32), steelMat);
-        pillar.position.set(px, 2.12, 1.15);
+      for (const px of [-2.6, 2.6]) {
+        const lightPanel = new THREE.Mesh(getSharedBoxGeo(3.6, 0.06, 0.55), canopyLightMat);
+        lightPanel.position.set(px, 4.24, 1.35);
+        bodyGroup.add(lightPanel);
+
+        // Raised concrete pump island curb resting directly on the asphalt floor
+        const islandCurb = new THREE.Mesh(getSharedBoxGeo(1.6, 0.14, 1.15), curbMat);
+        islandCurb.position.set(px, 0.085, 1.35);
+        islandCurb.castShadow = true;
+        islandCurb.receiveShadow = true;
+        bodyGroup.add(islandCurb);
+
+        // Canopy steel column rising through island from asphalt floor
+        const pillar = new THREE.Mesh(getSharedBoxGeo(0.36, 4.26, 0.36), steelMat);
+        pillar.position.set(px, 2.145, 1.35);
         pillar.castShadow = true;
         bodyGroup.add(pillar);
 
-        const pump = new THREE.Mesh(getSharedBoxGeo(0.75, 1.45, 0.48), canopyMat);
-        pump.position.set(px + (px < 0 ? 0.65 : -0.65), 0.9, 1.15);
+        // Dual fuel dispenser pump
+        const pumpX = px + (px < 0 ? 0.48 : -0.48);
+        const pump = new THREE.Mesh(getSharedBoxGeo(0.95, 1.62, 0.54), canopyMat);
+        pump.position.set(pumpX, 0.96, 1.35);
         pump.castShadow = true;
         bodyGroup.add(pump);
+
+        const pumpHeader = new THREE.Mesh(getSharedBoxGeo(0.97, 0.22, 0.56), fasciaMat);
+        pumpHeader.position.set(pumpX, 1.72, 1.35);
+        bodyGroup.add(pumpHeader);
+
+        const pumpScreen = new THREE.Mesh(getSharedBoxGeo(0.76, 0.56, 0.58), steelMat);
+        pumpScreen.position.set(pumpX, 1.18, 1.35);
+        bodyGroup.add(pumpScreen);
+
+        // Protective safety bollards on pump island ends
+        for (const bz of [0.92, 1.78]) {
+          const bollard = new THREE.Mesh(getSharedBoxGeo(0.14, 0.72, 0.14), safetyYellowMat);
+          bollard.position.set(px + (px < 0 ? -0.66 : 0.66), 0.51, bz);
+          bollard.castShadow = true;
+          bodyGroup.add(bollard);
+        }
       }
 
-      // Price pylon totem at front right corner
-      const pylon = new THREE.Mesh(getSharedBoxGeo(0.75, 3.4, 0.35), steelMat);
-      pylon.position.set(4.0, 1.88, 2.4);
+      // Price pylon totem at front right corner grounded on asphalt
+      const pylon = new THREE.Mesh(getSharedBoxGeo(0.88, 3.85, 0.44), steelMat);
+      pylon.position.set(4.85, 1.94, 3.25);
       pylon.castShadow = true;
       bodyGroup.add(pylon);
+
+      const pylonSign = new THREE.Mesh(getSharedBoxGeo(0.72, 1.25, 0.48), glassMat);
+      pylonSign.position.set(4.85, 2.95, 3.25);
+      bodyGroup.add(pylonSign);
     } else if (kind === 'building-library') {
       // Modern Public Library (9.2m W x 5.8m D x 7.4m H)
       const bodyGroup = new THREE.Group();
@@ -5058,16 +5154,7 @@ export function createStreetTargetGroup(
       group.add(apron);
     }
 
-    const cornerGeo = getSharedBoxGeo(0.7, 0.135, 0.7);
     const capGeo = getSharedBoxGeo(0.24, 0.135, 0.24);
-    for (const cx of [-4.15, 4.15]) {
-      for (const cz of [-4.15, 4.15]) {
-        const corner = new THREE.Mesh(cornerGeo, curbMat);
-        corner.position.set(cx, 0.0675, cz);
-        corner.receiveShadow = true;
-        group.add(corner);
-      }
-    }
     for (const cx of [-4.62, 4.62]) {
       for (const cz of [-4.62, 4.62]) {
         const cap = new THREE.Mesh(capGeo, curbMat);
@@ -5092,17 +5179,11 @@ export function createStreetTargetGroup(
     northCurb.receiveShadow = true;
     group.add(northCurb);
 
-    // Two South corner curb aprons framing the branch turn
-    const cornerGeo = getSharedBoxGeo(0.7, 0.135, 0.7);
+    // Two South corner curb caps joining intersecting sidewalks
     const capGeo = getSharedBoxGeo(0.24, 0.135, 0.24);
-    for (const cx of [-4.15, 4.15]) {
-      const corner = new THREE.Mesh(cornerGeo, curbMat);
-      corner.position.set(cx, 0.0675, 4.15);
-      corner.receiveShadow = true;
-      group.add(corner);
-
+    for (const cx of [-4.62, 4.62]) {
       const cap = new THREE.Mesh(capGeo, curbMat);
-      cap.position.set(Math.sign(cx) * 4.62, 0.0675, 4.62);
+      cap.position.set(cx, 0.0675, 4.62);
       cap.receiveShadow = true;
       group.add(cap);
     }
@@ -5208,7 +5289,7 @@ export function createStreetTargetGroup(
     const armPlaneGeo = getSharedPlaneGeo(5.5, 9.0);
     const armCurbGeoX = getSharedBoxGeo(1.52, 0.135, 0.24);
     const armCurbGeoZ = getSharedBoxGeo(0.24, 0.135, 1.52);
-    const capCurbGeo = sharedGeo('rbCapCurb', () => new THREE.TorusGeometry(9.72, 0.13, 8, 12, 2 * edgeAngle));
+    const capCurbGeo = sharedGeo('rbCapCurb', () => new THREE.TorusGeometry(9.72, 0.13, 8, 20, 2 * edgeAngle));
 
     const armDefs: Array<{
       dir: 'E' | 'N' | 'W' | 'S';
@@ -5265,7 +5346,7 @@ export function createStreetTargetGroup(
     group.userData.roundaboutCapCurbs = capCurbs;
 
     const circleDeck = new THREE.Mesh(
-      sharedGeo('rbCircleDeck', () => new THREE.CircleGeometry(9.6, 48)),
+      sharedGeo('rbCircleDeck', () => new THREE.CircleGeometry(9.62, 64)),
       ringMat,
     );
     circleDeck.rotation.x = -Math.PI / 2;
@@ -5273,7 +5354,7 @@ export function createStreetTargetGroup(
     circleDeck.receiveShadow = true;
     group.add(circleDeck);
 
-    const quadCurbGeo = sharedGeo('rbQuadCurb', () => new THREE.TorusGeometry(9.72, 0.13, 8, 16, quadSpan));
+    const quadCurbGeo = sharedGeo('rbQuadCurb', () => new THREE.TorusGeometry(9.72, 0.13, 8, 24, quadSpan));
     for (let q = 0; q < 4; q++) {
       const quadCurb = new THREE.Mesh(quadCurbGeo, curbMat);
       quadCurb.rotation.x = -Math.PI / 2;
@@ -5474,9 +5555,10 @@ export function createStreetTargetGroup(
     }
   } else if (kind === 'parking-lot') {
     const asphaltMat = getSharedStdMat('parking:asphalt', {
-      color: 0x1e242d,
-      roughness: 0.9,
-      metalness: 0.05,
+      map: getRoadPathTexture('asphalt-plain', maxAnisotropy),
+      color: 0xffffff,
+      roughness: 0.84,
+      metalness: 0.04,
     });
     const curbMat = getSharedStdMat('parking:curb', {
       color: 0x64748b,
@@ -5664,9 +5746,9 @@ export function createStreetTargetGroup(
     const hitGeo = getSharedCylinderGeo(0.65, 0.65, 3.2, 10);
     for (const [hx, hz] of [
       [0, 0],
-      [-10.9, 0],
-      [-10.9, -10.9],
-      [0, -10.9],
+      [-10.02, 0],
+      [-10.02, -10.02],
+      [0, -10.02],
     ] as [number, number][]) {
       const hitMesh = new THREE.Mesh(hitGeo, hitboxInvisibleMat);
       hitMesh.position.set(hx, 1.6, hz);
@@ -5782,8 +5864,9 @@ export function createBuilderGhostGroup(tool: Exclude<BuilderTool, null>): THREE
   } else if (tool === 'building-cafe') {
     addBox(4.8, 4.6, 4.4);
   } else if (tool === 'building-gas-station') {
-    addBox(4.8, 3.3, 2.2, 0, 1.8, -1.65);
-    addBox(8.4, 0.5, 3.0, 0, 4.3, 1.15);
+    addBox(6.4, 3.6, 2.5, 0, 1.98, -2.55);
+    addBox(10.2, 0.65, 4.0, 0, 4.6, 1.35);
+    addBox(11.4, 0.08, 4.8, 0, 0.04, 1.5);
   } else if (tool === 'building-library') {
     addBox(9.2, 6.0, 5.8);
     addBox(5.6, 1.4, 2.8, 0, 6.7, -0.2);
@@ -5835,9 +5918,9 @@ export function createBuilderGhostGroup(tool: Exclude<BuilderTool, null>): THREE
     const cdGeo = new THREE.BoxGeometry(0.5, 0.46, 0.24);
     for (const [cx, cz, ry] of [
       [0, 0, 0],
-      [-10.9, 0, -Math.PI / 2],
-      [-10.9, -10.9, Math.PI],
-      [0, -10.9, Math.PI / 2],
+      [-10.02, 0, -Math.PI / 2],
+      [-10.02, -10.02, Math.PI],
+      [0, -10.02, Math.PI / 2],
     ] as [number, number, number][]) {
       const rig = new THREE.Group();
       rig.position.set(cx, 0, cz);
@@ -5848,13 +5931,13 @@ export function createBuilderGhostGroup(tool: Exclude<BuilderTool, null>): THREE
       const bar = new THREE.Mesh(barGeo, ghostMat);
       bar.position.set(-4.5, 5.42, 0);
       rig.add(bar);
-      for (const hx of [-8.25, -6.85, -3.75, -2.3]) {
+      for (const hx of [-7.95, -6.55, -3.35, -1.95]) {
         const h = new THREE.Mesh(headGeo, ghostMat);
         h.position.set(hx, 4.9, 0);
         rig.add(h);
       }
       const cd = new THREE.Mesh(cdGeo, ghostMat);
-      cd.position.set(-5.45, 5.42, 0);
+      cd.position.set(-5.01, 5.42, 0);
       rig.add(cd);
       ghost.add(rig);
     }
@@ -5932,7 +6015,7 @@ export function createBuilderGhostGroup(tool: Exclude<BuilderTool, null>): THREE
     'building-garage': 6.1,
     'building-apartments': 6.0,
     'building-commercial': 5.8,
-    'building-gas-station': 5.7,
+    'building-gas-station': 7.0,
     'building-library': 5.7,
     'building-fire-station': 5.6,
     'building-bank': 5.6,

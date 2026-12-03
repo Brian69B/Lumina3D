@@ -667,7 +667,7 @@ const CORRIDOR_SCENERY_TARGETS: StreetTarget[] = [
   // Block W-NO (Far West North Outer: x -88..-71)
   { id: 'env-bldg-wno-1', kind: 'building-warehouse', label: 'West Depot Hall A', position: { x: -83.8, z: -56.0 }, rotationY: 0, width: 6.6, length: 5.2, height: 7.4 },
   { id: 'env-bldg-wno-2', kind: 'building-apartments', label: '1st Ave North Flats', position: { x: -75.2, z: -55.8 }, rotationY: Math.PI / 2, width: 6.8, length: 5.4, height: 11.8 },
-  { id: 'env-bldg-wno-3', kind: 'building-gas-station', label: 'North Blvd Fuel Station', position: { x: -83.8, z: -48.0 }, rotationY: 0, width: 7.0, length: 5.0, height: 4.6 },
+  { id: 'env-bldg-wno-3', kind: 'building-gas-station', label: 'North Blvd Fuel Station', position: { x: -83.6, z: -48.0 }, rotationY: 0, width: 8.6, length: 7.8, height: 5.0 },
   { id: 'env-bldg-wno-4', kind: 'building-commercial', label: 'North Blvd West Market', position: { x: -75.2, z: -48.0 }, rotationY: 0, width: 6.6, length: 4.8, height: 4.9 },
 
   // Block WM-NO (West-Mid North Outer: x -56..-35)
@@ -760,7 +760,7 @@ const CORRIDOR_SCENERY_TARGETS: StreetTarget[] = [
   // --- SOUTH OUTER BLOCKS (z: +43.5 .. +60.0) ---
   // Block W-SO (Far West South Outer: x -88..-71)
   { id: 'env-bldg-wso-1', kind: 'building-commercial', label: 'South Blvd West Strip', position: { x: -83.8, z: 48.0 }, rotationY: Math.PI, width: 6.8, length: 4.8, height: 5.0 },
-  { id: 'env-bldg-wso-2', kind: 'building-gas-station', label: 'South Blvd Service Station', position: { x: -75.2, z: 48.0 }, rotationY: Math.PI, width: 7.0, length: 5.0, height: 4.6 },
+  { id: 'env-bldg-wso-2', kind: 'building-gas-station', label: 'South Blvd Service Station', position: { x: -75.3, z: 48.0 }, rotationY: Math.PI, width: 8.6, length: 7.8, height: 5.0 },
   { id: 'env-bldg-wso-3', kind: 'building-warehouse', label: 'Southwest Freight Hall', position: { x: -83.8, z: 56.0 }, rotationY: 0, width: 6.6, length: 5.2, height: 7.4 },
   { id: 'env-bldg-sw', kind: 'building-apartments', label: 'Westgate Outer Residences', position: { x: -75.2, z: 55.8 }, rotationY: Math.PI / 2, width: 6.8, length: 5.4, height: 11.8 },
 
@@ -802,19 +802,19 @@ const CORRIDOR_SCENERY_TARGETS: StreetTarget[] = [
   { id: 'env-tree-11', kind: 'tree', label: 'South Courtyard Tree W', position: { x: -45.5, z: 18.0 }, rotationY: 0.8 },
   { id: 'env-tree-12', kind: 'tree', label: 'South Courtyard Tree E', position: { x: 45.5, z: 18.0 }, rotationY: 2.1 },
 
-  // 7. Synchronized Intersection Traffic Signals (corner sidewalk mounted dual mast-arms, 0.95m curb setback)
-  { id: 'env-tl-1w-main', kind: 'traffic-light', label: 'Signal · 1st Ave & Main', position: { x: -58.05, z: 5.45 }, rotationY: 0 },
-  { id: 'env-tl-wc-main', kind: 'traffic-light', label: 'Signal · West Central & Main', position: { x: -22.05, z: 5.45 }, rotationY: 0 },
-  { id: 'env-tl-ec-main', kind: 'traffic-light', label: 'Signal · East Central & Main', position: { x: 32.95, z: 5.45 }, rotationY: 0 },
-  { id: 'env-tl-4e-main', kind: 'traffic-light', label: 'Signal · 4th Ave & Main', position: { x: 68.95, z: 5.45 }, rotationY: 0 },
-  { id: 'env-tl-1w-north', kind: 'traffic-light', label: 'Signal · 1st Ave & North', position: { x: -58.05, z: -30.55 }, rotationY: 0 },
-  { id: 'env-tl-wc-north', kind: 'traffic-light', label: 'Signal · West Central & North', position: { x: -22.05, z: -30.55 }, rotationY: 0 },
-  { id: 'env-tl-ec-north', kind: 'traffic-light', label: 'Signal · East Central & North', position: { x: 32.95, z: -30.55 }, rotationY: 0 },
-  { id: 'env-tl-4e-north', kind: 'traffic-light', label: 'Signal · 4th Ave & North', position: { x: 68.95, z: -30.55 }, rotationY: 0 },
-  { id: 'env-tl-1w-south', kind: 'traffic-light', label: 'Signal · 1st Ave & South', position: { x: -58.05, z: 41.45 }, rotationY: 0 },
-  { id: 'env-tl-wc-south', kind: 'traffic-light', label: 'Signal · West Central & South', position: { x: -22.05, z: 41.45 }, rotationY: 0 },
-  { id: 'env-tl-ec-south', kind: 'traffic-light', label: 'Signal · East Central & South', position: { x: 32.95, z: 41.45 }, rotationY: 0 },
-  { id: 'env-tl-4e-south', kind: 'traffic-light', label: 'Signal · 4th Ave & South', position: { x: 68.95, z: 41.45 }, rotationY: 0 },
+  // 7. Synchronized Intersection Traffic Signals (4 poles flush at ±4.74m intersection curb corners)
+  { id: 'env-tl-1w-main', kind: 'traffic-light', label: 'Signal · 1st Ave & Main', position: { x: -58.49, z: 5.01 }, rotationY: 0 },
+  { id: 'env-tl-wc-main', kind: 'traffic-light', label: 'Signal · West Central & Main', position: { x: -22.49, z: 5.01 }, rotationY: 0 },
+  { id: 'env-tl-ec-main', kind: 'traffic-light', label: 'Signal · East Central & Main', position: { x: 32.51, z: 5.01 }, rotationY: 0 },
+  { id: 'env-tl-4e-main', kind: 'traffic-light', label: 'Signal · 4th Ave & Main', position: { x: 68.51, z: 5.01 }, rotationY: 0 },
+  { id: 'env-tl-1w-north', kind: 'traffic-light', label: 'Signal · 1st Ave & North', position: { x: -58.49, z: -30.99 }, rotationY: 0 },
+  { id: 'env-tl-wc-north', kind: 'traffic-light', label: 'Signal · West Central & North', position: { x: -22.49, z: -30.99 }, rotationY: 0 },
+  { id: 'env-tl-ec-north', kind: 'traffic-light', label: 'Signal · East Central & North', position: { x: 32.51, z: -30.99 }, rotationY: 0 },
+  { id: 'env-tl-4e-north', kind: 'traffic-light', label: 'Signal · 4th Ave & North', position: { x: 68.51, z: -30.99 }, rotationY: 0 },
+  { id: 'env-tl-1w-south', kind: 'traffic-light', label: 'Signal · 1st Ave & South', position: { x: -58.49, z: 41.01 }, rotationY: 0 },
+  { id: 'env-tl-wc-south', kind: 'traffic-light', label: 'Signal · West Central & South', position: { x: -22.49, z: 41.01 }, rotationY: 0 },
+  { id: 'env-tl-ec-south', kind: 'traffic-light', label: 'Signal · East Central & South', position: { x: 32.51, z: 41.01 }, rotationY: 0 },
+  { id: 'env-tl-4e-south', kind: 'traffic-light', label: 'Signal · 4th Ave & South', position: { x: 68.51, z: 41.01 }, rotationY: 0 },
 ];
 
 function withCorridorScenery(targets: StreetTarget[]): StreetTarget[] {

@@ -167,6 +167,7 @@ export type RoadPathTextureKind =
   | 'road-roundabout'
   | 'road-culdesac'
   | 'road-deadend'
+  | 'asphalt-plain'
   | 'path-sidewalk'
   | 'path-bike'
   | 'path-cobble'
@@ -346,6 +347,8 @@ export function getRoadPathTexture(
     ctx.arc(w / 2, h / 2, 156, 0, Math.PI * 2);
     ctx.stroke();
     ctx.setLineDash([]);
+  } else if (kind === 'asphalt-plain') {
+    paintAsphaltBase(ctx, w, h, 10500);
   } else if (kind === 'path-sidewalk') {
     fillSpeckledBase(ctx, w, h, 0x3b, 0x43, 0x51, 10000, 52, 28, 4, 9);
     ctx.strokeStyle = 'rgba(15, 23, 42, 0.65)';
@@ -420,8 +423,11 @@ export function getRoadPathTexture(
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = kind === 'road-2lane' ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.wrapS =
+    kind === 'road-2lane' || kind === 'asphalt-plain'
+      ? THREE.RepeatWrapping
+      : THREE.ClampToEdgeWrapping;
+  tex.wrapT = kind === 'asphalt-plain' ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
   tex.anisotropy = maxAnisotropy;
   tex.needsUpdate = true;
   roadPathTextureCache.set(kind, tex);

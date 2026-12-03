@@ -105,22 +105,22 @@ export function ControlsTabPanel({
 
   return (
     <div
-      className="grid grid-cols-1 gap-4 lg:grid-cols-12"
+      className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:divide-x lg:divide-slate-800/75"
       data-keybind-capture={listeningAction ? 'true' : undefined}
     >
       {/* Left Column: Mouse Buttons & Camera Speeds */}
-      <div className="space-y-3 rounded-lg border border-slate-800/90 bg-slate-950/60 p-3 lg:col-span-5">
+      <div className="space-y-3 lg:col-span-5">
         <div className="flex items-center gap-1.5">
           <Mouse className="h-3.5 w-3.5 text-cyan-400" />
           <span className="text-xs font-semibold text-slate-200">
-            Mouse & Camera Feel
+            Mouse & Camera
           </span>
         </div>
 
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs text-slate-300">Rotate Camera</span>
-            <div className="flex items-center gap-1 rounded-md bg-slate-900 p-0.5 border border-slate-800">
+            <div className="flex items-center gap-0.5 rounded-md bg-slate-900 p-0.5">
               {MOUSE_BUTTON_OPTIONS.map((opt) => (
                 <button
                   key={opt.id}
@@ -140,7 +140,7 @@ export function ControlsTabPanel({
 
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs text-slate-300">Pan Camera</span>
-            <div className="flex items-center gap-1 rounded-md bg-slate-900 p-0.5 border border-slate-800">
+            <div className="flex items-center gap-0.5 rounded-md bg-slate-900 p-0.5">
               {MOUSE_BUTTON_OPTIONS.map((opt) => (
                 <button
                   key={opt.id}
@@ -279,16 +279,18 @@ export function ControlsTabPanel({
       </div>
 
       {/* Right Column: Rebindable Keyboard Shortcuts */}
-      <div className="flex flex-col justify-between space-y-2.5 rounded-lg border border-slate-800/90 bg-slate-950/60 p-3 lg:col-span-7">
+      <div className="flex flex-col justify-between space-y-2.5 border-t border-slate-800/75 pt-3 lg:col-span-7 lg:border-t-0 lg:pt-0 lg:pl-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
             <Keyboard className="h-3.5 w-3.5 text-amber-400" />
             <span className="text-xs font-semibold text-slate-200">
               Keyboard Bindings
             </span>
-            <span className="hidden sm:inline text-[11px] text-slate-400">
-              · {listeningAction ? 'Press any key (Esc cancels)' : 'Click a key to rebind'}
-            </span>
+            {listeningAction && (
+              <span className="text-[11px] text-cyan-300">
+                · Press any key (Esc cancels)
+              </span>
+            )}
           </div>
           <button
             type="button"
@@ -296,25 +298,23 @@ export function ControlsTabPanel({
               setListeningAction(null);
               onResetControlsConfig();
             }}
-            className="flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-300 hover:border-amber-500/50 hover:text-white whitespace-nowrap shrink-0"
+            className="flex items-center gap-1 rounded border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-300 hover:border-amber-500/50 hover:text-white whitespace-nowrap shrink-0"
             title="Restore default mouse and keyboard controls"
           >
             <RotateCcw className="h-3 w-3" />
-            <span>Reset Defaults</span>
+            <span>Reset</span>
           </button>
         </div>
 
-        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
           {KEYBIND_ROWS.map((row) => {
             const isListening = listeningAction === row.action;
             const boundCode = controlsConfig.keybinds[row.action];
             return (
               <div
                 key={row.action}
-                className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 ${
-                  isListening
-                    ? 'border-cyan-400 bg-cyan-500/15'
-                    : 'border-slate-800 bg-slate-900/75'
+                className={`flex items-center justify-between gap-2 rounded-md px-2 py-1 ${
+                  isListening ? 'bg-cyan-500/15' : 'bg-slate-900/60'
                 }`}
               >
                 <span className="text-xs text-slate-200 truncate">
@@ -325,31 +325,27 @@ export function ControlsTabPanel({
                   onClick={() =>
                     setListeningAction(isListening ? null : row.action)
                   }
-                  className={`min-w-[68px] rounded border px-2 py-0.5 text-center font-mono-tabular text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  className={`min-w-[64px] rounded border px-2 py-0.5 text-center font-mono-tabular text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
                     isListening
                       ? 'border-cyan-400 bg-cyan-400 text-slate-950'
-                      : 'border-slate-700 bg-slate-950 text-amber-300 hover:border-cyan-500/60 hover:text-white'
+                      : 'border-slate-700/80 bg-slate-950 text-amber-300 hover:border-cyan-500/60 hover:text-white'
                   }`}
                 >
-                  {isListening ? 'Press key…' : formatKeyCode(boundCode)}
+                  {isListening ? 'Press…' : formatKeyCode(boundCode)}
                 </button>
               </div>
             );
           })}
 
-          <div className="flex items-center justify-between gap-2 rounded-md border border-slate-800/70 bg-slate-900/40 px-2.5 py-1.5">
+          <div className="flex items-center justify-between gap-2 rounded-md bg-slate-900/40 px-2 py-1">
             <span className="text-xs text-slate-400 truncate">
               Cancel / Deselect
             </span>
-            <span className="min-w-[68px] rounded border border-slate-800 bg-slate-950/70 px-2 py-0.5 text-center font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap shrink-0">
+            <span className="min-w-[64px] rounded border border-slate-800/80 bg-slate-950/60 px-2 py-0.5 text-center font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap shrink-0">
               Esc
             </span>
           </div>
         </div>
-
-        <p className="text-[11px] text-slate-400">
-          Changes save automatically and apply immediately to the 3D viewport. Keys 1–9 switch fly speed (0.4×–4.0×); Arrow keys work when unbound.
-        </p>
       </div>
     </div>
   );

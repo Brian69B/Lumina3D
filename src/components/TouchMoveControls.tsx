@@ -83,10 +83,6 @@ export const TouchMoveControls = memo(function TouchMoveControls({
     [syncMovement],
   );
 
-  const posBottomClass = dockCollapsed
-    ? 'bottom-3'
-    : 'bottom-[calc(min(376px,46vh)+12px)] min-[1440px]:bottom-3';
-
   const getPadBtnClass = (dir: MoveDirection) =>
     `flex h-11 w-11 items-center justify-center rounded-lg border transition-transform touch-none select-none ${
       activeDirs.has(dir)
@@ -94,15 +90,17 @@ export const TouchMoveControls = memo(function TouchMoveControls({
         : 'border-slate-700/90 bg-slate-900/90 text-slate-200 active:scale-95'
     }`;
 
+  const verticalPosClass = dockCollapsed ? 'top-1/2' : 'top-[28%]';
+
   return (
     <>
-      {/* Left Thumb Cluster: Planar Camera Movement D-Pad */}
+      {/* Center-Left Cluster: Planar Camera Movement D-Pad */}
       <div
         role="group"
         aria-label="Touch camera movement pad"
         onContextMenu={(e) => e.preventDefault()}
         onPointerMove={(e) => e.stopPropagation()}
-        className={`pointer-events-auto absolute left-3 z-20 rounded-xl border border-slate-700/80 bg-[#0b0e17]/80 p-1.5 backdrop-blur-md shadow-2xl touch-none select-none transition-[bottom] duration-150 ${posBottomClass}`}
+        className={`pointer-events-auto absolute left-3 ${verticalPosClass} z-30 -translate-y-1/2 rounded-xl border border-slate-700/80 bg-[#0b0e17]/80 p-1.5 backdrop-blur-md shadow-2xl transition-[top] duration-200 touch-none select-none`}
       >
         <div className="grid grid-cols-3 gap-1">
           <div />
@@ -161,13 +159,13 @@ export const TouchMoveControls = memo(function TouchMoveControls({
         </div>
       </div>
 
-      {/* Right Thumb Cluster: Elevation Up / Down & Dismiss */}
+      {/* Center-Right Cluster: Elevation Up / Down & Dismiss */}
       <div
         role="group"
         aria-label="Touch camera elevation controls"
         onContextMenu={(e) => e.preventDefault()}
         onPointerMove={(e) => e.stopPropagation()}
-        className={`pointer-events-auto absolute right-3 z-20 flex flex-col items-center gap-1 rounded-xl border border-slate-700/80 bg-[#0b0e17]/80 p-1.5 backdrop-blur-md shadow-2xl touch-none select-none transition-[bottom] duration-150 ${posBottomClass}`}
+        className={`pointer-events-auto absolute right-3 ${verticalPosClass} z-30 -translate-y-1/2 flex flex-col items-center gap-1 rounded-xl border border-slate-700/80 bg-[#0b0e17]/80 p-1.5 backdrop-blur-md shadow-2xl transition-[top] duration-200 touch-none select-none`}
       >
         <div className="flex w-full items-center justify-between px-1 pb-0.5">
           <span className="text-[9px] font-semibold uppercase tracking-wider text-slate-400">

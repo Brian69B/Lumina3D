@@ -79,6 +79,7 @@ import {
   createContactShadowTexture,
   createSidewalkTexture,
   disposeCachedRoadTextures,
+  getRoadPathTexture,
   getTrafficCountdownTexture,
 } from './textures';
 import {
@@ -120,6 +121,13 @@ type VehicleParkingPhase =
   | 'parked'
   | 'reversing-out'
   | 'exiting-lot';
+
+type VehicleGasPhase =
+  | 'approaching-station'
+  | 'entering-station'
+  | 'fueling'
+  | 'reversing-out'
+  | 'exiting-station';
 
 type BuildingVisitPhase =
   | 'approaching-building'
@@ -190,6 +198,7 @@ interface AnimatedActorState {
   walkArcDist?: number;
   steerDirX?: number;
   steerDirZ?: number;
+  walkJustWrapped?: boolean;
   crossingWaypoints?: CrossingWaypoint[];
   crossingStepIdx?: number;
   crossingCurbPaused?: boolean;
@@ -223,6 +232,23 @@ interface AnimatedActorState {
   parkingLotPose?: { x: number; z: number; rotationY: number };
   parkingTripTimer?: number;
   lastParkedAt?: number;
+  gasPhase?: VehicleGasPhase;
+  gasStationId?: string;
+  gasStationBayYaw?: number;
+  gasExitLaneYaw?: number;
+  gasDwellTimer?: number;
+  gasPlannedEdges?: RoadGraphEdge[];
+  gasApproachTrimmedPoints?: Array<{ x: number; z: number }>;
+  gasOnFinalEdge?: boolean;
+  gasEntryWaypoints?: Array<{ x: number; z: number }>;
+  gasReverseWaypoints?: Array<{ x: number; z: number }>;
+  gasReverseIdx?: number;
+  gasReverseSegDist?: number;
+  gasReverseStartYaw?: number;
+  gasExitRejoinSubIdx?: number;
+  gasStationPose?: { x: number; z: number; rotationY: number; width: number; length: number };
+  gasTripTimer?: number;
+  lastRefueledAt?: number;
 }
 
 export interface SceneCallbacks {
@@ -252,6 +278,7 @@ const _quatA = new THREE.Quaternion();
 const _mat4 = new THREE.Matrix4();
 const _colorA = new THREE.Color();
 const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
+const _spherical = new THREE.Spherical();
 const _mouse = new THREE.Vector2();
 const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 const _dragHit = new THREE.Vector3();
@@ -499,11 +526,16 @@ interface WalkGraphNode {
   roadId: string;
   isCorner: boolean;
   isSidewalkPath?: boolean;
+  isPerimeter?: boolean;
+  isStraightRoad?: boolean;
+  outDirX?: number;
+  outDirZ?: number;
 }
 
 interface WalkGraphEdge {
   toNodeId: number;
   isCrosswalk: boolean;
+  isWrap?: boolean;
 }
 
 interface WalkGraph {
@@ -983,9 +1015,25 @@ function buildWalkGraph(
     roadId: string,
     isCorner = false,
     isSidewalkPath = false,
+    isStraightRoad = false,
+    outDirX?: number,
+    outDirZ?: number,
   ): number => {
     const id = nodes.length;
-    nodes.push({ id, x: wx, z: wz, roadId, isCorner, isSidewalkPath });
+    const isPerimeter =
+      Math.abs(wx) >= MAP_HALF_X - 2.0 || Math.abs(wz) >= MAP_HALF_Z - 2.0;
+    nodes.push({
+      id,
+      x: wx,
+      z: wz,
+      roadId,
+      isCorner,
+      isSidewalkPath,
+      isPerimeter,
+      isStraightRoad,
+      outDirX,
+      outDirZ,
+    });
     edges.push([]);
     return id;
   };
@@ -1005,13 +1053,28 @@ function buildWalkGraph(
     const tx = target.position.x;
     const tz = target.position.z;
     const kind = target.kind;
+    const isStraightRoad = kind === 'road-2lane' || kind === 'road-crosswalk';
     const toW = (lx: number, lz: number) => ({
       x: tx + lx * cos + lz * sin,
       z: tz - lx * sin + lz * cos,
     });
-    const addLocal = (lx: number, lz: number, isCorner = false): number => {
+    const toD = (dx: number, dz: number) => ({
+      x: dx * cos + dz * sin,
+      z: -dx * sin + dz * cos,
+    });
+    const addLocal = (
+      lx: number,
+      lz: number,
+      isCorner = false,
+      localOutX?: number,
+      localOutZ?: number,
+    ): number => {
       const p = toW(lx, lz);
-      return addNode(p.x, p.z, target.id, isCorner);
+      if (localOutX !== undefined && localOutZ !== undefined) {
+        const wOut = toD(localOutX, localOutZ);
+        return addNode(p.x, p.z, target.id, isCorner, false, isStraightRoad, wOut.x, wOut.z);
+      }
+      return addNode(p.x, p.z, target.id, isCorner, false, isStraightRoad);
     };
 
     if (kind === 'road-2lane' || kind === 'road-crosswalk') {
@@ -1024,14 +1087,14 @@ function buildWalkGraph(
       const nMid = !hiddenSet.has('north') ? addLocal(0, -5.95) : -1;
       const sMid = !hiddenSet.has('south') ? addLocal(0, 5.95) : -1;
       if (nMid >= 0) {
-        const nW = addLocal(-halfL, -5.95);
-        const nE = addLocal(halfL, -5.95);
+        const nW = addLocal(-halfL, -5.95, false, -1, 0);
+        const nE = addLocal(halfL, -5.95, false, 1, 0);
         addEdge(nW, nMid, false);
         addEdge(nMid, nE, false);
       }
       if (sMid >= 0) {
-        const sW = addLocal(-halfL, 5.95);
-        const sE = addLocal(halfL, 5.95);
+        const sW = addLocal(-halfL, 5.95, false, -1, 0);
+        const sE = addLocal(halfL, 5.95, false, 1, 0);
         addEdge(sW, sMid, false);
         addEdge(sMid, sE, false);
       }
@@ -1057,8 +1120,8 @@ function buildWalkGraph(
         corners[key] = cId;
         const sx = Math.sign(lx);
         const sz = Math.sign(lz);
-        addEdge(cId, addLocal(sx * 4.5, lz), false);
-        addEdge(cId, addLocal(lx, sz * 4.5), false);
+        addEdge(cId, addLocal(sx * 4.5, lz, false, sx, 0), false);
+        addEdge(cId, addLocal(lx, sz * 4.5, false, 0, sz), false);
       }
       if (corners.nw >= 0 && corners.ne >= 0) addEdge(corners.nw, corners.ne, true);
       if (corners.sw >= 0 && corners.se >= 0) addEdge(corners.sw, corners.se, true);
@@ -1067,21 +1130,21 @@ function buildWalkGraph(
     } else if (kind === 'road-t-junction') {
       // Sidewalks only (no unmarked crosswalks across T-junction legs)
       if (!hiddenSet.has('back')) {
-        const bW = addLocal(-4.5, -5.95);
+        const bW = addLocal(-4.5, -5.95, false, -1, 0);
         const bM = addLocal(0, -5.95, true);
-        const bE = addLocal(4.5, -5.95);
+        const bE = addLocal(4.5, -5.95, false, 1, 0);
         addEdge(bW, bM, false);
         addEdge(bM, bE, false);
       }
       if (!hiddenSet.has('sw')) {
         const swC = addLocal(-5.95, 5.95, true);
-        addEdge(swC, addLocal(-4.5, 5.95), false);
-        addEdge(swC, addLocal(-5.95, 4.5), false);
+        addEdge(swC, addLocal(-4.5, 5.95, false, -1, 0), false);
+        addEdge(swC, addLocal(-5.95, 4.5, false, 0, 1), false);
       }
       if (!hiddenSet.has('se')) {
         const seC = addLocal(5.95, 5.95, true);
-        addEdge(seC, addLocal(4.5, 5.95), false);
-        addEdge(seC, addLocal(5.95, 4.5), false);
+        addEdge(seC, addLocal(4.5, 5.95, false, 1, 0), false);
+        addEdge(seC, addLocal(5.95, 4.5, false, 0, 1), false);
       }
     } else if (kind === 'road-roundabout') {
       const armMask = entry.armMask ?? 15;
@@ -1097,8 +1160,8 @@ function buildWalkGraph(
         se: !hiddenSet.has('se') ? addLocal(7.85, 7.85, true) : -1,
       };
       if (openE) {
-        const neE = q.ne >= 0 ? addLocal(10.0, -5.95) : -1;
-        const seE = q.se >= 0 ? addLocal(10.0, 5.95) : -1;
+        const neE = q.ne >= 0 ? addLocal(10.0, -5.95, false, 1, 0) : -1;
+        const seE = q.se >= 0 ? addLocal(10.0, 5.95, false, 1, 0) : -1;
         if (neE >= 0) addEdge(q.ne, neE, false);
         if (seE >= 0) addEdge(q.se, seE, false);
       } else if (!hiddenSet.has('cap-E') && q.ne >= 0 && q.se >= 0) {
@@ -1107,8 +1170,8 @@ function buildWalkGraph(
         addEdge(capE, q.se, false);
       }
       if (openW) {
-        const nwW = q.nw >= 0 ? addLocal(-10.0, -5.95) : -1;
-        const swW = q.sw >= 0 ? addLocal(-10.0, 5.95) : -1;
+        const nwW = q.nw >= 0 ? addLocal(-10.0, -5.95, false, -1, 0) : -1;
+        const swW = q.sw >= 0 ? addLocal(-10.0, 5.95, false, -1, 0) : -1;
         if (nwW >= 0) addEdge(q.nw, nwW, false);
         if (swW >= 0) addEdge(q.sw, swW, false);
       } else if (!hiddenSet.has('cap-W') && q.nw >= 0 && q.sw >= 0) {
@@ -1117,8 +1180,8 @@ function buildWalkGraph(
         addEdge(capW, q.sw, false);
       }
       if (openN) {
-        const nwN = q.nw >= 0 ? addLocal(-5.95, -10.0) : -1;
-        const neN = q.ne >= 0 ? addLocal(5.95, -10.0) : -1;
+        const nwN = q.nw >= 0 ? addLocal(-5.95, -10.0, false, 0, -1) : -1;
+        const neN = q.ne >= 0 ? addLocal(5.95, -10.0, false, 0, -1) : -1;
         if (nwN >= 0) addEdge(q.nw, nwN, false);
         if (neN >= 0) addEdge(q.ne, neN, false);
       } else if (!hiddenSet.has('cap-N') && q.nw >= 0 && q.ne >= 0) {
@@ -1127,8 +1190,8 @@ function buildWalkGraph(
         addEdge(capN, q.ne, false);
       }
       if (openS) {
-        const swS = q.sw >= 0 ? addLocal(-5.95, 10.0) : -1;
-        const seS = q.se >= 0 ? addLocal(5.95, 10.0) : -1;
+        const swS = q.sw >= 0 ? addLocal(-5.95, 10.0, false, 0, 1) : -1;
+        const seS = q.se >= 0 ? addLocal(5.95, 10.0, false, 0, 1) : -1;
         if (swS >= 0) addEdge(q.sw, swS, false);
         if (seS >= 0) addEdge(q.se, seS, false);
       } else if (!hiddenSet.has('cap-S') && q.sw >= 0 && q.se >= 0) {
@@ -1139,9 +1202,9 @@ function buildWalkGraph(
     } else if (kind === 'road-turn-90') {
       if (!hiddenSet.has('outer')) {
         const r = 12.0;
-        const a = addLocal(-6.0 + r * Math.cos(Math.PI / 2), 6.0 - r * Math.sin(Math.PI / 2));
+        const a = addLocal(-6.0 + r * Math.cos(Math.PI / 2), 6.0 - r * Math.sin(Math.PI / 2), false, -1, 0);
         const m = addLocal(-6.0 + r * Math.cos(Math.PI / 4), 6.0 - r * Math.sin(Math.PI / 4), true);
-        const b = addLocal(-6.0 + r * Math.cos(0), 6.0 - r * Math.sin(0));
+        const b = addLocal(-6.0 + r * Math.cos(0), 6.0 - r * Math.sin(0), false, 0, 1);
         addEdge(a, m, false);
         addEdge(m, b, false);
       }
@@ -1151,19 +1214,31 @@ function buildWalkGraph(
         ['inner', 8.0],
       ] as const) {
         if (hiddenSet.has(key)) continue;
-        const a = addLocal(-4.95 + r * Math.cos(Math.PI / 2), 11.95 - r * Math.sin(Math.PI / 2));
+        const a = addLocal(
+          -4.95 + r * Math.cos(Math.PI / 2),
+          11.95 - r * Math.sin(Math.PI / 2),
+          false,
+          -1,
+          0,
+        );
         const m = addLocal(
           -4.95 + r * Math.cos(Math.PI * 0.375),
           11.95 - r * Math.sin(Math.PI * 0.375),
           true,
         );
-        const b = addLocal(-4.95 + r * Math.cos(Math.PI / 4), 11.95 - r * Math.sin(Math.PI / 4));
+        const b = addLocal(
+          -4.95 + r * Math.cos(Math.PI / 4),
+          11.95 - r * Math.sin(Math.PI / 4),
+          false,
+          Math.SQRT1_2,
+          -Math.SQRT1_2,
+        );
         addEdge(a, m, false);
         addEdge(m, b, false);
       }
     } else if (kind === 'road-deadend' && !hiddenSet.has('ring')) {
-      const nW = addLocal(-6.0, -5.95);
-      const sW = addLocal(-6.0, 5.95);
+      const nW = addLocal(-6.0, -5.95, false, -1, 0);
+      const sW = addLocal(-6.0, 5.95, false, -1, 0);
       const nArc = addLocal(2.0, -7.2);
       const eArc = addLocal(7.4, 0, true);
       const sArc = addLocal(2.0, 7.2);
@@ -1203,8 +1278,59 @@ function buildWalkGraph(
       if (Math.hypot(a.x - b.x, a.z - b.z) > stitchDist) continue;
       const mx = (a.x + b.x) * 0.5;
       const mz = (a.z + b.z) * 0.5;
-      if (isPointInsideAnyRoadway(mx, mz, roadEntries)) continue;
+      if (isPointInsideModularRoadway(mx, mz, roadEntries)) continue;
       addEdge(a.id, b.id, false);
+    }
+  }
+
+  // Pair open street-end sidewalk terminals so pedestrians teleport smoothly to the opposite end of the street
+  const openTerminals = nodes.filter(
+    (n) =>
+      !n.isSidewalkPath &&
+      n.outDirX !== undefined &&
+      n.outDirZ !== undefined &&
+      edges[n.id].length === 1 &&
+      !edges[n.id][0].isCrosswalk,
+  );
+  for (const nA of openTerminals) {
+    const outAX = nA.outDirX!;
+    const outAZ = nA.outDirZ!;
+    let bestWrap: WalkGraphNode | null = null;
+    let bestPerpDist = Infinity;
+    let bestSpanDist = -Infinity;
+
+    for (const nB of openTerminals) {
+      if (nB.id === nA.id) continue;
+      const bothPerimeter = Boolean(nA.isPerimeter && nB.isPerimeter);
+      const bothStraight = Boolean(nA.isStraightRoad && nB.isStraightRoad);
+      if (!bothPerimeter && !bothStraight) continue;
+      const outBX = nB.outDirX!;
+      const outBZ = nB.outDirZ!;
+      // Matching travel direction across the corridor (nB outward points opposite to nA outward)
+      if (outAX * -outBX + outAZ * -outBZ < 0.85) continue;
+      const dx = nB.x - nA.x;
+      const dz = nB.z - nA.z;
+      const fwd = dx * outAX + dz * outAZ;
+      if (fwd > -14) continue;
+      const perp = Math.abs(dx * -outAZ + dz * outAX);
+      const span = -fwd;
+      if (
+        perp <= 2.2 &&
+        (perp + 0.45 < bestPerpDist ||
+          (Math.abs(perp - bestPerpDist) <= 0.45 && span > bestSpanDist))
+      ) {
+        bestPerpDist = perp;
+        bestSpanDist = span;
+        bestWrap = nB;
+      }
+    }
+
+    if (bestWrap && !edges[nA.id].some((e) => e.toNodeId === bestWrap!.id)) {
+      edges[nA.id].push({
+        toNodeId: bestWrap.id,
+        isCrosswalk: false,
+        isWrap: true,
+      });
     }
   }
 
@@ -1575,7 +1701,23 @@ function isPointInsideTargetSidewalkLocal(
   return !hiddenSet || !hiddenSet.has(partKey);
 }
 
-function isPointInsideAnyRoadway(
+interface RoadConnectorEntry {
+  ownerId: string;
+  kind: 'parking-driveway' | 'gas-station-driveway';
+  startX: number;
+  startZ: number;
+  endX: number;
+  endZ: number;
+  dirX: number;
+  dirZ: number;
+  perpX: number;
+  perpZ: number;
+  halfWidth: number;
+  length: number;
+  corners: Array<{ x: number; z: number }>;
+}
+
+function isPointInsideModularRoadway(
   wx: number,
   wz: number,
   roadEntries: RoadSpatialEntry[],
@@ -1601,7 +1743,7 @@ function isPointInsideAnyRoadway(
   return false;
 }
 
-function isPointInsideAnyParkingDriveway(
+function isPointInsideParkingLotPad(
   wx: number,
   wz: number,
   targets: StreetTarget[],
@@ -1616,10 +1758,45 @@ function isPointInsideAnyParkingDriveway(
     const sin = Math.sin(t.rotationY);
     const lx = dx * cos - dz * sin;
     const lz = dx * sin + dz * cos;
+    if (Math.abs(lx) <= 6.38 && lz >= -4.68 && lz <= 4.68) {
+      return true;
+    }
     if (Math.abs(lx) <= 2.12 && lz >= 4.45 && lz <= 8.0) {
       return true;
     }
   }
+  return false;
+}
+
+function isPointInsideRoadConnector(
+  wx: number,
+  wz: number,
+  connectors: RoadConnectorEntry[],
+): boolean {
+  for (let i = 0; i < connectors.length; i++) {
+    const c = connectors[i];
+    const dx = wx - c.startX;
+    const dz = wz - c.startZ;
+    const along = dx * c.dirX + dz * c.dirZ;
+    if (along < -0.05 || along > c.length + 0.05) continue;
+    const across = Math.abs(dx * c.perpX + dz * c.perpZ);
+    if (across <= c.halfWidth + 0.06) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isPointInsideAnyRoadway(
+  wx: number,
+  wz: number,
+  roadEntries: RoadSpatialEntry[],
+  targets: StreetTarget[] = [],
+  connectors: RoadConnectorEntry[] = [],
+): boolean {
+  if (isPointInsideModularRoadway(wx, wz, roadEntries)) return true;
+  if (targets.length > 0 && isPointInsideParkingLotPad(wx, wz, targets)) return true;
+  if (connectors.length > 0 && isPointInsideRoadConnector(wx, wz, connectors)) return true;
   return false;
 }
 
@@ -1702,7 +1879,7 @@ function getBuildingDoorWorldAnchors(t: StreetTarget): BuildingDoorWorldAnchor[]
       raw.push([1.05, 2.2, 0, 1, 1.04]);
       break;
     case 'building-gas-station':
-      raw.push([0.9, -0.4, 0, 1, 1.1]);
+      raw.push([1.35, -1.22, 0, 1, 1.25]);
       break;
     case 'building-library':
       raw.push([0, 2.49, 0, 1, 2.1]);
@@ -1828,8 +2005,12 @@ export class StreetSimulatorScene {
   private curbMat: THREE.MeshStandardMaterial;
   private sidewalkMat: THREE.MeshStandardMaterial;
   private selectedSidewalkMat: THREE.MeshStandardMaterial;
+  private gasStationRoadMat: THREE.MeshStandardMaterial;
   private sidewalkGroup = new THREE.Group();
   private sidewalkMeshes: THREE.Mesh[] = [];
+  private gasStationConnectorMesh: THREE.Mesh | null = null;
+  private gasStationConnectorCurbMesh: THREE.Mesh | null = null;
+  private roadConnectorEntries: RoadConnectorEntry[] = [];
   private doorConnectorMesh: THREE.Mesh | null = null;
   private doorConnectorBoxes: Array<{
     ox: number;
@@ -1944,6 +2125,8 @@ export class StreetSimulatorScene {
   private pendingSidewalkClick: SelectedSidewalkInfo | null = null;
   private draggingTargetId: string | null = null;
   private draggingFixtureId: string | null = null;
+  private targetDragActivated = false;
+  private targetDragStartClient = { x: 0, y: 0 };
   private pointerDownHitPickable = false;
   private dragOffset = new THREE.Vector2();
   private lastHoverProbeTime = 0;
@@ -1991,6 +2174,12 @@ export class StreetSimulatorScene {
   private isTouchRotating = false;
   private lastTouchRotateMid = { x: 0, y: 0 };
   private suppressTouchUntilZero = false;
+  private touchHoldTimer: number | null = null;
+  private touchHoldPointerId: number | null = null;
+  private touchDownClient = { x: 0, y: 0 };
+  private lastTouchDragPos = { x: 0, y: 0 };
+  private touchDraggingCamera = false;
+  private touchHoldTriggered = false;
 
   constructor(container: HTMLElement, callbacks: SceneCallbacks) {
     this.container = container;
@@ -2015,6 +2204,8 @@ export class StreetSimulatorScene {
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
+    this.renderer.domElement.style.touchAction = 'none';
+    this.renderer.domElement.style.userSelect = 'none';
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
@@ -2106,9 +2297,19 @@ export class StreetSimulatorScene {
       roughness: 0.84,
       metalness: 0.04,
     });
+    this.gasStationRoadMat = new THREE.MeshStandardMaterial({
+      map: getRoadPathTexture('asphalt-plain', maxAniso),
+      color: 0xffffff,
+      roughness: 0.84,
+      metalness: 0.04,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
     attachLuxOverlayToMaterial(this.curbMat, this.luxOverlayState);
     attachLuxOverlayToMaterial(this.sidewalkMat, this.luxOverlayState);
     attachLuxOverlayToMaterial(this.selectedSidewalkMat, this.luxOverlayState);
+    attachLuxOverlayToMaterial(this.gasStationRoadMat, this.luxOverlayState);
 
     this.buildStreetEnvironment();
     this.buildWeatherAtmosphereSystems();
@@ -2527,8 +2728,17 @@ export class StreetSimulatorScene {
           cellCenterZ[cIdx] = cz;
 
           if (Math.abs(cx) > MAP_HALF_X + 1.5 || Math.abs(cz) > MAP_HALF_Z + 1.5) continue;
-          if (isPointInsideAnyRoadway(cx, cz, roadEntries)) continue;
-          if (isPointInsideAnyParkingDriveway(cx, cz, allTargets)) continue;
+          if (
+            isPointInsideAnyRoadway(
+              cx,
+              cz,
+              roadEntries,
+              allTargets,
+              this.roadConnectorEntries,
+            )
+          ) {
+            continue;
+          }
           if (isClaimedEarlier(cx, cz)) continue;
           active[cIdx] = 1;
           sumX += cx;
@@ -2605,6 +2815,7 @@ export class StreetSimulatorScene {
     }
     this.sidewalkMeshes = [];
     this.modularRoadEntries = roadEntries;
+    this.rebuildRoadConnectors(roadEntries, targets);
     this.roundaboutEntries = [];
     this.intersectionEntries = [];
     this.crosswalkEntries = [];
@@ -2831,18 +3042,18 @@ export class StreetSimulatorScene {
         const openW = (armMask & 4) !== 0;
         const openS = (armMask & 8) !== 0;
 
-        const aMin = Math.atan2(4.74, 10.0);
-        const aMax = Math.atan2(10.0, 4.74);
-        const thetas = mergeSortedAngles(aMin, aMax, 14, [
-          Math.atan2(4.74, 9.85),
-          Math.atan2(7.24, 10.0),
-          Math.atan2(10.0, 7.24),
-          Math.atan2(9.85, 4.74),
-        ]);
         for (const sx of [-1, 1]) {
           for (const sz of [-1, 1]) {
             const openX = sx > 0 ? openE : openW;
             const openZ = sz > 0 ? openS : openN;
+            const aMin = openX ? Math.atan2(4.74, 10.0) : Math.asin(4.74 / 12.35);
+            const aMax = openZ ? Math.atan2(10.0, 4.74) : Math.acos(4.74 / 12.35);
+            const thetas = mergeSortedAngles(aMin, aMax, 24, [
+              Math.asin(4.74 / 9.85),
+              Math.atan2(7.24, 10.0),
+              Math.atan2(10.0, 7.24),
+              Math.acos(4.74 / 9.85),
+            ]);
             const partKey = `${sz < 0 ? 'n' : 's'}${sx < 0 ? 'w' : 'e'}`;
             emitSidewalkPart(entry, idx, partKey, [
               {
@@ -2871,7 +3082,7 @@ export class StreetSimulatorScene {
           if ((armMask & bit) !== 0) continue;
           emitSidewalkPart(entry, idx, capName, [
             {
-              uVals: lin(-4.74, 4.74, 14),
+              uVals: lin(-4.74, 4.74, 20),
               vVals: lin(0, 1, 4),
               localPoint: (v, t) => {
                 const uIn = Math.sqrt(9.85 * 9.85 - v * v);
@@ -2917,8 +3128,483 @@ export class StreetSimulatorScene {
     this.refreshGroundPickMeshes();
   }
 
+  private rebuildRoadConnectors(
+    roadEntries: RoadSpatialEntry[],
+    targets: StreetTarget[],
+  ): void {
+    if (this.gasStationConnectorMesh) {
+      this.scene.remove(this.gasStationConnectorMesh);
+      this.gasStationConnectorMesh.geometry.dispose();
+      this.gasStationConnectorMesh = null;
+    }
+    if (this.gasStationConnectorCurbMesh) {
+      this.scene.remove(this.gasStationConnectorCurbMesh);
+      this.gasStationConnectorCurbMesh.geometry.dispose();
+      this.gasStationConnectorCurbMesh = null;
+    }
+
+    const nextConnectors: RoadConnectorEntry[] = [];
+
+    for (const lot of targets) {
+      if (lot.kind !== 'parking-lot') continue;
+      const sinL = Math.sin(lot.rotationY);
+      const cosL = Math.cos(lot.rotationY);
+      const start = this.toLotWorld(lot, 0, 4.5);
+      const end = this.toLotWorld(lot, 0, 7.7);
+      nextConnectors.push({
+        ownerId: lot.id,
+        kind: 'parking-driveway',
+        startX: start.x,
+        startZ: start.z,
+        endX: end.x,
+        endZ: end.z,
+        dirX: sinL,
+        dirZ: cosL,
+        perpX: cosL,
+        perpZ: -sinL,
+        halfWidth: 2.06,
+        length: 3.2,
+        corners: [
+          this.toLotWorld(lot, -2.06, 4.5),
+          this.toLotWorld(lot, 2.06, 4.5),
+          this.toLotWorld(lot, 2.06, 7.7),
+          this.toLotWorld(lot, -2.06, 7.7),
+        ],
+      });
+    }
+
+    const gasStations = targets.filter((t) => t.kind === 'building-gas-station');
+    if (gasStations.length > 0 && roadEntries.length > 0) {
+      const solidObstacles: Array<{
+        id: string;
+        x: number;
+        z: number;
+        cos: number;
+        sin: number;
+        hw: number;
+        hl: number;
+        maxRSq: number;
+      }> = [];
+      for (const obTarget of targets) {
+        if (obTarget.motion || isRoadOrPathKind(obTarget.kind) || obTarget.kind === 'traffic-light') {
+          continue;
+        }
+        const dims = BUILDING_DEFAULT_DIMENSIONS[obTarget.kind];
+        if (!dims) continue;
+        const hw = (obTarget.width ?? dims.width) * 0.5 - 0.05;
+        const hl = (obTarget.length ?? dims.length) * 0.5 - 0.05;
+        solidObstacles.push({
+          id: obTarget.id,
+          x: obTarget.position.x,
+          z: obTarget.position.z,
+          cos: Math.cos(obTarget.rotationY),
+          sin: Math.sin(obTarget.rotationY),
+          hw: Math.max(0.2, hw),
+          hl: Math.max(0.2, hl),
+          maxRSq: (hw + 0.6) * (hw + 0.6) + (hl + 0.6) * (hl + 0.6),
+        });
+      }
+
+      const isObstructed = (wx: number, wz: number, ownerId: string): boolean => {
+        if (Math.abs(wx) > MAP_HALF_X + 1.2 || Math.abs(wz) > MAP_HALF_Z + 1.2) return true;
+        if (isPointInsideParkingLotPad(wx, wz, targets)) return true;
+        for (let i = 0; i < solidObstacles.length; i++) {
+          const ob = solidObstacles[i];
+          if (ob.id === ownerId) continue;
+          const dx = wx - ob.x;
+          const dz = wz - ob.z;
+          if (dx * dx + dz * dz > ob.maxRSq) continue;
+          const lx = dx * ob.cos - dz * ob.sin;
+          const lz = dx * ob.sin + dz * ob.cos;
+          if (Math.abs(lx) < ob.hw && Math.abs(lz) < ob.hl) return true;
+        }
+        return false;
+      };
+
+      const roadPositions: number[] = [];
+      const roadNormals: number[] = [];
+      const roadUvs: number[] = [];
+      const roadIndices: number[] = [];
+
+      const curbPositions: number[] = [];
+      const curbNormals: number[] = [];
+      const curbIndices: number[] = [];
+
+      const pushQuad = (
+        posArr: number[],
+        normArr: number[],
+        idxArr: number[],
+        x0: number,
+        y0: number,
+        z0: number,
+        x1: number,
+        y1: number,
+        z1: number,
+        x2: number,
+        y2: number,
+        z2: number,
+        x3: number,
+        y3: number,
+        z3: number,
+        nx: number,
+        ny: number,
+        nz: number,
+        uvArr?: number[],
+      ) => {
+        const base = posArr.length / 3;
+        posArr.push(x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3);
+        for (let k = 0; k < 4; k++) normArr.push(nx, ny, nz);
+        if (uvArr) {
+          uvArr.push(
+            x0 / 9.0, z0 / 9.0,
+            x1 / 9.0, z1 / 9.0,
+            x2 / 9.0, z2 / 9.0,
+            x3 / 9.0, z3 / 9.0,
+          );
+        }
+        const ax = x1 - x0;
+        const ay = y1 - y0;
+        const az = z1 - z0;
+        const bx = x2 - x0;
+        const by = y2 - y0;
+        const bz = z2 - z0;
+        const cx = ay * bz - az * by;
+        const cy = az * bx - ax * bz;
+        const cz = ax * by - ay * bx;
+        if (cx * nx + cy * ny + cz * nz >= 0) {
+          idxArr.push(base, base + 1, base + 2, base, base + 2, base + 3);
+        } else {
+          idxArr.push(base, base + 2, base + 1, base, base + 3, base + 2);
+        }
+      };
+
+      const pushBox = (
+        cx: number,
+        cy: number,
+        cz: number,
+        dirX: number,
+        dirZ: number,
+        perpX: number,
+        perpZ: number,
+        halfW: number,
+        halfH: number,
+        halfL: number,
+      ) => {
+        const pt = (u: number, v: number, y: number): [number, number, number] => [
+          cx + dirX * v + perpX * u,
+          cy + y,
+          cz + dirZ * v + perpZ * u,
+        ];
+        const p001 = pt(-halfW, -halfL, halfH);
+        const p101 = pt(halfW, -halfL, halfH);
+        const p111 = pt(halfW, halfL, halfH);
+        const p011 = pt(-halfW, halfL, halfH);
+        const p000 = pt(-halfW, -halfL, -halfH);
+        const p100 = pt(halfW, -halfL, -halfH);
+        const p110 = pt(halfW, halfL, -halfH);
+        const p010 = pt(-halfW, halfL, -halfH);
+
+        pushQuad(
+          curbPositions, curbNormals, curbIndices,
+          p001[0], p001[1], p001[2],
+          p101[0], p101[1], p101[2],
+          p111[0], p111[1], p111[2],
+          p011[0], p011[1], p011[2],
+          0, 1, 0,
+        );
+        pushQuad(
+          curbPositions, curbNormals, curbIndices,
+          p000[0], p000[1], p000[2],
+          p001[0], p001[1], p001[2],
+          p011[0], p011[1], p011[2],
+          p010[0], p010[1], p010[2],
+          -perpX, 0, -perpZ,
+        );
+        pushQuad(
+          curbPositions, curbNormals, curbIndices,
+          p100[0], p100[1], p100[2],
+          p110[0], p110[1], p110[2],
+          p111[0], p111[1], p111[2],
+          p101[0], p101[1], p101[2],
+          perpX, 0, perpZ,
+        );
+        pushQuad(
+          curbPositions, curbNormals, curbIndices,
+          p000[0], p000[1], p000[2],
+          p100[0], p100[1], p100[2],
+          p101[0], p101[1], p101[2],
+          p001[0], p001[1], p001[2],
+          -dirX, 0, -dirZ,
+        );
+        pushQuad(
+          curbPositions, curbNormals, curbIndices,
+          p010[0], p010[1], p010[2],
+          p011[0], p011[1], p011[2],
+          p111[0], p111[1], p111[2],
+          p110[0], p110[1], p110[2],
+          dirX, 0, dirZ,
+        );
+      };
+
+      const MAX_DRIVEWAY_DIST = 12.0;
+      const RAY_STEP = 0.2;
+
+      for (const station of gasStations) {
+        const w = station.width ?? 11.4;
+        const l = station.length ?? 7.8;
+        const h = station.height ?? 5.0;
+        const halfW = w * 0.5;
+        const halfL = l * 0.5;
+        const cosR = Math.cos(station.rotationY);
+        const sinR = Math.sin(station.rotationY);
+        const toWorld = (lx: number, lz: number) => ({
+          x: station.position.x + lx * cosR + lz * sinR,
+          z: station.position.z - lx * sinR + lz * cosR,
+        });
+
+        // Prefer the open front pump apron (+Z), fall back to side/rear if placed perpendicular/reversed
+        const candidateEdges: Array<{
+          ox: number;
+          oz: number;
+          dirX: number;
+          dirZ: number;
+          perpX: number;
+          perpZ: number;
+          connHalfW: number;
+        }> = [
+          {
+            ...(() => {
+              const p = toWorld(0, halfL);
+              return { ox: p.x, oz: p.z };
+            })(),
+            dirX: sinR,
+            dirZ: cosR,
+            perpX: cosR,
+            perpZ: -sinR,
+            connHalfW: clamp(w * 0.34, 2.2, 3.2),
+          },
+          {
+            ...(() => {
+              const p = toWorld(halfW, 0);
+              return { ox: p.x, oz: p.z };
+            })(),
+            dirX: cosR,
+            dirZ: -sinR,
+            perpX: -sinR,
+            perpZ: -cosR,
+            connHalfW: clamp(l * 0.3, 1.95, 2.6),
+          },
+          {
+            ...(() => {
+              const p = toWorld(-halfW, 0);
+              return { ox: p.x, oz: p.z };
+            })(),
+            dirX: -cosR,
+            dirZ: sinR,
+            perpX: sinR,
+            perpZ: cosR,
+            connHalfW: clamp(l * 0.3, 1.95, 2.6),
+          },
+          {
+            ...(() => {
+              const p = toWorld(0, -halfL);
+              return { ox: p.x, oz: p.z };
+            })(),
+            dirX: -sinR,
+            dirZ: -cosR,
+            perpX: -cosR,
+            perpZ: sinR,
+            connHalfW: clamp(w * 0.34, 2.2, 3.2),
+          },
+        ];
+
+        let chosen: {
+          edge: (typeof candidateEdges)[number];
+          hitDist: number;
+        } | null = null;
+
+        for (let cIdx = 0; cIdx < candidateEdges.length; cIdx++) {
+          const edge = candidateEdges[cIdx];
+          let hitDist = -1;
+          let obstructed = false;
+          for (let d = RAY_STEP; d <= MAX_DRIVEWAY_DIST; d += RAY_STEP) {
+            const px = edge.ox + edge.dirX * d;
+            const pz = edge.oz + edge.dirZ * d;
+            if (isPointInsideModularRoadway(px, pz, roadEntries)) {
+              let lo = Math.max(0, d - RAY_STEP);
+              let hi = d;
+              for (let it = 0; it < 6; it++) {
+                const mid = (lo + hi) * 0.5;
+                if (
+                  isPointInsideModularRoadway(
+                    edge.ox + edge.dirX * mid,
+                    edge.oz + edge.dirZ * mid,
+                    roadEntries,
+                  )
+                ) {
+                  hi = mid;
+                } else {
+                  lo = mid;
+                }
+              }
+              hitDist = hi;
+              break;
+            }
+            if (d > 0.35) {
+              for (const u of [0, -edge.connHalfW * 0.65, edge.connHalfW * 0.65]) {
+                if (isObstructed(px + edge.perpX * u, pz + edge.perpZ * u, station.id)) {
+                  obstructed = true;
+                  break;
+                }
+              }
+              if (obstructed) break;
+            }
+          }
+          if (!obstructed && hitDist >= 0.1) {
+            if (cIdx === 0) {
+              chosen = { edge, hitDist };
+              break;
+            }
+            if (!chosen || hitDist < chosen.hitDist) {
+              chosen = { edge, hitDist };
+            }
+          }
+        }
+
+        if (!chosen) continue;
+
+        const { edge, hitDist } = chosen;
+        const startShift = -0.06;
+        const endDist = hitDist + 0.04;
+        const startX = edge.ox + edge.dirX * startShift;
+        const startZ = edge.oz + edge.dirZ * startShift;
+        const endX = edge.ox + edge.dirX * endDist;
+        const endZ = edge.oz + edge.dirZ * endDist;
+        const connLen = endDist - startShift;
+        const hw = edge.connHalfW;
+
+        nextConnectors.push({
+          ownerId: station.id,
+          kind: 'gas-station-driveway',
+          startX,
+          startZ,
+          endX,
+          endZ,
+          dirX: edge.dirX,
+          dirZ: edge.dirZ,
+          perpX: edge.perpX,
+          perpZ: edge.perpZ,
+          halfWidth: hw,
+          length: connLen,
+          corners: [
+            { x: startX - edge.perpX * hw, z: startZ - edge.perpZ * hw },
+            { x: startX + edge.perpX * hw, z: startZ + edge.perpZ * hw },
+            { x: endX + edge.perpX * hw, z: endZ + edge.perpZ * hw },
+            { x: endX - edge.perpX * hw, z: endZ - edge.perpZ * hw },
+          ],
+        });
+
+        // Join flush onto the asphalt pump forecourt (or gently ramp from rear plinth if attached behind)
+        const roadY = 0.014;
+        const padLipY =
+          edge === candidateEdges[3] ? clamp(0.175 * (h / 5.0), 0.04, 0.24) : 0.015;
+        const rampEndDist = Math.min(0.42, endDist * 0.45);
+        const rStartX = startX;
+        const rStartZ = startZ;
+        const rMidX = edge.ox + edge.dirX * rampEndDist;
+        const rMidZ = edge.oz + edge.dirZ * rampEndDist;
+
+        // Extend asphalt slightly under flanking curbs & carved sidewalk edges so no dark terrain slit appears
+        const asphaltHw = hw + 0.36;
+        pushQuad(
+          roadPositions, roadNormals, roadIndices,
+          rStartX - edge.perpX * asphaltHw, padLipY, rStartZ - edge.perpZ * asphaltHw,
+          rStartX + edge.perpX * asphaltHw, padLipY, rStartZ + edge.perpZ * asphaltHw,
+          rMidX + edge.perpX * asphaltHw, roadY, rMidZ + edge.perpZ * asphaltHw,
+          rMidX - edge.perpX * asphaltHw, roadY, rMidZ - edge.perpZ * asphaltHw,
+          0, 1, 0,
+          roadUvs,
+        );
+        pushQuad(
+          roadPositions, roadNormals, roadIndices,
+          rMidX - edge.perpX * asphaltHw, roadY, rMidZ - edge.perpZ * asphaltHw,
+          rMidX + edge.perpX * asphaltHw, roadY, rMidZ + edge.perpZ * asphaltHw,
+          endX + edge.perpX * asphaltHw, roadY, endZ + edge.perpZ * asphaltHw,
+          endX - edge.perpX * asphaltHw, roadY, endZ - edge.perpZ * asphaltHw,
+          0, 1, 0,
+          roadUvs,
+        );
+
+        const curbStart = 0.0;
+        const curbEnd = Math.max(0.25, hitDist - 0.14);
+        const curbLen = curbEnd - curbStart;
+        if (curbLen > 0.2) {
+          const curbMidDist = (curbStart + curbEnd) * 0.5;
+          const curbCenterX = edge.ox + edge.dirX * curbMidDist;
+          const curbCenterZ = edge.oz + edge.dirZ * curbMidDist;
+          for (const side of [-1, 1]) {
+            const lat = side * (hw + 0.14);
+            pushBox(
+              curbCenterX + edge.perpX * lat,
+              0.061,
+              curbCenterZ + edge.perpZ * lat,
+              edge.dirX,
+              edge.dirZ,
+              edge.perpX,
+              edge.perpZ,
+              0.16,
+              0.061,
+              curbLen * 0.5,
+            );
+          }
+        }
+      }
+
+      if (roadIndices.length > 0) {
+        const roadGeo = new THREE.BufferGeometry();
+        roadGeo.setAttribute('position', new THREE.Float32BufferAttribute(roadPositions, 3));
+        roadGeo.setAttribute('normal', new THREE.Float32BufferAttribute(roadNormals, 3));
+        roadGeo.setAttribute('uv', new THREE.Float32BufferAttribute(roadUvs, 2));
+        roadGeo.setIndex(roadIndices);
+        roadGeo.computeVertexNormals();
+        roadGeo.computeBoundingSphere();
+        const mesh = new THREE.Mesh(roadGeo, this.gasStationRoadMat);
+        mesh.receiveShadow = true;
+        this.scene.add(mesh);
+        this.gasStationConnectorMesh = mesh;
+      }
+
+      if (curbIndices.length > 0) {
+        const curbGeo = new THREE.BufferGeometry();
+        curbGeo.setAttribute('position', new THREE.Float32BufferAttribute(curbPositions, 3));
+        curbGeo.setAttribute('normal', new THREE.Float32BufferAttribute(curbNormals, 3));
+        curbGeo.setIndex(curbIndices);
+        curbGeo.computeBoundingSphere();
+        const mesh = new THREE.Mesh(curbGeo, this.curbMat);
+        mesh.receiveShadow = true;
+        this.scene.add(mesh);
+        this.gasStationConnectorCurbMesh = mesh;
+      }
+    }
+
+    this.roadConnectorEntries = nextConnectors;
+  }
+
+  private isPointInsideAnyRoadOrConnector(wx: number, wz: number): boolean {
+    return isPointInsideAnyRoadway(
+      wx,
+      wz,
+      this.modularRoadEntries,
+      this.currentTargets,
+      this.roadConnectorEntries,
+    );
+  }
+
   private refreshGroundPickMeshes(): void {
     const next: THREE.Object3D[] = [...this.baseGroundMeshes, ...this.sidewalkMeshes];
+    if (this.gasStationConnectorMesh) {
+      next.push(this.gasStationConnectorMesh);
+    }
     if (this.doorConnectorMesh) {
       next.push(this.doorConnectorMesh);
     }
@@ -2994,8 +3680,9 @@ export class StreetSimulatorScene {
       checkPointObs: boolean,
     ): boolean => {
       if (Math.abs(wx) > MAP_HALF_X + 1.2 || Math.abs(wz) > MAP_HALF_Z + 1.2) return true;
-      if (isPointInsideAnyRoadway(wx, wz, roadEntries)) return true;
-      if (isPointInsideAnyParkingDriveway(wx, wz, targets)) return true;
+      if (isPointInsideAnyRoadway(wx, wz, roadEntries, targets, this.roadConnectorEntries)) {
+        return true;
+      }
       if (checkBuildings) {
         for (let i = 0; i < solidObstacles.length; i++) {
           const ob = solidObstacles[i];
@@ -3123,7 +3810,7 @@ export class StreetSimulatorScene {
         for (const u of [0.25, 0.5, 0.75]) {
           const mx = sidewalkX + (n.x - sidewalkX) * u;
           const mz = sidewalkZ + (n.z - sidewalkZ) * u;
-          if (isPointInsideAnyRoadway(mx, mz, roadEntries)) {
+          if (isPointInsideAnyRoadway(mx, mz, roadEntries, targets, this.roadConnectorEntries)) {
             roadPen = 80;
             break;
           }
@@ -3169,7 +3856,7 @@ export class StreetSimulatorScene {
     };
 
     for (const target of targets) {
-      if (!isBuildingKind(target.kind)) continue;
+      if (!isBuildingKind(target.kind) || target.kind === 'building-gas-station') continue;
       const anchors = getBuildingDoorWorldAnchors(target);
       for (const anchor of anchors) {
         const tx = -anchor.nz;
@@ -3225,8 +3912,7 @@ export class StreetSimulatorScene {
               const sx = cx + tx * vOff;
               const sz = cz + tz * vOff;
               if (
-                isPointInsideAnyRoadway(sx, sz, roadEntries) ||
-                isPointInsideAnyParkingDriveway(sx, sz, targets)
+                isPointInsideAnyRoadway(sx, sz, roadEntries, targets, this.roadConnectorEntries)
               ) {
                 obstructed = true;
                 break;
@@ -3307,8 +3993,8 @@ export class StreetSimulatorScene {
         const endQx = anchor.wx + tx * vVals[LATERAL_SUBDIVS] + anchor.nx * dEnds[LATERAL_SUBDIVS];
         const endQz = anchor.wz + tz * vVals[LATERAL_SUBDIVS] + anchor.nz * dEnds[LATERAL_SUBDIVS];
         if (
-          isPointInsideAnyRoadway(endPx, endPz, roadEntries) ||
-          isPointInsideAnyRoadway(endQx, endQz, roadEntries)
+          isPointInsideAnyRoadway(endPx, endPz, roadEntries, targets, this.roadConnectorEntries) ||
+          isPointInsideAnyRoadway(endQx, endQz, roadEntries, targets, this.roadConnectorEntries)
         ) {
           continue;
         }
@@ -3427,6 +4113,7 @@ export class StreetSimulatorScene {
   }
 
   private unbindEvents(): void {
+    this.clearTouchHoldTimer();
     const dom = this.renderer.domElement;
     dom.removeEventListener('pointerdown', this.onPointerDown, { capture: true });
     dom.removeEventListener('wheel', this.onCanvasWheel);
@@ -3584,8 +4271,15 @@ export class StreetSimulatorScene {
     this.touchMoveInput.forward = 0;
     this.touchMoveInput.right = 0;
     this.touchMoveInput.up = 0;
+    this.clearTouchHoldTimer();
     this.activeTouchPointers.clear();
+    this.draggingTargetId = null;
+    this.draggingFixtureId = null;
     this.draggingPointerId = null;
+    this.targetDragActivated = false;
+    this.touchHoldPointerId = null;
+    this.touchDraggingCamera = false;
+    this.touchHoldTriggered = false;
     this.isTouchRotating = false;
     this.suppressTouchUntilZero = false;
     this.isFreeLooking = false;
@@ -3862,9 +4556,55 @@ export class StreetSimulatorScene {
       };
     }
 
+    if (kind === 'traffic-light') {
+      const snapped = this.snapTrafficLightPosition(pt.x, pt.z, rotationY);
+      return {
+        x: snapped.x,
+        y: this.getGroundPlacementHeight(snapped.x, snapped.z, kind),
+        z: snapped.z,
+      };
+    }
+
     const sx = clamp(this.snapCoordinate(pt.x), -MAP_HALF_X, MAP_HALF_X);
     const sz = clamp(this.snapCoordinate(pt.z), -MAP_HALF_Z, MAP_HALF_Z);
     return { x: sx, y: this.getGroundPlacementHeight(sx, sz, kind), z: sz };
+  }
+
+  private snapTrafficLightPosition(
+    rawX: number,
+    rawZ: number,
+    rotationY: number,
+  ): { x: number; z: number } {
+    const cosR = Math.cos(rotationY);
+    const sinR = Math.sin(rotationY);
+    const offX = 5.01 * cosR + 5.01 * sinR;
+    const offZ = -5.01 * sinR + 5.01 * cosR;
+    let bestDist = 3.5;
+    let bestX = rawX;
+    let bestZ = rawZ;
+
+    for (const target of this.currentTargets) {
+      if (target.kind !== 'road-intersection') continue;
+      const sx = target.position.x + offX;
+      const sz = target.position.z + offZ;
+      const d = Math.hypot(rawX - sx, rawZ - sz);
+      if (d <= bestDist) {
+        bestDist = d;
+        bestX = sx;
+        bestZ = sz;
+      }
+    }
+
+    if (bestDist < 3.5) {
+      return {
+        x: clamp(Math.round(bestX * 100) / 100, -MAP_HALF_X, MAP_HALF_X),
+        z: clamp(Math.round(bestZ * 100) / 100, -MAP_HALF_Z, MAP_HALF_Z),
+      };
+    }
+    return {
+      x: clamp(this.snapCoordinate(rawX), -MAP_HALF_X, MAP_HALF_X),
+      z: clamp(this.snapCoordinate(rawZ), -MAP_HALF_Z, MAP_HALF_Z),
+    };
   }
 
   public previewBuilderDragAt(
@@ -3918,8 +4658,7 @@ export class StreetSimulatorScene {
   }
 
   private isPointOnAnySidewalk(x: number, z: number, includeDoorConnectors = true): boolean {
-    if (isPointInsideAnyRoadway(x, z, this.modularRoadEntries)) return false;
-    if (isPointInsideAnyParkingDriveway(x, z, this.currentTargets)) return false;
+    if (this.isPointInsideAnyRoadOrConnector(x, z)) return false;
     for (let i = 0; i < this.modularRoadEntries.length; i++) {
       const entry = this.modularRoadEntries[i];
       const dx = x - entry.target.position.x;
@@ -4046,6 +4785,125 @@ export class StreetSimulatorScene {
     };
   }
 
+  private clearTouchHoldTimer(): void {
+    if (this.touchHoldTimer !== null) {
+      window.clearTimeout(this.touchHoldTimer);
+      this.touchHoldTimer = null;
+    }
+  }
+
+  private applyTouchCameraRotationDelta(dx: number, dy: number): void {
+    this.cameraTransition.active = false;
+    if (this.cameraControlMode === 'pan') {
+      const lookSens = 0.0046 * this.controlsConfig.rotateSensitivity;
+      this.freeYaw -= dx * lookSens;
+      this.freePitch = clamp(
+        this.freePitch - dy * lookSens,
+        -Math.PI * 0.49,
+        Math.PI * 0.49,
+      );
+      _euler.set(this.freePitch, this.freeYaw, 0, 'YXZ');
+      this.camera.quaternion.setFromEuler(_euler);
+
+      this.camera.getWorldDirection(_vec3A);
+      this.controls.target
+        .copy(this.camera.position)
+        .addScaledVector(_vec3A, this.savedOrbitDistance);
+    } else {
+      const h = Math.max(240, this.renderer.domElement.clientHeight || 600);
+      const angleScale = ((2 * Math.PI) / h) * this.controlsConfig.rotateSensitivity;
+      _vec3A.copy(this.camera.position).sub(this.controls.target);
+      _spherical.setFromVector3(_vec3A);
+      _spherical.theta -= dx * angleScale;
+      _spherical.phi = clamp(
+        _spherical.phi - dy * angleScale,
+        0.04,
+        this.controls.maxPolarAngle,
+      );
+      _spherical.makeSafe();
+      _vec3A.setFromSpherical(_spherical);
+      this.camera.position.copy(this.controls.target).add(_vec3A);
+      this.enforceOrbitGroundClearance();
+      this.camera.lookAt(this.controls.target);
+      this.controls.update();
+    }
+    this.updateCursorProbe(false);
+    this.requestRender();
+  }
+
+  private handleTouchHoldSelect(pointerId: number, clientX: number, clientY: number): void {
+    this.touchHoldTriggered = true;
+    if (!this.updateNormalizedPointer(clientX, clientY)) return;
+    this.cameraTransition.active = false;
+    this.lastPointerClient = { x: clientX, y: clientY };
+
+    const hit = this.findPickableHitAtClient(clientX, clientY, true);
+    if (hit) {
+      const hitObj = hit.object;
+      this.updateNormalizedPointer(clientX, clientY);
+      if (hitObj.userData.selectTargetId) {
+        const targetId = String(hitObj.userData.selectTargetId);
+        this.pointerDownHitPickable = true;
+        this.callbacks.onSelectTarget(targetId);
+        this.draggingTargetId = targetId;
+        this.draggingPointerId = pointerId;
+        this.targetDragActivated = false;
+        this.targetDragStartClient = { x: clientX, y: clientY };
+        this.controls.enabled = false;
+
+        this.raycaster.setFromCamera(_mouse, this.camera);
+        if (this.raycaster.ray.intersectPlane(_groundPlane, _dragHit)) {
+          const group = this.targetGroups.get(targetId);
+          if (group) {
+            this.dragOffset.set(group.position.x - _dragHit.x, group.position.z - _dragHit.z);
+          }
+        }
+        this.renderer.domElement.style.cursor = 'grab';
+        this.updateCursorProbe(true);
+        this.requestRender();
+        return;
+      }
+
+      if (hitObj.userData.selectFixtureId) {
+        const fixtureId = String(hitObj.userData.selectFixtureId);
+        this.pointerDownHitPickable = true;
+        this.callbacks.onSelectFixture(fixtureId);
+        this.draggingFixtureId = fixtureId;
+        this.draggingPointerId = pointerId;
+        this.targetDragActivated = false;
+        this.targetDragStartClient = { x: clientX, y: clientY };
+        this.controls.enabled = false;
+
+        this.raycaster.setFromCamera(_mouse, this.camera);
+        if (this.raycaster.ray.intersectPlane(_groundPlane, _dragHit)) {
+          const entry = this.lightEntries.get(fixtureId);
+          if (entry) {
+            this.dragOffset.set(
+              entry.poleRefs.root.position.x - _dragHit.x,
+              entry.poleRefs.root.position.z - _dragHit.z,
+            );
+          }
+        }
+        this.renderer.domElement.style.cursor = 'grab';
+        this.updateCursorProbe(true);
+        this.requestRender();
+        return;
+      }
+
+      if (hitObj.userData.selectSidewalkKey && hitObj.userData.sidewalkInfo) {
+        this.pointerDownHitPickable = true;
+        this.callbacks.onSelectSidewalk?.(hitObj.userData.sidewalkInfo as SelectedSidewalkInfo);
+        this.updateCursorProbe(true);
+        this.requestRender();
+        return;
+      }
+    }
+
+    this.callbacks.onSelectTarget(null);
+    this.updateCursorProbe(true);
+    this.requestRender();
+  }
+
   private onPointerDown = (event: PointerEvent) => {
     const isTouch = event.pointerType === 'touch';
     if (isTouch) {
@@ -4054,11 +4912,16 @@ export class StreetSimulatorScene {
         y: event.clientY,
       });
 
-      // 2+ fingers always switch cleanly into 2-finger camera rotation
+      // 2+ fingers cancel single-finger hold/drag and switch to 2-finger pinch/rotate
       if (this.activeTouchPointers.size >= 2) {
+        this.clearTouchHoldTimer();
+        this.touchHoldPointerId = null;
+        this.touchDraggingCamera = false;
+        this.touchHoldTriggered = false;
         this.draggingTargetId = null;
         this.draggingFixtureId = null;
         this.draggingPointerId = null;
+        this.targetDragActivated = false;
         this.pendingSidewalkClick = null;
         this.pointerDownHitPickable = false;
         this.isFreeLooking = false;
@@ -4081,6 +4944,45 @@ export class StreetSimulatorScene {
         }
         return;
       }
+
+      // 1-finger touch: dragging rotates the camera; holding selects the object under the finger
+      this.clearTouchHoldTimer();
+      this.touchHoldPointerId = event.pointerId;
+      this.touchDownClient = { x: event.clientX, y: event.clientY };
+      this.lastTouchDragPos = { x: event.clientX, y: event.clientY };
+      this.touchDraggingCamera = false;
+      this.touchHoldTriggered = false;
+      this.pointerDownClient = { x: event.clientX, y: event.clientY, button: event.button };
+      this.pointerDownHitPickable = false;
+      this.pendingSidewalkClick = null;
+      if (this.cameraControlMode === 'pan') {
+        _euler.setFromQuaternion(this.camera.quaternion, 'YXZ');
+        this.freePitch = _euler.x;
+        this.freeYaw = _euler.y;
+      }
+
+      if (this.builderTool === null && !this.suppressTouchUntilZero) {
+        const holdPointerId = event.pointerId;
+        this.touchHoldTimer = window.setTimeout(() => {
+          this.touchHoldTimer = null;
+          if (
+            this.disposed ||
+            this.touchHoldPointerId !== holdPointerId ||
+            this.activeTouchPointers.size !== 1 ||
+            this.touchDraggingCamera ||
+            this.builderTool !== null ||
+            this.suppressTouchUntilZero
+          ) {
+            return;
+          }
+          const cur = this.activeTouchPointers.get(holdPointerId) ?? this.touchDownClient;
+          if (Math.hypot(cur.x - this.touchDownClient.x, cur.y - this.touchDownClient.y) > 10) {
+            return;
+          }
+          this.handleTouchHoldSelect(holdPointerId, cur.x, cur.y);
+        }, 320);
+      }
+      return;
     }
 
     this.pointerDownClient = { x: event.clientX, y: event.clientY, button: event.button };
@@ -4088,20 +4990,20 @@ export class StreetSimulatorScene {
     this.pendingSidewalkClick = null;
     if (!this.updateNormalizedPointer(event.clientX, event.clientY)) return;
 
-    if (event.button === 0 && this.builderTool === null && !(isTouch && this.suppressTouchUntilZero)) {
-      const hit = this.findPickableHitAtClient(event.clientX, event.clientY, isTouch);
+    if (event.button === 0 && this.builderTool === null) {
+      const hit = this.findPickableHitAtClient(event.clientX, event.clientY, false);
       if (hit) {
         const hitObj = hit.object;
         if (hitObj.userData.selectTargetId) {
-          if (!isTouch) {
-            event.stopImmediatePropagation();
-            this.controls.enabled = false;
-          }
+          event.stopImmediatePropagation();
+          this.controls.enabled = false;
           const targetId = String(hitObj.userData.selectTargetId);
           this.pointerDownHitPickable = true;
           this.callbacks.onSelectTarget(targetId);
           this.draggingTargetId = targetId;
           this.draggingPointerId = event.pointerId;
+          this.targetDragActivated = false;
+          this.targetDragStartClient = { x: event.clientX, y: event.clientY };
 
           this.raycaster.setFromCamera(_mouse, this.camera);
           if (this.raycaster.ray.intersectPlane(_groundPlane, _dragHit)) {
@@ -4110,20 +5012,20 @@ export class StreetSimulatorScene {
               this.dragOffset.set(group.position.x - _dragHit.x, group.position.z - _dragHit.z);
             }
           }
-          this.renderer.domElement.style.cursor = 'grabbing';
+          this.renderer.domElement.style.cursor = 'grab';
           return;
         }
 
         if (hitObj.userData.selectFixtureId) {
-          if (!isTouch) {
-            event.stopImmediatePropagation();
-            this.controls.enabled = false;
-          }
+          event.stopImmediatePropagation();
+          this.controls.enabled = false;
           const fixtureId = String(hitObj.userData.selectFixtureId);
           this.pointerDownHitPickable = true;
           this.callbacks.onSelectFixture(fixtureId);
           this.draggingFixtureId = fixtureId;
           this.draggingPointerId = event.pointerId;
+          this.targetDragActivated = false;
+          this.targetDragStartClient = { x: event.clientX, y: event.clientY };
 
           this.raycaster.setFromCamera(_mouse, this.camera);
           if (this.raycaster.ray.intersectPlane(_groundPlane, _dragHit)) {
@@ -4135,7 +5037,7 @@ export class StreetSimulatorScene {
               );
             }
           }
-          this.renderer.domElement.style.cursor = 'grabbing';
+          this.renderer.domElement.style.cursor = 'grab';
           return;
         }
 
@@ -4146,8 +5048,8 @@ export class StreetSimulatorScene {
       }
     }
 
-    // In Move Camera mode, configured mouse buttons rotate look direction or pan (1-finger touch does not rotate)
-    if (this.cameraControlMode === 'pan' && !isTouch) {
+    // In Move Camera mode, configured mouse buttons rotate look direction or pan
+    if (this.cameraControlMode === 'pan') {
       this.cameraTransition.active = false;
       this.lastLookPointer.x = event.clientX;
       this.lastLookPointer.y = event.clientY;
@@ -4244,23 +5146,44 @@ export class StreetSimulatorScene {
           const dy = mid.y - this.lastTouchRotateMid.y;
           this.lastTouchRotateMid.x = mid.x;
           this.lastTouchRotateMid.y = mid.y;
+          this.applyTouchCameraRotationDelta(dx, dy);
+        }
+        return;
+      }
 
-          const lookSens = 0.0046 * this.controlsConfig.rotateSensitivity;
-          this.freeYaw -= dx * lookSens;
-          this.freePitch = clamp(
-            this.freePitch - dy * lookSens,
-            -Math.PI * 0.49,
-            Math.PI * 0.49,
-          );
-          _euler.set(this.freePitch, this.freeYaw, 0, 'YXZ');
-          this.camera.quaternion.setFromEuler(_euler);
-
-          this.camera.getWorldDirection(_vec3A);
-          this.controls.target
-            .copy(this.camera.position)
-            .addScaledVector(_vec3A, this.savedOrbitDistance);
-          this.updateCursorProbe(false);
-          this.requestRender();
+      if (
+        this.activeTouchPointers.size === 1 &&
+        !this.suppressTouchUntilZero &&
+        event.pointerId === this.touchHoldPointerId &&
+        !this.draggingTargetId &&
+        !this.draggingFixtureId
+      ) {
+        if (this.touchHoldTriggered) {
+          return;
+        }
+        const moveFromStart = Math.hypot(
+          event.clientX - this.touchDownClient.x,
+          event.clientY - this.touchDownClient.y,
+        );
+        if (!this.touchDraggingCamera && moveFromStart > 7) {
+          this.touchDraggingCamera = true;
+          this.clearTouchHoldTimer();
+          if (this.cameraControlMode === 'pan') {
+            _euler.setFromQuaternion(this.camera.quaternion, 'YXZ');
+            this.freePitch = _euler.x;
+            this.freeYaw = _euler.y;
+          }
+          this.lastTouchDragPos.x = event.clientX;
+          this.lastTouchDragPos.y = event.clientY;
+          return;
+        }
+        if (this.touchDraggingCamera) {
+          const dx = event.clientX - this.lastTouchDragPos.x;
+          const dy = event.clientY - this.lastTouchDragPos.y;
+          this.lastTouchDragPos.x = event.clientX;
+          this.lastTouchDragPos.y = event.clientY;
+          this.applyTouchCameraRotationDelta(dx, dy);
+          return;
         }
         return;
       }
@@ -4273,6 +5196,19 @@ export class StreetSimulatorScene {
       this.draggingTargetId &&
       (this.draggingPointerId === null || event.pointerId === this.draggingPointerId)
     ) {
+      if (!this.targetDragActivated) {
+        const dragDist = Math.hypot(
+          event.clientX - this.targetDragStartClient.x,
+          event.clientY - this.targetDragStartClient.y,
+        );
+        if (dragDist < (isTouch ? 8 : 6)) {
+          this.updateCursorProbe(false);
+          this.requestRender();
+          return;
+        }
+        this.targetDragActivated = true;
+        this.renderer.domElement.style.cursor = 'grabbing';
+      }
       this.raycaster.setFromCamera(_mouse, this.camera);
       if (this.raycaster.ray.intersectPlane(_groundPlane, _dragHit)) {
         const nx = clamp(_dragHit.x + this.dragOffset.x, -MAP_HALF_X, MAP_HALF_X);
@@ -4304,6 +5240,19 @@ export class StreetSimulatorScene {
       this.draggingFixtureId &&
       (this.draggingPointerId === null || event.pointerId === this.draggingPointerId)
     ) {
+      if (!this.targetDragActivated) {
+        const dragDist = Math.hypot(
+          event.clientX - this.targetDragStartClient.x,
+          event.clientY - this.targetDragStartClient.y,
+        );
+        if (dragDist < (isTouch ? 8 : 6)) {
+          this.updateCursorProbe(false);
+          this.requestRender();
+          return;
+        }
+        this.targetDragActivated = true;
+        this.renderer.domElement.style.cursor = 'grabbing';
+      }
       this.raycaster.setFromCamera(_mouse, this.camera);
       if (this.raycaster.ray.intersectPlane(_groundPlane, _dragHit)) {
         const nx = clamp(_dragHit.x + this.dragOffset.x, -FIXTURE_MAX_X, FIXTURE_MAX_X);
@@ -4402,6 +5351,10 @@ export class StreetSimulatorScene {
             const snapped = this.snapRoadOrPathPosition(kind, pt.x, pt.z, this.builderRotationY);
             sx = snapped.x;
             sz = snapped.z;
+          } else if (kind === 'traffic-light') {
+            const snapped = this.snapTrafficLightPosition(pt.x, pt.z, this.builderRotationY);
+            sx = snapped.x;
+            sz = snapped.z;
           }
           const sy = this.getGroundPlacementHeight(sx, sz, kind);
           this.builderGhostGroup.position.set(sx, sy, sz);
@@ -4438,8 +5391,18 @@ export class StreetSimulatorScene {
   private onPointerUp = (event: PointerEvent) => {
     const isTouch = event.pointerType === 'touch';
     let wasSuppressedTouch = false;
+    let wasTouchDraggingCamera = false;
+    let wasTouchHoldTriggered = false;
     if (isTouch) {
+      this.clearTouchHoldTimer();
       this.activeTouchPointers.delete(event.pointerId);
+      if (event.pointerId === this.touchHoldPointerId) {
+        wasTouchDraggingCamera = this.touchDraggingCamera;
+        wasTouchHoldTriggered = this.touchHoldTriggered;
+        this.touchHoldPointerId = null;
+        this.touchDraggingCamera = false;
+        this.touchHoldTriggered = false;
+      }
       if (this.activeTouchPointers.size < 2 && this.isTouchRotating) {
         this.isTouchRotating = false;
         this.renderer.domElement.style.cursor =
@@ -4458,6 +5421,7 @@ export class StreetSimulatorScene {
       this.draggingTargetId = null;
       this.draggingFixtureId = null;
       this.draggingPointerId = null;
+      this.targetDragActivated = false;
       this.controls.enabled = this.cameraControlMode === 'orbit';
       this.renderer.domElement.style.cursor =
         this.cameraControlMode === 'pan' ? 'grab' : 'crosshair';
@@ -4471,7 +5435,10 @@ export class StreetSimulatorScene {
         this.builderTool !== null ? 'copy' : 'grab';
     }
 
-    if (event.type === 'pointercancel' || (isTouch && wasSuppressedTouch)) {
+    if (
+      event.type === 'pointercancel' ||
+      (isTouch && (wasSuppressedTouch || wasTouchDraggingCamera || wasTouchHoldTriggered))
+    ) {
       this.pendingSidewalkClick = null;
       return;
     }
@@ -4513,26 +5480,28 @@ export class StreetSimulatorScene {
       if (moveDist < tapTolerance) {
         this.callbacks.onCancelBuilderTool();
       }
-    } else if (
-      this.builderTool === null &&
-      event.button === 0 &&
-      this.pointerDownClient.button === 0 &&
-      this.pendingSidewalkClick
-    ) {
-      const clickInfo = this.pendingSidewalkClick;
-      this.pendingSidewalkClick = null;
-      if (moveDist < tapTolerance) {
-        this.callbacks.onSelectSidewalk?.(clickInfo);
+    } else if (!isTouch) {
+      if (
+        this.builderTool === null &&
+        event.button === 0 &&
+        this.pointerDownClient.button === 0 &&
+        this.pendingSidewalkClick
+      ) {
+        const clickInfo = this.pendingSidewalkClick;
+        this.pendingSidewalkClick = null;
+        if (moveDist < tapTolerance) {
+          this.callbacks.onSelectSidewalk?.(clickInfo);
+        }
+      } else if (
+        this.builderTool === null &&
+        event.button === 0 &&
+        this.pointerDownClient.button === 0 &&
+        !this.pointerDownHitPickable &&
+        moveDist < tapTolerance
+      ) {
+        // Crisp click on empty street/terrain clears object selection
+        this.callbacks.onSelectTarget(null);
       }
-    } else if (
-      this.builderTool === null &&
-      event.button === 0 &&
-      this.pointerDownClient.button === 0 &&
-      !this.pointerDownHitPickable &&
-      moveDist < tapTolerance
-    ) {
-      // Crisp click on empty street/terrain clears object selection
-      this.callbacks.onSelectTarget(null);
     }
     this.pendingSidewalkClick = null;
   };
@@ -4581,6 +5550,19 @@ export class StreetSimulatorScene {
     this.orbitGroundLift = 0;
     this.cameraTransition.active = true;
     this.requestRender();
+  }
+
+  public captureSnapshotDataUrl(): string | null {
+    if (this.disposed || this.renderer.getContext().isContextLost()) return null;
+    const prevProbeVisible = this.cursorProbeMesh.visible;
+    this.cursorProbeMesh.visible = false;
+    this.renderer.render(this.scene, this.camera);
+    const dataUrl = this.renderer.domElement.toDataURL('image/png');
+    this.cursorProbeMesh.visible = prevProbeVisible;
+    if (prevProbeVisible) {
+      this.requestRender();
+    }
+    return dataUrl;
   }
 
   public syncState(
@@ -4916,6 +5898,9 @@ export class StreetSimulatorScene {
       this.selectedSidewalkMat.roughness = 0.84 - pavementWetness * 0.48;
       this.curbMat.color.setHex(isSnowing ? 0x94a3b8 : 0x475569);
       this.curbMat.roughness = isSnowing ? 0.86 : 0.78 - pavementWetness * 0.4;
+      this.gasStationRoadMat.color.setHex(isSnowing ? 0xdde7f3 : 0xffffff);
+      this.gasStationRoadMat.roughness = isSnowing ? 0.9 : 0.84 - pavementWetness * 0.62;
+      this.gasStationRoadMat.metalness = isSnowing ? 0.02 : 0.04 + pavementWetness * 0.24;
       if (this.terrainMat) {
         this.terrainMat.color.setHex(isSnowing ? 0x6f8096 : 0x0b0f17);
         this.terrainMat.roughness = isSnowing ? 0.92 : 0.95 - pavementWetness * 0.55;
@@ -4981,10 +5966,15 @@ export class StreetSimulatorScene {
     let roadLayoutChanged = false;
     if (targetsChanged) {
       const roadSig = targets
-        .filter((t) => t.kind.startsWith('road-') || t.kind === 'parking-lot')
+        .filter(
+          (t) =>
+            t.kind.startsWith('road-') ||
+            t.kind === 'parking-lot' ||
+            t.kind === 'building-gas-station',
+        )
         .map(
           (t) =>
-            `${t.id}:${t.kind}:${t.position.x.toFixed(2)},${t.position.z.toFixed(2)},${t.rotationY.toFixed(3)},${t.length ?? 0},${(t.hiddenSidewalks ?? []).join(',')}`,
+            `${t.id}:${t.kind}:${t.position.x.toFixed(2)},${t.position.z.toFixed(2)},${t.rotationY.toFixed(3)},${t.width ?? 0},${t.length ?? 0},${(t.hiddenSidewalks ?? []).join(',')}`,
         )
         .join('|');
       if (roadSig !== this.lastRoadSignature) {
@@ -5340,9 +6330,27 @@ export class StreetSimulatorScene {
                 t.motion === 'drive' && (t.kind === 'sedan' || t.kind === 'van')
                   ? 420 + Math.random() * 180
                   : undefined,
+              gasTripTimer:
+                t.motion === 'drive' && (t.kind === 'sedan' || t.kind === 'van')
+                  ? this.sampleInitialGasTripTimer()
+                  : undefined,
             };
             if (actor.motion === 'drive') {
-              this.assignInitialGraphRoute(actor);
+              const initialLot = this.findParkingLotAtPoint(actor.x, actor.z);
+              if (initialLot) {
+                actor.parkingPhase = 'parked';
+                actor.parkingLotId = initialLot.id;
+                actor.parkingStallYaw = actor.rotationY;
+                actor.parkingLotPose = {
+                  x: initialLot.position.x,
+                  z: initialLot.position.z,
+                  rotationY: initialLot.rotationY,
+                };
+                actor.parkingDwellTimer = 999999;
+                actor.currentSpeed = 0;
+              } else {
+                this.assignInitialGraphRoute(actor);
+              }
             } else if (actor.motion === 'walk') {
               this.initPedestrianWalk(actor);
             }
@@ -5369,12 +6377,30 @@ export class StreetSimulatorScene {
                 this.initPedestrianWalk(actor);
               } else {
                 this.clearActorParkingState(actor);
-                if (actor.kind === 'sedan' || actor.kind === 'van') {
-                  actor.parkingTripTimer = 420 + Math.random() * 180;
+                this.clearActorGasState(actor);
+                const movedLot = this.findParkingLotAtPoint(actor.x, actor.z);
+                if (movedLot) {
+                  actor.parkingPhase = 'parked';
+                  actor.parkingLotId = movedLot.id;
+                  actor.parkingStallYaw = actor.rotationY;
+                  actor.parkingLotPose = {
+                    x: movedLot.position.x,
+                    z: movedLot.position.z,
+                    rotationY: movedLot.rotationY,
+                  };
+                  actor.parkingDwellTimer = 999999;
+                  actor.currentSpeed = 0;
+                } else {
+                  if (actor.kind === 'sedan' || actor.kind === 'van') {
+                    actor.parkingTripTimer = 420 + Math.random() * 180;
+                    if (actor.gasTripTimer === undefined) {
+                      actor.gasTripTimer = this.sampleInitialGasTripTimer();
+                    }
+                  }
+                  actor.roundaboutSteps = 0;
+                  actor.roundaboutTargetSteps = 1 + Math.floor(Math.random() * 8);
+                  this.assignInitialGraphRoute(actor);
                 }
-                actor.roundaboutSteps = 0;
-                actor.roundaboutTargetSteps = 1 + Math.floor(Math.random() * 8);
-                this.assignInitialGraphRoute(actor);
               }
             } else if (
               t.routeId === 'Crossing' &&
@@ -5393,12 +6419,21 @@ export class StreetSimulatorScene {
               actor.rotationY = t.rotationY;
               actor.lastPropRotY = t.rotationY;
               if (actor.motion === 'drive') {
-                this.clearActorParkingState(actor);
-                actor.speed =
-                  getActorBaseSpeed(actor.kind, actor.rotationY) * (0.82 + Math.random() * 0.36);
-                actor.roundaboutSteps = 0;
-                actor.roundaboutTargetSteps = 1 + Math.floor(Math.random() * 8);
-                this.assignInitialGraphRoute(actor);
+                if (
+                  actor.parkingPhase === 'parked' ||
+                  this.findParkingLotAtPoint(actor.x, actor.z) !== null
+                ) {
+                  actor.parkingStallYaw = t.rotationY;
+                  actor.currentSpeed = 0;
+                } else {
+                  this.clearActorParkingState(actor);
+                  this.clearActorGasState(actor);
+                  actor.speed =
+                    getActorBaseSpeed(actor.kind, actor.rotationY) * (0.82 + Math.random() * 0.36);
+                  actor.roundaboutSteps = 0;
+                  actor.roundaboutTargetSteps = 1 + Math.floor(Math.random() * 8);
+                  this.assignInitialGraphRoute(actor);
+                }
               }
             }
           }
@@ -5506,6 +6541,29 @@ export class StreetSimulatorScene {
               Math.abs(lot.rotationY - actor.parkingLotPose.rotationY) > 0.02);
           if (!lot || poseChanged) {
             this.clearActorParkingState(actor);
+            if (actor.motion === 'drive') {
+              this.assignInitialGraphRoute(actor);
+            }
+          }
+        }
+        if (actor.gasStationId) {
+          const station = targets.find(
+            (item) => item.id === actor.gasStationId && item.kind === 'building-gas-station',
+          );
+          const sw = station?.width ?? 11.4;
+          const sl = station?.length ?? 7.8;
+          const poseChanged =
+            station &&
+            actor.gasStationPose &&
+            (Math.hypot(
+              station.position.x - actor.gasStationPose.x,
+              station.position.z - actor.gasStationPose.z,
+            ) > 0.05 ||
+              Math.abs(station.rotationY - actor.gasStationPose.rotationY) > 0.02 ||
+              Math.abs(sw - actor.gasStationPose.width) > 0.05 ||
+              Math.abs(sl - actor.gasStationPose.length) > 0.05);
+          if (!station || poseChanged) {
+            this.clearActorGasState(actor);
             if (actor.motion === 'drive') {
               this.assignInitialGraphRoute(actor);
             }
@@ -6014,7 +7072,7 @@ export class StreetSimulatorScene {
 
     const fx = Math.cos(actor.rotationY);
     const fz = -Math.sin(actor.rotationY);
-    const onRoad = isPointInsideAnyRoadway(actor.x, actor.z, this.modularRoadEntries);
+    const onRoad = isPointInsideModularRoadway(actor.x, actor.z, this.modularRoadEntries);
     const candidates: Array<{ edge: RoadGraphEdge; subIdx: number; score: number }> = [];
     let bestScore = Infinity;
 
@@ -6116,6 +7174,34 @@ export class StreetSimulatorScene {
     actor.parkingLotPose = undefined;
   }
 
+  private sampleGasTripInterval(): number {
+    // 30-50 minutes in simulation seconds
+    return 1800 + Math.random() * 1200;
+  }
+
+  private sampleInitialGasTripTimer(): number {
+    // Stagger initial fuel levels across the fleet so individual cars still visit every 30-50 mins
+    return 90 + Math.random() * 2910;
+  }
+
+  private clearActorGasState(actor: AnimatedActorState): void {
+    actor.gasPhase = undefined;
+    actor.gasStationId = undefined;
+    actor.gasStationBayYaw = undefined;
+    actor.gasExitLaneYaw = undefined;
+    actor.gasDwellTimer = undefined;
+    actor.gasPlannedEdges = undefined;
+    actor.gasApproachTrimmedPoints = undefined;
+    actor.gasOnFinalEdge = undefined;
+    actor.gasEntryWaypoints = undefined;
+    actor.gasReverseWaypoints = undefined;
+    actor.gasReverseIdx = undefined;
+    actor.gasReverseSegDist = undefined;
+    actor.gasReverseStartYaw = undefined;
+    actor.gasExitRejoinSubIdx = undefined;
+    actor.gasStationPose = undefined;
+  }
+
   private clearActorBuildingVisit(actor: AnimatedActorState): void {
     actor.buildingVisitPhase = undefined;
     actor.visitBuildingId = undefined;
@@ -6190,6 +7276,16 @@ export class StreetSimulatorScene {
 
       const uNode = nodes[u];
       for (const edge of edges[u]) {
+        if (edge.isWrap) {
+          const placement = this.resolvePedestrianWrapPlacement(actor, edge.toNodeId);
+          if (placement.blockedByStatic) continue;
+          const cand = bestD + 2.0;
+          if (cand < dist[edge.toNodeId]) {
+            dist[edge.toNodeId] = cand;
+            parentNode[edge.toNodeId] = u;
+          }
+          continue;
+        }
         const vNode = nodes[edge.toNodeId];
         const segLen = Math.hypot(vNode.x - uNode.x, vNode.z - uNode.z);
         const hits = this.countSegmentBuildingHits(uNode.x, uNode.z, vNode.x, vNode.z, 0.26);
@@ -6251,7 +7347,8 @@ export class StreetSimulatorScene {
 
     if (routeNodes.length > 1) {
       const n0 = nodes[routeNodes[0]];
-      if (Math.hypot(n0.x - actor.x, n0.z - actor.z) < 0.65) {
+      const edge01 = edges[routeNodes[0]]?.find((e) => e.toNodeId === routeNodes[1]);
+      if (!edge01?.isWrap && Math.hypot(n0.x - actor.x, n0.z - actor.z) < 0.65) {
         routeNodes.shift();
       }
     }
@@ -6298,7 +7395,7 @@ export class StreetSimulatorScene {
   }
 
   private updateRoadDrivewayCurbs(targets: StreetTarget[]): void {
-    const lots = targets.filter((t) => t.kind === 'parking-lot');
+    const connectors = this.roadConnectorEntries;
     for (const road of targets) {
       if (road.kind !== 'road-2lane') continue;
       const roadGroup = this.targetGroups.get(road.id);
@@ -6334,19 +7431,12 @@ export class StreetSimulatorScene {
         const curbLz = side * 4.62;
         const cuts: Array<[number, number]> = [];
 
-        for (const lot of lots) {
-          const corners: Array<[number, number]> = [
-            [-2.06, 4.5],
-            [2.06, 4.5],
-            [-2.06, 7.7],
-            [2.06, 7.7],
-          ];
+        for (const conn of connectors) {
           let minLx = Infinity;
           let maxLx = -Infinity;
           let minLz = Infinity;
           let maxLz = -Infinity;
-          for (const [cx, cz] of corners) {
-            const w = this.toLotWorld(lot, cx, cz);
+          for (const w of conn.corners) {
             const dx = w.x - road.position.x;
             const dz = w.z - road.position.z;
             const rlx = dx * rCos - dz * rSin;
@@ -6421,6 +7511,26 @@ export class StreetSimulatorScene {
       x: lot.position.x + lx * cosL + lz * sinL,
       z: lot.position.z - lx * sinL + lz * cosL,
     };
+  }
+
+  private findParkingLotAtPoint(wx: number, wz: number): StreetTarget | null {
+    for (let i = 0; i < this.currentTargets.length; i++) {
+      const lot = this.currentTargets[i];
+      if (lot.kind !== 'parking-lot') continue;
+      const dx = wx - lot.position.x;
+      const dz = wz - lot.position.z;
+      if (dx * dx + dz * dz > 100) continue;
+      const cosL = Math.cos(lot.rotationY);
+      const sinL = Math.sin(lot.rotationY);
+      const lx = dx * cosL - dz * sinL;
+      const lz = dx * sinL + dz * cosL;
+      const inMainLot = Math.abs(lx) <= 6.6 && lz >= -4.9 && lz <= 4.9;
+      const inApron = Math.abs(lx) <= 2.25 && lz > 4.9 && lz <= 7.2;
+      if (inMainLot || inApron) {
+        return lot;
+      }
+    }
+    return null;
   }
 
   private findNearestRoadConnectionForLot(
@@ -6516,12 +7626,316 @@ export class StreetSimulatorScene {
     return best;
   }
 
+  private toGasStationWorld(
+    station: StreetTarget,
+    lx: number,
+    lz: number,
+  ): { x: number; z: number } {
+    const cosR = Math.cos(station.rotationY);
+    const sinR = Math.sin(station.rotationY);
+    return {
+      x: station.position.x + lx * cosR + lz * sinR,
+      z: station.position.z - lx * sinR + lz * cosR,
+    };
+  }
+
+  private findGasStationAtPoint(wx: number, wz: number): StreetTarget | null {
+    for (let i = 0; i < this.currentTargets.length; i++) {
+      const st = this.currentTargets[i];
+      if (st.kind !== 'building-gas-station') continue;
+      const w = st.width ?? 11.4;
+      const l = st.length ?? 7.8;
+      const dx = wx - st.position.x;
+      const dz = wz - st.position.z;
+      const maxR = Math.hypot(w * 0.5, l * 0.5) + 3.0;
+      if (dx * dx + dz * dz > maxR * maxR) continue;
+      const cosR = Math.cos(st.rotationY);
+      const sinR = Math.sin(st.rotationY);
+      const lx = dx * cosR - dz * sinR;
+      const lz = dx * sinR + dz * cosR;
+      const lScale = l / 7.8;
+      if (Math.abs(lx) <= w * 0.52 && lz >= -0.95 * lScale && lz <= l * 0.5 + 1.0) {
+        return st;
+      }
+    }
+    return null;
+  }
+
+  private findNearestRoadConnectionForGasStation(
+    station: StreetTarget,
+    myHalfW: number,
+    forwardBiasSign: -1 | 1,
+  ): {
+    fromNodeId: number;
+    edge: RoadGraphEdge;
+    pIdx: number;
+    point: { x: number; z: number };
+    distMouth: number;
+    laneDirX: number;
+    laneDirZ: number;
+    connector: RoadConnectorEntry;
+  } | null {
+    const { nodes, edges } = this.roadGraph;
+    if (nodes.length === 0) return null;
+
+    const connEntry = this.roadConnectorEntries.find(
+      (c) => c.ownerId === station.id && c.kind === 'gas-station-driveway',
+    );
+    if (!connEntry) return null;
+
+    const sinR = Math.sin(station.rotationY);
+    const cosR = Math.cos(station.rotationY);
+    // Require open front pump apron connection (+Z local) so cars never enter through curbs or rear kiosk
+    if (connEntry.dirX * sinR + connEntry.dirZ * cosR < 0.7) {
+      return null;
+    }
+
+    const halfL = (station.length ?? 7.8) * 0.5;
+    const apronOutside = this.toGasStationWorld(
+      station,
+      0,
+      halfL + Math.min(1.5, Math.max(0.5, connEntry.length * 0.5)),
+    );
+    const refX = connEntry.endX;
+    const refZ = connEntry.endZ;
+
+    let best: {
+      fromNodeId: number;
+      edge: RoadGraphEdge;
+      pIdx: number;
+      point: { x: number; z: number };
+      distMouth: number;
+      laneDirX: number;
+      laneDirZ: number;
+      connector: RoadConnectorEntry;
+      score: number;
+    } | null = null;
+
+    for (let uId = 0; uId < nodes.length; uId++) {
+      const startNode = nodes[uId];
+      const outEdges = edges[uId];
+      for (const edge of outEdges) {
+        if (edge.isWrap || edge.isUTurn || edge.points.length === 0) continue;
+        let prevX = startNode.x;
+        let prevZ = startNode.z;
+        for (let pIdx = 0; pIdx < edge.points.length; pIdx++) {
+          const pt = edge.points[pIdx];
+          const abX = pt.x - prevX;
+          const abZ = pt.z - prevZ;
+          const lenSq = abX * abX + abZ * abZ;
+          if (lenSq > 1e-4) {
+            const len = Math.sqrt(lenSq);
+            const rawT = clamp(
+              ((refX - prevX) * abX + (refZ - prevZ) * abZ) / lenSq,
+              0,
+              1,
+            );
+            const projX = prevX + abX * rawT;
+            const projZ = prevZ + abZ * rawT;
+            const distMouth = Math.hypot(projX - refX, projZ - refZ);
+            if (distMouth <= 11.0) {
+              const biasedT = clamp(rawT + (forwardBiasSign * 1.1) / len, 0.06, 0.94);
+              const px = prevX + abX * biasedT;
+              const pz = prevZ + abZ * biasedT;
+
+              let insideIntersection = false;
+              for (const inter of this.intersectionEntries) {
+                if (Math.hypot(px - inter.x, pz - inter.z) < 5.5) {
+                  insideIntersection = true;
+                  break;
+                }
+              }
+              if (
+                !insideIntersection &&
+                this.countSegmentBuildingHits(
+                  px,
+                  pz,
+                  apronOutside.x,
+                  apronOutside.z,
+                  myHalfW + 0.3,
+                  station.id,
+                ) === 0
+              ) {
+                const score = distMouth;
+                if (!best || score < best.score) {
+                  best = {
+                    fromNodeId: uId,
+                    edge,
+                    pIdx,
+                    point: { x: px, z: pz },
+                    distMouth,
+                    laneDirX: abX / len,
+                    laneDirZ: abZ / len,
+                    connector: connEntry,
+                    score,
+                  };
+                }
+              }
+            }
+          }
+          prevX = pt.x;
+          prevZ = pt.z;
+        }
+      }
+    }
+
+    return best;
+  }
+
+  private tryAssignGasTrip(actorId: string, actor: AnimatedActorState): boolean {
+    if (
+      actor.motion !== 'drive' ||
+      (actor.kind !== 'sedan' && actor.kind !== 'van') ||
+      actor.seekingRoad ||
+      actor.parkingPhase !== undefined ||
+      actor.gasPhase !== undefined ||
+      actor.graphNodeId === undefined
+    ) {
+      return false;
+    }
+
+    const { nodes, edges } = this.roadGraph;
+    const nNodes = nodes.length;
+    if (nNodes === 0 || actor.graphNodeId >= nNodes) return false;
+
+    const stations = this.currentTargets.filter((t) => t.kind === 'building-gas-station');
+    if (stations.length === 0) return false;
+
+    const busyStations = new Set<string>();
+    for (const [otherId, other] of this.animatedActors.entries()) {
+      if (otherId === actorId) continue;
+      if (other.gasPhase && other.gasStationId) {
+        busyStations.add(other.gasStationId);
+      }
+    }
+
+    const dist = new Float64Array(nNodes).fill(Infinity);
+    const parentNode = new Int32Array(nNodes).fill(-1);
+    const parentEdge: Array<RoadGraphEdge | null> = new Array(nNodes).fill(null);
+    const visited = new Uint8Array(nNodes);
+    dist[actor.graphNodeId] = 0;
+
+    for (let iter = 0; iter < nNodes; iter++) {
+      let u = -1;
+      let bestD = Infinity;
+      for (let i = 0; i < nNodes; i++) {
+        if (!visited[i] && dist[i] < bestD) {
+          bestD = dist[i];
+          u = i;
+        }
+      }
+      if (u < 0 || bestD === Infinity) break;
+      visited[u] = 1;
+
+      const uNode = nodes[u];
+      for (const edge of edges[u]) {
+        let edgeCost = 0;
+        if (edge.isWrap) {
+          edgeCost = 5.0;
+        } else {
+          let px = uNode.x;
+          let pz = uNode.z;
+          for (const pt of edge.points) {
+            edgeCost += Math.hypot(pt.x - px, pt.z - pz);
+            px = pt.x;
+            pz = pt.z;
+          }
+          if (edge.isUTurn) edgeCost += 500;
+        }
+        const cand = bestD + edgeCost;
+        if (cand < dist[edge.toNodeId]) {
+          dist[edge.toNodeId] = cand;
+          parentNode[edge.toNodeId] = u;
+          parentEdge[edge.toNodeId] = edge;
+        }
+      }
+    }
+
+    const myHalfW = getActorHalfWidth(actor.kind);
+    const candidates: Array<{
+      station: StreetTarget;
+      conn: NonNullable<ReturnType<StreetSimulatorScene['findNearestRoadConnectionForGasStation']>>;
+      score: number;
+    }> = [];
+
+    for (const station of stations) {
+      if (busyStations.has(station.id)) continue;
+      const conn = this.findNearestRoadConnectionForGasStation(station, myHalfW, -1);
+      if (!conn || dist[conn.fromNodeId] === Infinity) continue;
+
+      candidates.push({
+        station,
+        conn,
+        score: dist[conn.fromNodeId] + conn.distMouth * 4.0 + Math.random() * 14.0,
+      });
+    }
+
+    if (candidates.length === 0) return false;
+    candidates.sort((a, b) => a.score - b.score);
+    const picked = candidates[0];
+
+    const plannedEdges: RoadGraphEdge[] = [];
+    let cur = picked.conn.fromNodeId;
+    let guard = 0;
+    while (cur !== actor.graphNodeId && guard < nNodes + 2) {
+      const pe = parentEdge[cur];
+      const pn = parentNode[cur];
+      if (!pe || pn < 0) {
+        return false;
+      }
+      plannedEdges.push(pe);
+      cur = pn;
+      guard++;
+    }
+    plannedEdges.reverse();
+    plannedEdges.push(picked.conn.edge);
+
+    const { station, conn } = picked;
+    const sw = station.width ?? 11.4;
+    const sl = station.length ?? 7.8;
+    const lScale = sl / 7.8;
+    const halfL = sl * 0.5;
+    const bayZ = Math.max(-0.92 * lScale + actor.halfLen + 0.25, 1.35 * lScale);
+
+    const entryWaypoints: Array<{ x: number; z: number }> = [
+      this.toGasStationWorld(
+        station,
+        0,
+        halfL + Math.min(1.6, Math.max(0.65, conn.connector.length * 0.5)),
+      ),
+      this.toGasStationWorld(station, 0, halfL - 0.15),
+      this.toGasStationWorld(station, 0, bayZ),
+    ];
+
+    const trimmedPoints = [...conn.edge.points.slice(0, conn.pIdx), conn.point];
+    const cosR = Math.cos(station.rotationY);
+    const sinR = Math.sin(station.rotationY);
+
+    actor.gasPhase = 'approaching-station';
+    actor.gasStationId = station.id;
+    actor.gasStationBayYaw = Math.atan2(cosR, -sinR);
+    actor.gasStationPose = {
+      x: station.position.x,
+      z: station.position.z,
+      rotationY: station.rotationY,
+      width: sw,
+      length: sl,
+    };
+    actor.gasPlannedEdges = plannedEdges;
+    actor.gasApproachTrimmedPoints = trimmedPoints;
+    actor.gasOnFinalEdge = false;
+    actor.gasEntryWaypoints = entryWaypoints;
+    actor.roundaboutTargetSteps = 1;
+    return true;
+  }
+
   private tryAssignParkingTrip(actorId: string, actor: AnimatedActorState): boolean {
     if (
       actor.motion !== 'drive' ||
       (actor.kind !== 'sedan' && actor.kind !== 'van') ||
       actor.seekingRoad ||
       actor.parkingPhase !== undefined ||
+      actor.gasPhase !== undefined ||
       actor.graphNodeId === undefined
     ) {
       return false;
@@ -6731,7 +8145,7 @@ export class StreetSimulatorScene {
       for (const t of this.vehicleTargets) {
         if (t.id === actorId) continue;
         const other = this.animatedActors.get(t.id);
-        if (other?.parkingPhase === 'parked') continue;
+        if (other?.parkingPhase === 'parked' || other?.gasPhase === 'fueling') continue;
         const ox = other ? other.x : t.position.x;
         const oz = other ? other.z : t.position.z;
         const oRotY = other ? other.rotationY : t.rotationY;
@@ -6832,6 +8246,41 @@ export class StreetSimulatorScene {
       this.clearActorParkingState(actor);
     }
 
+    if (
+      actor.gasPhase === 'approaching-station' &&
+      actor.gasPlannedEdges &&
+      actor.gasPlannedEdges.length > 0
+    ) {
+      const nextPlanned = actor.gasPlannedEdges[0];
+      if (outEdges.includes(nextPlanned)) {
+        if (nextPlanned.isWrap) {
+          const placement = getPlacement(nextPlanned.toNodeId);
+          if (!placement.clear) {
+            return { edge: null, waitForWrap: true };
+          }
+          actor.gasPlannedEdges.shift();
+          return {
+            edge: nextPlanned,
+            waitForWrap: false,
+            wrapPos: { x: placement.x, z: placement.z },
+          };
+        }
+        actor.gasPlannedEdges.shift();
+        if (actor.gasPlannedEdges.length === 0 && actor.gasApproachTrimmedPoints) {
+          actor.gasOnFinalEdge = true;
+          return {
+            edge: {
+              ...nextPlanned,
+              points: actor.gasApproachTrimmedPoints,
+            },
+            waitForWrap: false,
+          };
+        }
+        return { edge: nextPlanned, waitForWrap: false };
+      }
+      this.clearActorGasState(actor);
+    }
+
     const nonUTurn = usable.filter((e) => !e.isUTurn);
     let pool = nonUTurn.length > 0 ? nonUTurn : usable;
     if (pool.length === 0) {
@@ -6867,7 +8316,13 @@ export class StreetSimulatorScene {
   }
 
   private isPointBlockedForPedestrian(px: number, pz: number): boolean {
-    if (Math.abs(px) > MAP_HALF_X - 1.0 || Math.abs(pz) > MAP_HALF_Z - 1.0) return true;
+    const onMapEdgeSidewalk =
+      Math.abs(px) <= MAP_HALF_X + 0.25 &&
+      Math.abs(pz) <= MAP_HALF_Z + 0.25 &&
+      isPointOnSidewalkSegment(px, pz, this.currentTargets);
+    if (!onMapEdgeSidewalk && (Math.abs(px) > MAP_HALF_X - 1.0 || Math.abs(pz) > MAP_HALF_Z - 1.0)) {
+      return true;
+    }
     for (const f of this.currentFixtures) {
       const poleYawRad = degToRad(f.poleYawAngle ?? f.yawAngle);
       const poleX = f.position.x - 1.05 * Math.sin(poleYawRad);
@@ -6901,9 +8356,9 @@ export class StreetSimulatorScene {
         const sinR = Math.sin(t.rotationY);
         for (const [lx, lz] of [
           [0, 0],
-          [-10.9, 0],
-          [-10.9, -10.9],
-          [0, -10.9],
+          [-10.02, 0],
+          [-10.02, -10.02],
+          [0, -10.02],
         ] as [number, number][]) {
           const wx = t.position.x + lx * cosR + lz * sinR;
           const wz = t.position.z - lx * sinR + lz * cosR;
@@ -7001,7 +8456,7 @@ export class StreetSimulatorScene {
             const mx = (actor.x + n.x) * 0.5;
             const mz = (actor.z + n.z) * 0.5;
             if (
-              !isPointInsideAnyRoadway(mx, mz, this.modularRoadEntries) &&
+              !this.isPointInsideAnyRoadOrConnector(mx, mz) &&
               this.countSegmentBuildingHits(actor.x, actor.z, n.x, n.z, 0.28) === 0
             ) {
               bestDist = d;
@@ -7049,7 +8504,7 @@ export class StreetSimulatorScene {
             for (const u of [0.25, 0.5, 0.75]) {
               const sx = actor.x + (px - actor.x) * u;
               const sz = actor.z + (pz - actor.z) * u;
-              if (isPointInsideAnyRoadway(sx, sz, this.modularRoadEntries)) {
+              if (this.isPointInsideAnyRoadOrConnector(sx, sz)) {
                 roadPenalty = 24.0;
                 break;
               }
@@ -7071,7 +8526,7 @@ export class StreetSimulatorScene {
           if (!onRoadNow) {
             const mx = (actor.x + n.x) * 0.5;
             const mz = (actor.z + n.z) * 0.5;
-            if (isPointInsideAnyRoadway(mx, mz, this.modularRoadEntries)) {
+            if (this.isPointInsideAnyRoadOrConnector(mx, mz)) {
               roadPenalty = 24.0;
             }
           }
@@ -7128,7 +8583,7 @@ export class StreetSimulatorScene {
       if (d < bestDist) {
         const mx = (actor.x + n.x) * 0.5;
         const mz = (actor.z + n.z) * 0.5;
-        if (!isPointInsideAnyRoadway(mx, mz, this.modularRoadEntries)) {
+        if (!this.isPointInsideAnyRoadOrConnector(mx, mz)) {
           bestDist = d;
           bestId = n.id;
         }
@@ -7161,14 +8616,14 @@ export class StreetSimulatorScene {
       const gx = clamp(actor.x + Math.cos(ang) * dist, -MAP_HALF_X + 2.0, MAP_HALF_X - 2.0);
       const gz = clamp(actor.z + Math.sin(ang) * dist, -MAP_HALF_Z + 2.0, MAP_HALF_Z - 2.0);
       if (
-        !isPointInsideAnyRoadway(gx, gz, this.modularRoadEntries) &&
+        !this.isPointInsideAnyRoadOrConnector(gx, gz) &&
         !this.isPointBlockedForPedestrian(gx, gz)
       ) {
         let crossesRoad = false;
         for (const u of [0.25, 0.5, 0.75]) {
           const sx = actor.x + (gx - actor.x) * u;
           const sz = actor.z + (gz - actor.z) * u;
-          if (isPointInsideAnyRoadway(sx, sz, this.modularRoadEntries)) {
+          if (this.isPointInsideAnyRoadOrConnector(sx, sz)) {
             crossesRoad = true;
             break;
           }
@@ -7186,60 +8641,177 @@ export class StreetSimulatorScene {
     actor.walkPauseTimer = 0.8 + Math.random() * 1.4;
   }
 
-  private pickNextWalkTarget(actor: AnimatedActorState): void {
-    const currId = actor.walkCurrNodeId;
-    if (currId === undefined || currId >= this.walkGraph.nodes.length) {
-      this.pickRandomFreeWalkTarget(actor);
-      return;
+  private hasPedestrianWrapFromNode(
+    currId: number | undefined,
+    prevId: number | undefined,
+  ): boolean {
+    if (currId === undefined || prevId === undefined) return false;
+    const outEdges = this.walkGraph.edges[currId];
+    if (!outEdges || outEdges.length === 0) return false;
+    return outEdges.some((e) => e.isWrap && e.toNodeId !== prevId);
+  }
+
+  private resolvePedestrianWrapPlacement(
+    actor: AnimatedActorState,
+    destNodeId: number,
+  ): {
+    clear: boolean;
+    blockedByStatic: boolean;
+    x: number;
+    z: number;
+    inDirX: number;
+    inDirZ: number;
+    inwardNodeId: number;
+    inwardEdge: WalkGraphEdge | null;
+  } {
+    const { nodes, edges } = this.walkGraph;
+    const dest = nodes[destNodeId];
+    if (!dest) {
+      return {
+        clear: false,
+        blockedByStatic: true,
+        x: actor.x,
+        z: actor.z,
+        inDirX: 0,
+        inDirZ: 1,
+        inwardNodeId: -1,
+        inwardEdge: null,
+      };
     }
 
-    let outEdges = this.walkGraph.edges[currId];
-    if (!outEdges || outEdges.length === 0) {
-      this.pickRandomFreeWalkTarget(actor);
-      return;
+    const inwardEdge = edges[destNodeId]?.find((e) => !e.isWrap) ?? null;
+    const inwardNode = inwardEdge ? nodes[inwardEdge.toNodeId] : undefined;
+    let inDirX = dest.outDirX !== undefined ? -dest.outDirX : 0;
+    let inDirZ = dest.outDirZ !== undefined ? -dest.outDirZ : 0;
+    let inwardLen = 3.0;
+    if (inwardNode) {
+      const idx = inwardNode.x - dest.x;
+      const idz = inwardNode.z - dest.z;
+      const len = Math.hypot(idx, idz);
+      if (len > 1e-4) {
+        inDirX = idx / len;
+        inDirZ = idz / len;
+        inwardLen = len;
+      }
+    } else if (Math.hypot(inDirX, inDirZ) < 1e-4) {
+      inDirZ = 1;
     }
 
-    // Prefer edges whose segment does not clip through a building
-    const currNode = this.walkGraph.nodes[currId];
-    const clearBuildingEdges = outEdges.filter(
-      (e) =>
-        this.countSegmentBuildingHits(
-          currNode.x,
-          currNode.z,
-          this.walkGraph.nodes[e.toNodeId].x,
-          this.walkGraph.nodes[e.toNodeId].z,
-          0.26,
-        ) === 0,
-    );
-    if (clearBuildingEdges.length > 0) {
-      outEdges = clearBuildingEdges;
+    const perpX = -inDirZ;
+    const perpZ = inDirX;
+    let prefLat = 0;
+    if (actor.walkCurrNodeId !== undefined && nodes[actor.walkCurrNodeId]) {
+      const cNode = nodes[actor.walkCurrNodeId];
+      prefLat = clamp(
+        (actor.x - cNode.x) * perpX + (actor.z - cNode.z) * perpZ,
+        -0.55,
+        0.55,
+      );
     }
 
-    // Avoid immediate ping-pong reversals most of the time, while still allowing occasional random turn-backs
-    if (outEdges.length > 1 && actor.walkPrevNodeId !== undefined) {
-      const nonBack = outEdges.filter((e) => e.toNodeId !== actor.walkPrevNodeId);
-      if (nonBack.length > 0 && Math.random() < 0.9) {
-        outEdges = nonBack;
+    const latCandidates: number[] = [prefLat];
+    for (const lat of [0, 0.45, -0.45, 0.85, -0.85]) {
+      if (latCandidates.every((v) => Math.abs(v - lat) > 0.12)) {
+        latCandidates.push(lat);
       }
     }
 
-    const chosen = outEdges[Math.floor(Math.random() * outEdges.length)];
-    const prevNode = this.walkGraph.nodes[currId];
-    const nextNode = this.walkGraph.nodes[chosen.toNodeId];
+    const maxInset = Math.max(0.35, Math.min(1.45, inwardLen * 0.45));
+    const insetCandidates = [0.35];
+    if (maxInset >= 0.75) insetCandidates.push(0.8);
+    if (maxInset >= 1.25) insetCandidates.push(maxInset);
 
-    actor.walkPrevNodeId = currId;
-    actor.walkCurrNodeId = chosen.toNodeId;
-    actor.walkIsCrosswalk = chosen.isCrosswalk;
+    let anyStaticPass = false;
+    for (const inset of insetCandidates) {
+      for (const lat of latCandidates) {
+        const cx = dest.x + inDirX * inset + perpX * lat;
+        const cz = dest.z + inDirZ * inset + perpZ * lat;
+        if (this.isPointBlockedForPedestrian(cx, cz)) continue;
+        if (this.isPointInsideAnyRoadOrConnector(cx, cz)) continue;
+        if (
+          inwardNode &&
+          this.countSegmentBuildingHits(cx, cz, inwardNode.x, inwardNode.z, 0.26) > 0
+        ) {
+          continue;
+        }
+        anyStaticPass = true;
 
-    const segDx = nextNode.x - prevNode.x;
-    const segDz = nextNode.z - prevNode.z;
+        let peerBusy = false;
+        for (const otherActor of this.animatedActors.values()) {
+          if (otherActor === actor || otherActor.motion !== 'walk') continue;
+          if (otherActor.buildingVisitPhase === 'inside') continue;
+          if (Math.hypot(cx - otherActor.x, cz - otherActor.z) < 0.65) {
+            peerBusy = true;
+            break;
+          }
+        }
+        if (!peerBusy) {
+          return {
+            clear: true,
+            blockedByStatic: false,
+            x: cx,
+            z: cz,
+            inDirX,
+            inDirZ,
+            inwardNodeId: inwardNode ? inwardNode.id : destNodeId,
+            inwardEdge,
+          };
+        }
+      }
+    }
+
+    return {
+      clear: false,
+      blockedByStatic: !anyStaticPass,
+      x: dest.x,
+      z: dest.z,
+      inDirX,
+      inDirZ,
+      inwardNodeId: inwardNode ? inwardNode.id : destNodeId,
+      inwardEdge,
+    };
+  }
+
+  private applyPedestrianWrapPose(
+    actor: AnimatedActorState,
+    placement: { x: number; z: number; inDirX: number; inDirZ: number },
+  ): void {
+    actor.x = placement.x;
+    actor.z = placement.z;
+    actor.rotationY = Math.atan2(placement.inDirX, placement.inDirZ);
+    actor.steerDirX = placement.inDirX;
+    actor.steerDirZ = placement.inDirZ;
+    actor.crosswalkCommitted = false;
+    actor.walkProgressTimer = 0;
+    actor.walkArcDist = 0;
+    actor.walkProgressAnchorX = placement.x;
+    actor.walkProgressAnchorZ = placement.z;
+    actor.walkPauseTimer = 0;
+    actor.walkJustWrapped = true;
+  }
+
+  private assignSidewalkGoalPoint(
+    actor: AnimatedActorState,
+    fromX: number,
+    fromZ: number,
+    targetNodeId: number,
+    isCrosswalk: boolean,
+  ): void {
+    const nextNode = this.walkGraph.nodes[targetNodeId];
+    if (!nextNode) {
+      actor.walkGoalX = actor.x;
+      actor.walkGoalZ = actor.z;
+      return;
+    }
+    const segDx = nextNode.x - fromX;
+    const segDz = nextNode.z - fromZ;
     const segLen = Math.hypot(segDx, segDz);
     let goalX = nextNode.x;
     let goalZ = nextNode.z;
     if (segLen > 2.2) {
       const perpX = -segDz / segLen;
       const perpZ = segDx / segLen;
-      const jitterMag = chosen.isCrosswalk ? 0.85 : 0.48;
+      const jitterMag = isCrosswalk ? 0.85 : 0.48;
       const rawOffset = (Math.random() - 0.5) * 2 * jitterMag;
       for (const offset of [rawOffset, -rawOffset * 0.65, 0]) {
         const cx = nextNode.x + perpX * offset;
@@ -7258,8 +8830,95 @@ export class StreetSimulatorScene {
     actor.walkGoalZ = goalZ;
   }
 
+  private pickNextWalkTarget(actor: AnimatedActorState): void {
+    const currId = actor.walkCurrNodeId;
+    if (currId === undefined || currId >= this.walkGraph.nodes.length) {
+      this.pickRandomFreeWalkTarget(actor);
+      return;
+    }
+
+    const allOutEdges = this.walkGraph.edges[currId];
+    if (!allOutEdges || allOutEdges.length === 0) {
+      this.pickRandomFreeWalkTarget(actor);
+      return;
+    }
+
+    let outEdges = allOutEdges;
+    if (actor.walkPrevNodeId === undefined) {
+      const regular = outEdges.filter((e) => !e.isWrap);
+      if (regular.length > 0) outEdges = regular;
+    }
+
+    // Prefer edges whose segment does not clip through a building
+    const currNode = this.walkGraph.nodes[currId];
+    const clearBuildingEdges = outEdges.filter(
+      (e) =>
+        e.isWrap ||
+        this.countSegmentBuildingHits(
+          currNode.x,
+          currNode.z,
+          this.walkGraph.nodes[e.toNodeId].x,
+          this.walkGraph.nodes[e.toNodeId].z,
+          0.26,
+        ) === 0,
+    );
+    if (clearBuildingEdges.length > 0) {
+      outEdges = clearBuildingEdges;
+    }
+
+    // Avoid immediate ping-pong reversals most of the time, while still allowing occasional random turn-backs
+    if (outEdges.length > 1 && actor.walkPrevNodeId !== undefined) {
+      const nonBack = outEdges.filter((e) => e.toNodeId !== actor.walkPrevNodeId);
+      if (nonBack.length > 0) {
+        const hasWrap = nonBack.some((e) => e.isWrap);
+        if (hasWrap || Math.random() < 0.9) {
+          outEdges = nonBack;
+        }
+      }
+    }
+
+    let chosen = outEdges[Math.floor(Math.random() * outEdges.length)];
+    if (chosen.isWrap) {
+      const placement = this.resolvePedestrianWrapPlacement(actor, chosen.toNodeId);
+      if (placement.clear) {
+        this.applyPedestrianWrapPose(actor, placement);
+        actor.walkPrevNodeId = chosen.toNodeId;
+        actor.walkCurrNodeId = placement.inwardNodeId;
+        actor.walkIsCrosswalk = placement.inwardEdge?.isCrosswalk ?? false;
+        this.assignSidewalkGoalPoint(
+          actor,
+          placement.x,
+          placement.z,
+          placement.inwardNodeId,
+          actor.walkIsCrosswalk,
+        );
+        return;
+      }
+      if (!placement.blockedByStatic) {
+        // Opposite street end is momentarily crowded by pedestrians: wait briefly then retry
+        actor.walkGoalX = currNode.x;
+        actor.walkGoalZ = currNode.z;
+        actor.walkPauseTimer = 0.25 + Math.random() * 0.2;
+        actor.currentSpeed = 0;
+        return;
+      }
+      const fallbackEdges = allOutEdges.filter((e) => !e.isWrap);
+      if (fallbackEdges.length === 0) {
+        this.pickRandomFreeWalkTarget(actor);
+        return;
+      }
+      chosen = fallbackEdges[Math.floor(Math.random() * fallbackEdges.length)];
+    }
+
+    const prevNode = this.walkGraph.nodes[currId];
+    actor.walkPrevNodeId = currId;
+    actor.walkCurrNodeId = chosen.toNodeId;
+    actor.walkIsCrosswalk = chosen.isCrosswalk;
+    this.assignSidewalkGoalPoint(actor, prevNode.x, prevNode.z, chosen.toNodeId, chosen.isCrosswalk);
+  }
+
   private isOnCrosswalkArea(px: number, pz: number): boolean {
-    return isPointInsideAnyRoadway(px, pz, this.modularRoadEntries);
+    return isPointInsideModularRoadway(px, pz, this.modularRoadEntries);
   }
 
   private shouldPedestrianYield(
@@ -7278,9 +8937,9 @@ export class StreetSimulatorScene {
     const dirX = dx / stepLen;
     const dirZ = dz / stepLen;
 
-    const currentlyOnRoad = this.isOnCrosswalkArea(actor.x, actor.z);
-    // Once a pedestrian has stepped onto the crosswalk/roadway, they MUST finish crossing
-    // to the opposite sidewalk instead of freezing mid-crossing when the light turns red.
+    const currentlyOnRoad = this.isPointInsideAnyRoadOrConnector(actor.x, actor.z);
+    // Once a pedestrian has stepped onto the crosswalk/roadway/connector, finish crossing
+    // instead of freezing mid-crossing when the light turns red.
     if (currentlyOnRoad || actor.crosswalkCommitted) {
       return false;
     }
@@ -7324,11 +8983,11 @@ export class StreetSimulatorScene {
       }
     }
 
-    // Only check oncoming car yield when about to enter the roadway at the curb
+    // Only check oncoming car yield when about to enter any roadway, parking lot, or road connector
     const curbProbeDist = Math.min(stepLen, 1.8);
     const curbProbeX = actor.x + dirX * curbProbeDist;
     const curbProbeZ = actor.z + dirZ * curbProbeDist;
-    if (!this.isOnCrosswalkArea(curbProbeX, curbProbeZ)) {
+    if (!this.isPointInsideAnyRoadOrConnector(curbProbeX, curbProbeZ)) {
       return false;
     }
 
@@ -7338,7 +8997,12 @@ export class StreetSimulatorScene {
     for (const otherActor of this.animatedActors.values()) {
       if (otherActor === actor || otherActor.motion !== 'walk') continue;
       if (otherActor.buildingVisitPhase === 'inside') continue;
-      if (!otherActor.crosswalkCommitted && !this.isOnCrosswalkArea(otherActor.x, otherActor.z)) continue;
+      if (
+        !otherActor.crosswalkCommitted &&
+        !this.isPointInsideAnyRoadOrConnector(otherActor.x, otherActor.z)
+      ) {
+        continue;
+      }
       const rx = otherActor.x - actor.x;
       const rz = otherActor.z - actor.z;
       const distAhead = rx * dirX + rz * dirZ;
@@ -7499,6 +9163,54 @@ export class StreetSimulatorScene {
     return minHitFwd;
   }
 
+  private isMovingActorInFrontDuringContact(
+    id: string,
+    actor: AnimatedActorState,
+    fx: number,
+    fz: number,
+    myHalfW: number,
+    otherId: string,
+    otherAnim: AnimatedActorState | undefined,
+    ox: number,
+    oz: number,
+    ofx: number,
+    ofz: number,
+    otherHalfLen: number,
+    otherHalfW: number,
+  ): boolean {
+    if (!otherAnim || otherAnim.parkingPhase === 'parked' || otherAnim.gasPhase === 'fueling') {
+      return false;
+    }
+
+    const relX = ox - actor.x;
+    const relZ = oz - actor.z;
+    const dotH = fx * ofx + fz * ofz;
+    const sinH = Math.sqrt(Math.max(0, 1 - dotH * dotH));
+    const otherProjHalfL = otherHalfLen * Math.abs(dotH) + otherHalfW * sinH;
+    const otherProjHalfW = otherHalfLen * sinH + otherHalfW * Math.abs(dotH);
+    const actorProjHalfL = actor.halfLen * Math.abs(dotH) + myHalfW * sinH;
+    const actorProjHalfW = actor.halfLen * sinH + myHalfW * Math.abs(dotH);
+
+    const fwdDist = relX * fx + relZ * fz;
+    const otherFwdDist = -relX * ofx - relZ * ofz;
+    const latA = Math.abs(relX * -fz + relZ * fx);
+    const latB = Math.abs(relX * ofz - relZ * ofx);
+
+    const bumperGapA = fwdDist - (actor.halfLen + otherProjHalfL);
+    const bumperGapB = otherFwdDist - (otherHalfLen + actorProjHalfL);
+    const latGapA = latA - (myHalfW + otherProjHalfW);
+    const latGapB = latB - (otherHalfW + actorProjHalfW);
+
+    if (bumperGapA > 0.5 || bumperGapB > 0.5 || latGapA > 0.5 || latGapB > 0.5) {
+      return false;
+    }
+
+    return (
+      bumperGapA < bumperGapB - 0.05 ||
+      (Math.abs(bumperGapA - bumperGapB) <= 0.05 && id < otherId)
+    );
+  }
+
   private wouldCollideWithVehicleAhead(
     id: string,
     actor: AnimatedActorState,
@@ -7516,12 +9228,14 @@ export class StreetSimulatorScene {
       if (t.id === id) continue;
       const otherAnim = this.animatedActors.get(t.id);
       if (
-        otherAnim?.parkingPhase === 'parked' &&
-        (actor.parkingPhase === 'entering-lot' ||
-          actor.parkingPhase === 'reversing-out' ||
-          actor.parkingPhase === 'exiting-lot') &&
-        otherAnim.parkingLotId === actor.parkingLotId &&
-        otherAnim.parkingStallIdx !== actor.parkingStallIdx
+        (otherAnim?.parkingPhase === 'parked' &&
+          (actor.parkingPhase === 'entering-lot' ||
+            actor.parkingPhase === 'reversing-out' ||
+            actor.parkingPhase === 'exiting-lot') &&
+          otherAnim.parkingLotId === actor.parkingLotId &&
+          otherAnim.parkingStallIdx !== actor.parkingStallIdx) ||
+        (otherAnim?.gasPhase === 'fueling' &&
+          (!actor.gasStationId || otherAnim.gasStationId !== actor.gasStationId))
       ) {
         continue;
       }
@@ -7532,6 +9246,26 @@ export class StreetSimulatorScene {
       const ofz = -Math.sin(oRotY);
       const oHalfL = otherAnim ? otherAnim.halfLen : getActorHalfLength(t.kind);
       const oHalfW = getActorHalfWidth(t.kind);
+
+      if (
+        this.isMovingActorInFrontDuringContact(
+          id,
+          actor,
+          fx,
+          fz,
+          myHalfW,
+          t.id,
+          otherAnim,
+          ox,
+          oz,
+          ofx,
+          ofz,
+          oHalfL,
+          oHalfW,
+        )
+      ) {
+        continue;
+      }
 
       const dx = ox - nx;
       const dz = oz - nz;
@@ -7544,6 +9278,7 @@ export class StreetSimulatorScene {
       const oProjW = oHalfL * sinH + oHalfW * Math.abs(dotH);
 
       const fwd = dx * fx + dz * fz;
+      if (fwd <= 0.05 && dotH >= -0.35) continue;
       const lat = Math.abs(dx * rx + dz * rz);
 
       const aheadPad = actor.kind === 'bus' || actor.kind === 'truck' ? 0.3 : 0.15;
@@ -7607,7 +9342,9 @@ export class StreetSimulatorScene {
     const inParkingManeuver =
       actor.parkingPhase === 'entering-lot' ||
       actor.parkingPhase === 'reversing-out' ||
-      (actor.parkingPhase === 'exiting-lot' && (actor.subPathIdx ?? 0) <= 1);
+      (actor.parkingPhase === 'exiting-lot' && (actor.subPathIdx ?? 0) <= 1) ||
+      actor.gasPhase === 'entering-station' ||
+      actor.gasPhase === 'reversing-out';
 
     // Determine if actor is already inside any intersection clearing box or already past the horizontal white stop bar
     let actorInsideAnyIntersection = false;
@@ -7713,7 +9450,7 @@ export class StreetSimulatorScene {
         for (const t of this.vehicleTargets) {
           if (t.id === id) continue;
           const otherAnim = this.animatedActors.get(t.id);
-          if (otherAnim?.parkingPhase === 'parked') continue;
+          if (otherAnim?.parkingPhase === 'parked' || otherAnim?.gasPhase === 'fueling') continue;
           const ox = otherAnim ? otherAnim.x : t.position.x;
           const oz = otherAnim ? otherAnim.z : t.position.z;
           const oRotY = otherAnim ? otherAnim.rotationY : t.rotationY;
@@ -7721,6 +9458,25 @@ export class StreetSimulatorScene {
           const ofz = -Math.sin(oRotY);
           const oHalfL = otherAnim ? otherAnim.halfLen : getActorHalfLength(t.kind);
           const oHalfW = getActorHalfWidth(t.kind);
+          if (
+            this.isMovingActorInFrontDuringContact(
+              id,
+              actor,
+              fx,
+              fz,
+              myHalfW,
+              t.id,
+              otherAnim,
+              ox,
+              oz,
+              ofx,
+              ofz,
+              oHalfL,
+              oHalfW,
+            )
+          ) {
+            continue;
+          }
           const oSpeed = otherAnim ? otherAnim.currentSpeed : 0;
 
           const otherInBox = this.isVehicleInIntersectionBox(
@@ -7783,9 +9539,12 @@ export class StreetSimulatorScene {
       }
     }
 
-    // 1. Yield to pedestrians currently on any crosswalk / roadway ahead (or sidewalk apron when entering/exiting a parking lot)
+    // 1. Yield to pedestrians currently on any crosswalk / roadway ahead (or sidewalk apron when entering/exiting a parking lot or gas station)
     const checkingApronPed =
-      actor.parkingPhase === 'entering-lot' || actor.parkingPhase === 'exiting-lot';
+      actor.parkingPhase === 'entering-lot' ||
+      actor.parkingPhase === 'exiting-lot' ||
+      actor.gasPhase === 'entering-station' ||
+      actor.gasPhase === 'exiting-station';
     for (const t of this.pedestrianTargets) {
       const animPed = this.animatedActors.get(t.id);
       const px = animPed ? animPed.x : t.position.x;
@@ -7798,17 +9557,23 @@ export class StreetSimulatorScene {
       const relZ = pz - actor.z;
       const fwdDist = relX * fx + relZ * fz;
       const bumperDist = fwdDist - actor.halfLen;
-      if (bumperDist <= 0.35 || bumperDist >= 14.5) continue;
-      if (actorInsideAnyIntersection && fwdDist < actor.halfLen + 0.8) continue;
-
       const signedLat = relX * rx + relZ * rz;
       const latDist = Math.abs(signedLat);
+      const inDirectPath = latDist < myHalfW + 0.65;
+      if (bumperDist >= 14.5) continue;
+      if (inDirectPath ? fwdDist <= 0 : bumperDist <= 0.35) continue;
+      const pedOverlappingFront = inDirectPath && fwdDist > 0 && bumperDist <= 0.5;
+      if (actorInsideAnyIntersection && !pedOverlappingFront && fwdDist < actor.halfLen + 0.8) {
+        continue;
+      }
+
       const pedFx = Math.sin(pedRotY);
       const pedFz = Math.cos(pedRotY);
       const latApproach = -(pedFx * rx + pedFz * rz) * Math.sign(signedLat || 1);
 
       const lateralBand = actorInsideAnyIntersection ? myHalfW + 1.2 : myHalfW + 1.35;
       const shouldYield =
+        pedOverlappingFront ||
         latDist < lateralBand ||
         (!actorInsideAnyIntersection &&
           latDist < 4.2 &&
@@ -7817,8 +9582,9 @@ export class StreetSimulatorScene {
         (!animPed && latDist < 3.5);
 
       if (shouldYield) {
-        const s = clamp((bumperDist - 2.6) / 11.0, 0, 1);
+        const s = pedOverlappingFront ? 0 : clamp((bumperDist - 2.6) / 11.0, 0, 1);
         if (s < minScale) minScale = s;
+        if (pedOverlappingFront) hardStop = true;
         if (bumperDist < 10.6) yieldingToPed = true;
       }
     }
@@ -7948,6 +9714,27 @@ export class StreetSimulatorScene {
           // Ignore vehicles that have already turned outbound onto an exit arm
           const ofx = Math.cos(oRotY);
           const ofz = -Math.sin(oRotY);
+          const oHalfL = otherAnim ? otherAnim.halfLen : getActorHalfLength(t.kind);
+          const oHalfW = getActorHalfWidth(t.kind);
+          if (
+            this.isMovingActorInFrontDuringContact(
+              id,
+              actor,
+              fx,
+              fz,
+              myHalfW,
+              t.id,
+              otherAnim,
+              ox,
+              oz,
+              ofx,
+              ofz,
+              oHalfL,
+              oHalfW,
+            )
+          ) {
+            continue;
+          }
           const radialOutB =
             rB > 0.1 ? ((ox - rcx) * ofx + (oz - rcz) * ofz) / rB : 0;
           if (radialOutB > 0.65 && rB > (isMini ? 4.4 : 7.6)) continue;
@@ -7969,7 +9756,7 @@ export class StreetSimulatorScene {
     for (const t of this.vehicleTargets) {
       if (t.id === id) continue;
       const otherAnim = this.animatedActors.get(t.id);
-      if (otherAnim?.parkingPhase === 'parked') continue;
+      if (otherAnim?.parkingPhase === 'parked' || otherAnim?.gasPhase === 'fueling') continue;
       const ox = otherAnim ? otherAnim.x : t.position.x;
       const oz = otherAnim ? otherAnim.z : t.position.z;
       const oRotY = otherAnim ? otherAnim.rotationY : t.rotationY;
@@ -7984,6 +9771,25 @@ export class StreetSimulatorScene {
 
       const ofx = Math.cos(oRotY);
       const ofz = -Math.sin(oRotY);
+      if (
+        this.isMovingActorInFrontDuringContact(
+          id,
+          actor,
+          fx,
+          fz,
+          myHalfW,
+          t.id,
+          otherAnim,
+          ox,
+          oz,
+          ofx,
+          ofz,
+          otherHalfLen,
+          otherHalfW,
+        )
+      ) {
+        continue;
+      }
       const dotHeading = fx * ofx + fz * ofz;
 
       let skipIntersectionCrossing = false;
@@ -8202,7 +10008,11 @@ export class StreetSimulatorScene {
               otherHalfW,
             )
           : hitFwdRaw;
-      if (hitFwd < Infinity && hitFwd >= -actor.halfLen * 0.25) {
+      if (
+        hitFwd < Infinity &&
+        hitFwd >= -actor.halfLen * 0.25 &&
+        !(fwdDist <= 0.05 && dotHeading >= -0.35)
+      ) {
         let ignoreStationarySideTurn = false;
         if (
           otherSpeed < 0.35 &&
@@ -8512,22 +10322,70 @@ export class StreetSimulatorScene {
           this.roadGraph.nodes.length > 0 &&
           this.vehicleTargets.length > 0 &&
           this.currentTargets.some((t) => t.kind === 'parking-lot');
+        const hasGasStations =
+          this.roadGraph.nodes.length > 0 &&
+          this.vehicleTargets.length > 0 &&
+          this.roadConnectorEntries.some((c) => c.kind === 'gas-station-driveway');
 
         for (const [id, actor] of this.animatedActors.entries()) {
           const group = this.targetGroups.get(id);
           if (!group) continue;
 
-          if (this.draggingTargetId === id) {
+          if (this.draggingTargetId === id && this.targetDragActivated) {
             actor.x = group.position.x;
             actor.z = group.position.z;
             if (actor.motion === 'walk') {
               this.clearActorBuildingVisit(actor);
               group.visible = true;
-            } else if (actor.motion === 'drive' && actor.parkingPhase !== undefined) {
-              this.clearActorParkingState(actor);
-              actor.parkingTripTimer = 420 + Math.random() * 180;
+            } else if (actor.motion === 'drive') {
+              if (actor.parkingPhase !== undefined) {
+                this.clearActorParkingState(actor);
+                actor.parkingTripTimer = 420 + Math.random() * 180;
+              }
+              if (actor.gasPhase !== undefined) {
+                this.clearActorGasState(actor);
+                actor.gasTripTimer = this.sampleGasTripInterval();
+              }
             }
             continue;
+          }
+
+          if (actor.motion === 'drive') {
+            const lotAtActor = this.findParkingLotAtPoint(actor.x, actor.z);
+            const isInParkingLot =
+              actor.parkingPhase === 'parked' ||
+              actor.parkingPhase === 'entering-lot' ||
+              actor.parkingPhase === 'reversing-out' ||
+              (actor.parkingPhase === 'exiting-lot' && lotAtActor !== null) ||
+              lotAtActor !== null;
+            const isAtGasPump = actor.gasPhase === 'fueling';
+            const isClickedOrSelected =
+              this.selectedTargetId === id ||
+              (this.draggingTargetId === id && !this.targetDragActivated);
+            if (isClickedOrSelected && (isInParkingLot || isAtGasPump)) {
+              actor.currentSpeed = 0;
+              actor.isBraking = false;
+              actor.isYielding = false;
+              if (
+                actor.parkingPhase === 'parked' &&
+                actor.parkingDwellTimer !== undefined &&
+                actor.parkingDwellTimer < 5
+              ) {
+                actor.parkingDwellTimer = 5;
+              }
+              if (
+                actor.gasPhase === 'fueling' &&
+                actor.gasDwellTimer !== undefined &&
+                actor.gasDwellTimer < 5
+              ) {
+                actor.gasDwellTimer = 5;
+              }
+              group.position.x = actor.x;
+              group.position.z = actor.z;
+              group.position.y = THREE.MathUtils.damp(group.position.y, 0.015, 14, stepDelta);
+              group.rotation.y = actor.rotationY;
+              continue;
+            }
           }
 
           if (actor.motion === 'walk') {
@@ -8536,7 +10394,10 @@ export class StreetSimulatorScene {
               if (!this.isVisitBuildingValid(actor)) {
                 if (
                   actor.visitSidewalkPos &&
-                  !isPointInsideAnyRoadway(actor.visitSidewalkPos.x, actor.visitSidewalkPos.z, this.modularRoadEntries)
+                  !this.isPointInsideAnyRoadOrConnector(
+                    actor.visitSidewalkPos.x,
+                    actor.visitSidewalkPos.z,
+                  )
                 ) {
                   actor.x = actor.visitSidewalkPos.x;
                   actor.z = actor.visitSidewalkPos.z;
@@ -8862,18 +10723,56 @@ export class StreetSimulatorScene {
                 if (actor.buildingVisitPhase === 'approaching-building') {
                   if (actor.visitRouteNodes && actor.visitRouteNodes.length > 0) {
                     const prevId = actor.walkCurrNodeId;
-                    const nextId = actor.visitRouteNodes.shift()!;
+                    const peekNextId = actor.visitRouteNodes[0];
                     const nextEdge =
                       prevId !== undefined
-                        ? this.walkGraph.edges[prevId]?.find((e) => e.toNodeId === nextId)
+                        ? this.walkGraph.edges[prevId]?.find((e) => e.toNodeId === peekNextId)
                         : undefined;
-                    actor.walkPrevNodeId = prevId;
-                    actor.walkCurrNodeId = nextId;
-                    actor.walkIsCrosswalk = nextEdge?.isCrosswalk ?? false;
-                    const nextNode = this.walkGraph.nodes[nextId];
-                    if (nextNode) {
-                      actor.walkGoalX = nextNode.x;
-                      actor.walkGoalZ = nextNode.z;
+                    if (nextEdge?.isWrap) {
+                      const placement = this.resolvePedestrianWrapPlacement(actor, peekNextId);
+                      if (placement.blockedByStatic) {
+                        this.clearActorBuildingVisit(actor);
+                        actor.buildingVisitTimer = 25 + Math.random() * 20;
+                        this.initPedestrianWalk(actor);
+                      } else if (!placement.clear) {
+                        actor.walkGoalX = actor.x;
+                        actor.walkGoalZ = actor.z;
+                        actor.walkPauseTimer = 0.25 + Math.random() * 0.2;
+                        actor.currentSpeed = 0;
+                      } else {
+                        const wrapDestId = actor.visitRouteNodes.shift()!;
+                        this.applyPedestrianWrapPose(actor, placement);
+                        if (actor.visitRouteNodes.length > 0) {
+                          const afterId = actor.visitRouteNodes.shift()!;
+                          const afterEdge = this.walkGraph.edges[wrapDestId]?.find(
+                            (e) => e.toNodeId === afterId,
+                          );
+                          actor.walkPrevNodeId = wrapDestId;
+                          actor.walkCurrNodeId = afterId;
+                          actor.walkIsCrosswalk = afterEdge?.isCrosswalk ?? false;
+                          const afterNode = this.walkGraph.nodes[afterId];
+                          if (afterNode) {
+                            actor.walkGoalX = afterNode.x;
+                            actor.walkGoalZ = afterNode.z;
+                          }
+                        } else {
+                          actor.walkPrevNodeId = prevId;
+                          actor.walkCurrNodeId = wrapDestId;
+                          actor.walkIsCrosswalk = false;
+                          actor.walkGoalX = placement.x;
+                          actor.walkGoalZ = placement.z;
+                        }
+                      }
+                    } else {
+                      const nextId = actor.visitRouteNodes.shift()!;
+                      actor.walkPrevNodeId = prevId;
+                      actor.walkCurrNodeId = nextId;
+                      actor.walkIsCrosswalk = nextEdge?.isCrosswalk ?? false;
+                      const nextNode = this.walkGraph.nodes[nextId];
+                      if (nextNode) {
+                        actor.walkGoalX = nextNode.x;
+                        actor.walkGoalZ = nextNode.z;
+                      }
                     }
                   } else if (actor.visitSidewalkPos && actor.visitDoorPos) {
                     let doorCrowded = 0;
@@ -9008,8 +10907,13 @@ export class StreetSimulatorScene {
                     }
                   }
                 } else if (actor.walkCurrNodeId !== undefined) {
-                  // Never pause while still on a roadway; only pause briefly once safely on a sidewalk
+                  // Never pause while still on a roadway or right at a street-end teleport point
+                  const atWrapEnd = this.hasPedestrianWrapFromNode(
+                    actor.walkCurrNodeId,
+                    actor.walkPrevNodeId,
+                  );
                   if (
+                    !atWrapEnd &&
                     !this.isOnCrosswalkArea(actor.x, actor.z) &&
                     Math.random() < (actor.walkIsCrosswalk ? 0.22 : 0.16)
                   ) {
@@ -9020,6 +10924,7 @@ export class StreetSimulatorScene {
                       hops++;
                       this.pickNextWalkTarget(actor);
                       if (
+                        (actor.walkPauseTimer ?? 0) > 0 ||
                         Math.hypot(
                           (actor.walkGoalX ?? actor.x) - actor.x,
                           (actor.walkGoalZ ?? actor.z) - actor.z,
@@ -9086,7 +10991,7 @@ export class StreetSimulatorScene {
                         moveX += rightX * steerSign * passStrength;
                         moveZ += rightZ * steerSign * passStrength;
                       }
-                      if (d < pushRange) {
+                      if (d < pushRange && ahead >= -0.25) {
                         const push = ((pushRange - d) / pushRange) * pushMax;
                         moveX += (rx / d) * push;
                         moveZ += (rz / d) * push;
@@ -9172,9 +11077,9 @@ export class StreetSimulatorScene {
                     const sinR = Math.sin(prop.rotationY);
                     for (const [lx, lz] of [
                       [0, 0],
-                      [-10.9, 0],
-                      [-10.9, -10.9],
-                      [0, -10.9],
+                      [-10.02, 0],
+                      [-10.02, -10.02],
+                      [0, -10.02],
                     ] as [number, number][]) {
                       const wx = prop.position.x + lx * cosR + lz * sinR;
                       const wz = prop.position.z - lx * sinR + lz * cosR;
@@ -9301,6 +11206,8 @@ export class StreetSimulatorScene {
                     const rz = actor.z - otherActor.z;
                     const d = Math.hypot(rx, rz);
                     if (d > 1e-4 && d < minPeerSep) {
+                      const toOtherAhead = (-rx * dirX - rz * dirZ) / d;
+                      if (toOtherAhead < -0.25) continue;
                       const sep = (minPeerSep - d) * 0.34;
                       actor.x += (rx / d) * sep;
                       actor.z += (rz / d) * sep;
@@ -9344,9 +11251,9 @@ export class StreetSimulatorScene {
                     const sinR = Math.sin(prop.rotationY);
                     for (const [lx, lz] of [
                       [0, 0],
-                      [-10.9, 0],
-                      [-10.9, -10.9],
-                      [0, -10.9],
+                      [-10.02, 0],
+                      [-10.02, -10.02],
+                      [0, -10.02],
                     ] as [number, number][]) {
                       const wx = prop.position.x + lx * cosR + lz * sinR;
                       const wz = prop.position.z - lx * sinR + lz * cosR;
@@ -9460,10 +11367,9 @@ export class StreetSimulatorScene {
                               Math.hypot(n.x - actor.x, n.z - actor.z) >= 2.2 &&
                               Math.hypot(n.x - actor.x, n.z - actor.z) <= 16.0 &&
                               !this.isPointBlockedForPedestrian(n.x, n.z) &&
-                              !isPointInsideAnyRoadway(
+                              !this.isPointInsideAnyRoadOrConnector(
                                 (actor.x + n.x) * 0.5,
                                 (actor.z + n.z) * 0.5,
-                                this.modularRoadEntries,
                               ) &&
                               this.countSegmentBuildingHits(
                                 actor.x,
@@ -9534,7 +11440,12 @@ export class StreetSimulatorScene {
             }
             group.position.x = actor.x;
             group.position.z = actor.z;
-            group.position.y = THREE.MathUtils.damp(group.position.y, targetY, 12, stepDelta);
+            if (actor.walkJustWrapped) {
+              group.position.y = targetY;
+              actor.walkJustWrapped = false;
+            } else {
+              group.position.y = THREE.MathUtils.damp(group.position.y, targetY, 12, stepDelta);
+            }
             group.rotation.y = actor.rotationY;
 
             const pedRefs = group.userData.pedestrianRefs as PedestrianRigRefs | undefined;
@@ -9655,7 +11566,11 @@ export class StreetSimulatorScene {
                 while (yawErr < -Math.PI) yawErr += Math.PI * 2;
                 actor.rotationY += yawErr * Math.min(1, 10 * stepDelta);
               }
-              actor.parkingDwellTimer = (actor.parkingDwellTimer ?? 600) - stepDelta;
+              if (actor.parkingDwellTimer === undefined) {
+                actor.parkingDwellTimer = 600;
+              } else if (actor.parkingDwellTimer < 90000) {
+                actor.parkingDwellTimer -= stepDelta;
+              }
               if (actor.parkingDwellTimer <= 0) {
                 // Wait briefly if another car is actively entering/exiting the same lot's aisle
                 let aisleBusy = false;
@@ -9848,16 +11763,222 @@ export class StreetSimulatorScene {
               continue;
             }
 
+            if (actor.gasPhase === 'fueling') {
+              actor.currentSpeed = 0;
+              actor.isBraking = false;
+              actor.isYielding = false;
+              if (actor.gasStationBayYaw !== undefined) {
+                let yawErr = actor.gasStationBayYaw - actor.rotationY;
+                while (yawErr > Math.PI) yawErr -= Math.PI * 2;
+                while (yawErr < -Math.PI) yawErr += Math.PI * 2;
+                actor.rotationY += yawErr * Math.min(1, 10 * stepDelta);
+              }
+              if (actor.gasDwellTimer === undefined) {
+                actor.gasDwellTimer = 14 + Math.random() * 10;
+              } else {
+                actor.gasDwellTimer -= stepDelta;
+              }
+              if (actor.gasDwellTimer <= 0) {
+                const station = actor.gasStationId
+                  ? this.currentTargets.find(
+                      (t) => t.id === actor.gasStationId && t.kind === 'building-gas-station',
+                    )
+                  : undefined;
+                const exitConn = station
+                  ? this.findNearestRoadConnectionForGasStation(
+                      station,
+                      getActorHalfWidth(actor.kind),
+                      1,
+                    )
+                  : null;
+                if (!station || !exitConn) {
+                  this.clearActorGasState(actor);
+                  actor.lastRefueledAt = this.simElapsedSeconds;
+                  actor.gasTripTimer = this.sampleGasTripInterval();
+                  this.assignInitialGraphRoute(actor);
+                } else {
+                  const halfL = (station.length ?? 7.8) * 0.5;
+                  const wp0 = this.toGasStationWorld(station, 0, halfL + 0.55);
+                  const wp1 = exitConn.point;
+                  actor.gasPhase = 'reversing-out';
+                  actor.gasExitLaneYaw = Math.atan2(-exitConn.laneDirZ, exitConn.laneDirX);
+                  actor.gasReverseWaypoints = [wp0, wp1];
+                  actor.gasReverseIdx = 0;
+                  actor.gasReverseSegDist = Math.max(
+                    0.5,
+                    Math.hypot(wp0.x - actor.x, wp0.z - actor.z),
+                  );
+                  actor.gasReverseStartYaw = actor.rotationY;
+                }
+              }
+              group.position.x = actor.x;
+              group.position.z = actor.z;
+              group.position.y = THREE.MathUtils.damp(group.position.y, 0.015, 14, stepDelta);
+              group.rotation.y = actor.rotationY;
+              continue;
+            }
+
             if (
-              hasParkingLots &&
+              actor.gasPhase === 'reversing-out' &&
+              actor.gasReverseWaypoints &&
+              actor.gasReverseWaypoints.length > 0
+            ) {
+              const revIdx = actor.gasReverseIdx ?? 0;
+              const wp = actor.gasReverseWaypoints[revIdx];
+              if (wp) {
+                const dx = wp.x - actor.x;
+                const dz = wp.z - actor.z;
+                const dist = Math.hypot(dx, dz);
+                const revDirX = dist > 1e-4 ? dx / dist : 0;
+                const revDirZ = dist > 1e-4 ? dz / dist : 0;
+
+                let rearBlocked = false;
+                for (const t of this.vehicleTargets) {
+                  if (t.id === id) continue;
+                  const other = this.animatedActors.get(t.id);
+                  if (other?.parkingPhase === 'parked' || other?.gasPhase === 'fueling') continue;
+                  const ox = other ? other.x : t.position.x;
+                  const oz = other ? other.z : t.position.z;
+                  if (
+                    Math.hypot(ox - (actor.x + revDirX * 1.4), oz - (actor.z + revDirZ * 1.4)) <
+                    actor.halfLen + 2.0
+                  ) {
+                    rearBlocked = true;
+                    break;
+                  }
+                }
+                if (!rearBlocked) {
+                  for (const t of this.pedestrianTargets) {
+                    const animPed = this.animatedActors.get(t.id);
+                    const px = animPed ? animPed.x : t.position.x;
+                    const pz = animPed ? animPed.z : t.position.z;
+                    if (
+                      Math.hypot(px - (actor.x + revDirX * 1.4), pz - (actor.z + revDirZ * 1.4)) <
+                      2.4
+                    ) {
+                      rearBlocked = true;
+                      break;
+                    }
+                  }
+                }
+
+                const targetRevSpeed = rearBlocked ? 0 : 2.4;
+                actor.currentSpeed = THREE.MathUtils.damp(
+                  actor.currentSpeed,
+                  targetRevSpeed,
+                  rearBlocked ? 14 : 6,
+                  stepDelta,
+                );
+                if (rearBlocked && actor.currentSpeed < 0.08) actor.currentSpeed = 0;
+                actor.isYielding = rearBlocked;
+
+                const step = actor.currentSpeed * stepDelta;
+                const segLen = Math.max(0.5, actor.gasReverseSegDist ?? 1.5);
+                const segProg = clamp(1 - dist / segLen, 0, 1);
+                const startYaw = actor.gasReverseStartYaw ?? actor.rotationY;
+                const endYaw = actor.gasExitLaneYaw ?? actor.rotationY;
+                const overallFrac =
+                  revIdx === 0 ? segProg * 0.12 : 0.12 + segProg * 0.88;
+                let yawDelta = endYaw - startYaw;
+                while (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
+                while (yawDelta < -Math.PI) yawDelta += Math.PI * 2;
+                actor.rotationY = startYaw + yawDelta * overallFrac;
+
+                if (!rearBlocked && dist <= step + 0.18) {
+                  actor.x = wp.x;
+                  actor.z = wp.z;
+                  const nextRevIdx = revIdx + 1;
+                  if (nextRevIdx < actor.gasReverseWaypoints.length) {
+                    actor.gasReverseIdx = nextRevIdx;
+                    const nextWp = actor.gasReverseWaypoints[nextRevIdx];
+                    actor.gasReverseSegDist = Math.max(
+                      0.5,
+                      Math.hypot(nextWp.x - actor.x, nextWp.z - actor.z),
+                    );
+                  } else {
+                    actor.rotationY = endYaw;
+                    const station = actor.gasStationId
+                      ? this.currentTargets.find(
+                          (t) => t.id === actor.gasStationId && t.kind === 'building-gas-station',
+                        )
+                      : undefined;
+                    const exitConn = station
+                      ? this.findNearestRoadConnectionForGasStation(
+                          station,
+                          getActorHalfWidth(actor.kind),
+                          1,
+                        )
+                      : null;
+                    if (!station || !exitConn) {
+                      this.clearActorGasState(actor);
+                      actor.lastRefueledAt = this.simElapsedSeconds;
+                      actor.gasTripTimer = this.sampleGasTripInterval();
+                      this.assignInitialGraphRoute(actor);
+                    } else {
+                      const remPts = exitConn.edge.points.slice(exitConn.pIdx);
+                      const firstRem = remPts[0];
+                      const skipFirst =
+                        firstRem &&
+                        Math.hypot(firstRem.x - exitConn.point.x, firstRem.z - exitConn.point.z) <
+                          0.7;
+                      const cleanRem = skipFirst ? remPts.slice(1) : remPts;
+                      actor.gasPhase = 'exiting-station';
+                      actor.graphNodeId = exitConn.edge.toNodeId;
+                      if (cleanRem.length > 0) {
+                        actor.subPath = cleanRem;
+                        actor.subPathIdx = 0;
+                        actor.gasExitRejoinSubIdx = 1;
+                      } else {
+                        const fallbackEnd =
+                          exitConn.edge.points[exitConn.edge.points.length - 1] ?? exitConn.point;
+                        actor.subPath = [fallbackEnd];
+                        actor.subPathIdx = 0;
+                        actor.gasExitRejoinSubIdx = 1;
+                      }
+                    }
+                  }
+                } else if (!rearBlocked && dist > 1e-4) {
+                  actor.x += revDirX * step;
+                  actor.z += revDirZ * step;
+                }
+
+                const wheelPivots = group.userData.wheelPivots as THREE.Group[] | undefined;
+                if (wheelPivots && actor.currentSpeed > 0) {
+                  const wheelR = (group.userData.wheelRadius as number | undefined) ?? 0.32;
+                  const spinAngle = (actor.currentSpeed * stepDelta) / wheelR;
+                  for (const pivot of wheelPivots) {
+                    pivot.rotation.z += spinAngle;
+                  }
+                }
+              }
+              group.position.x = actor.x;
+              group.position.z = actor.z;
+              group.position.y = THREE.MathUtils.damp(group.position.y, 0.015, 14, stepDelta);
+              group.rotation.y = actor.rotationY;
+              continue;
+            }
+
+            if (
               (actor.kind === 'sedan' || actor.kind === 'van') &&
               actor.parkingPhase === undefined &&
+              actor.gasPhase === undefined &&
               !actor.seekingRoad &&
               actor.graphNodeId !== undefined
             ) {
-              actor.parkingTripTimer =
-                (actor.parkingTripTimer ?? 420 + Math.random() * 180) - stepDelta;
-              if (actor.parkingTripTimer <= 0) {
+              if (hasGasStations) {
+                actor.gasTripTimer =
+                  (actor.gasTripTimer ?? this.sampleInitialGasTripTimer()) - stepDelta;
+              }
+              if (hasParkingLots) {
+                actor.parkingTripTimer =
+                  (actor.parkingTripTimer ?? 420 + Math.random() * 180) - stepDelta;
+              }
+
+              if (hasGasStations && (actor.gasTripTimer ?? Infinity) <= 0) {
+                if (!this.tryAssignGasTrip(id, actor)) {
+                  actor.gasTripTimer = 20 + Math.random() * 20;
+                }
+              } else if (hasParkingLots && (actor.parkingTripTimer ?? Infinity) <= 0) {
                 if (!this.tryAssignParkingTrip(id, actor)) {
                   actor.parkingTripTimer = 15 + Math.random() * 15;
                 }
@@ -9893,12 +12014,13 @@ export class StreetSimulatorScene {
             if (
               actor.subPath === undefined &&
               actor.parkingPhase === undefined &&
+              actor.gasPhase === undefined &&
               this.roadGraph.nodes.length > 0
             ) {
               this.assignInitialGraphRoute(actor);
             }
 
-            const onRoadNow = isPointInsideAnyRoadway(actor.x, actor.z, this.modularRoadEntries);
+            const onRoadNow = this.isPointInsideAnyRoadOrConnector(actor.x, actor.z);
             if (actor.seekingRoad && onRoadNow && (actor.subPathIdx ?? 0) > 0) {
               actor.seekingRoad = false;
             }
@@ -9908,7 +12030,9 @@ export class StreetSimulatorScene {
               actor.subPath &&
               (actor.graphNodeId !== undefined ||
                 actor.parkingPhase === 'entering-lot' ||
-                actor.parkingPhase === 'exiting-lot')
+                actor.parkingPhase === 'exiting-lot' ||
+                actor.gasPhase === 'entering-station' ||
+                actor.gasPhase === 'exiting-station')
                 ? actor.subPath[actor.subPathIdx ?? 0]
                 : undefined;
             const seekSteer =
@@ -9930,7 +12054,8 @@ export class StreetSimulatorScene {
                     cornerScale = clamp(1 - Math.abs(diff) * 0.65, 0.28, 1);
                   }
                 } else if (Math.abs(diff) > 0.2) {
-                  const isDenseCurve = (actor.subPath?.length ?? 0) >= 5 && !actor.parkingPhase;
+                  const isDenseCurve =
+                    (actor.subPath?.length ?? 0) >= 5 && !actor.parkingPhase && !actor.gasPhase;
                   const heavyPenalty =
                     isDenseCurve && (actor.kind === 'bus' || actor.kind === 'truck') ? 0.55 : 0.42;
                   const minTurnScale =
@@ -9968,11 +12093,13 @@ export class StreetSimulatorScene {
                 actor.seekingRoad && !onRoadNow
                   ? Math.min(actor.speed, 6.8)
                   : actor.speed * throttleRipple * weatherSpeedScale;
-              if (actor.parkingPhase === 'entering-lot') {
+              if (actor.parkingPhase === 'entering-lot' || actor.gasPhase === 'entering-station') {
                 effectiveBaseSpeed = Math.min(effectiveBaseSpeed, 3.3);
               } else if (actor.parkingPhase === 'exiting-lot' && (actor.subPathIdx ?? 0) <= 1) {
                 effectiveBaseSpeed = Math.min(effectiveBaseSpeed, 3.6);
-              } else if (actor.parkingOnFinalEdge) {
+              } else if (actor.gasPhase === 'exiting-station' && (actor.subPathIdx ?? 0) <= 0) {
+                effectiveBaseSpeed = Math.min(effectiveBaseSpeed, 5.2);
+              } else if (actor.parkingOnFinalEdge || actor.gasOnFinalEdge) {
                 effectiveBaseSpeed = Math.min(effectiveBaseSpeed, 6.2);
               }
               const targetSpeed = driverReacting
@@ -10032,7 +12159,9 @@ export class StreetSimulatorScene {
               ((actor.graphNodeId !== undefined &&
                 actor.graphNodeId < this.roadGraph.nodes.length) ||
                 actor.parkingPhase === 'entering-lot' ||
-                actor.parkingPhase === 'exiting-lot')
+                actor.parkingPhase === 'exiting-lot' ||
+                actor.gasPhase === 'entering-station' ||
+                actor.gasPhase === 'exiting-station')
             ) {
               const wp = actor.subPath[actor.subPathIdx ?? 0];
               if (wp) {
@@ -10053,7 +12182,10 @@ export class StreetSimulatorScene {
                   while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
                   while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
                   const turnGain =
-                    actor.parkingPhase === 'entering-lot' || actor.parkingPhase === 'exiting-lot'
+                    actor.parkingPhase === 'entering-lot' ||
+                    actor.parkingPhase === 'exiting-lot' ||
+                    actor.gasPhase === 'entering-station' ||
+                    actor.gasPhase === 'exiting-station'
                       ? 14.5
                       : actor.seekingRoad && !onRoadNow
                         ? 14.0
@@ -10066,7 +12198,10 @@ export class StreetSimulatorScene {
                 }
 
                 const baseSnapTolerance =
-                  actor.parkingPhase === 'entering-lot' || actor.parkingPhase === 'exiting-lot'
+                  actor.parkingPhase === 'entering-lot' ||
+                  actor.parkingPhase === 'exiting-lot' ||
+                  actor.gasPhase === 'entering-station' ||
+                  actor.gasPhase === 'exiting-station'
                     ? 0.2
                     : actor.subPath.length >= 5
                       ? 0.18
@@ -10080,6 +12215,8 @@ export class StreetSimulatorScene {
                   !actor.seekingRoad &&
                   actor.parkingPhase !== 'entering-lot' &&
                   actor.parkingPhase !== 'exiting-lot' &&
+                  actor.gasPhase !== 'entering-station' &&
+                  actor.gasPhase !== 'exiting-station' &&
                   actor.graphNodeId !== undefined &&
                   (actor.subPathIdx ?? 0) === actor.subPath.length - 1 &&
                   this.getWrapEdgeForNode(actor.graphNodeId) !== null;
@@ -10117,7 +12254,10 @@ export class StreetSimulatorScene {
                       actor.z = wp.z;
                       actor.subPathIdx = (actor.subPathIdx ?? 0) + 1;
                     }
-                    if (actor.seekingRoad && isPointInsideAnyRoadway(actor.x, actor.z, this.modularRoadEntries)) {
+                    if (
+                      actor.seekingRoad &&
+                      this.isPointInsideAnyRoadOrConnector(actor.x, actor.z)
+                    ) {
                       actor.seekingRoad = false;
                     }
 
@@ -10129,6 +12269,19 @@ export class StreetSimulatorScene {
                       this.clearActorParkingState(actor);
                       actor.lastParkedAt = this.simElapsedSeconds;
                       actor.parkingTripTimer = 420 + Math.random() * 180;
+                      if (needSeek) {
+                        this.assignInitialGraphRoute(actor);
+                      }
+                    }
+
+                    if (
+                      actor.gasPhase === 'exiting-station' &&
+                      (actor.subPathIdx ?? 0) >= (actor.gasExitRejoinSubIdx ?? 1)
+                    ) {
+                      const needSeek = actor.graphNodeId === undefined;
+                      this.clearActorGasState(actor);
+                      actor.lastRefueledAt = this.simElapsedSeconds;
+                      actor.gasTripTimer = this.sampleGasTripInterval();
                       if (needSeek) {
                         this.assignInitialGraphRoute(actor);
                       }
@@ -10160,6 +12313,35 @@ export class StreetSimulatorScene {
                         actor.graphNodeId = undefined;
                       } else {
                         this.clearActorParkingState(actor);
+                        this.assignInitialGraphRoute(actor);
+                      }
+                    } else if (
+                      actor.gasPhase === 'entering-station' &&
+                      actor.subPath &&
+                      (actor.subPathIdx ?? 0) >= actor.subPath.length
+                    ) {
+                      actor.gasPhase = 'fueling';
+                      actor.gasDwellTimer = 14 + Math.random() * 10;
+                      actor.currentSpeed = 0;
+                      actor.isYielding = false;
+                      actor.subPath = undefined;
+                      actor.subPathIdx = 0;
+                      actor.graphNodeId = undefined;
+                    } else if (
+                      actor.gasPhase === 'approaching-station' &&
+                      actor.gasOnFinalEdge &&
+                      actor.subPath &&
+                      (actor.subPathIdx ?? 0) >= actor.subPath.length
+                    ) {
+                      if (actor.gasEntryWaypoints && actor.gasEntryWaypoints.length > 0) {
+                        actor.gasPhase = 'entering-station';
+                        actor.gasOnFinalEdge = false;
+                        actor.subPath = actor.gasEntryWaypoints;
+                        actor.subPathIdx = 0;
+                        actor.graphNodeId = undefined;
+                      } else {
+                        this.clearActorGasState(actor);
+                        actor.gasTripTimer = this.sampleGasTripInterval();
                         this.assignInitialGraphRoute(actor);
                       }
                     } else {
@@ -10276,7 +12458,10 @@ export class StreetSimulatorScene {
             const targetY =
               actor.parkingPhase === 'entering-lot' ||
               actor.parkingPhase === 'reversing-out' ||
-              actor.parkingPhase === 'exiting-lot'
+              actor.parkingPhase === 'exiting-lot' ||
+              actor.gasPhase === 'entering-station' ||
+              actor.gasPhase === 'reversing-out' ||
+              actor.gasPhase === 'exiting-station'
                 ? Math.max(0.015, baseGroundY)
                 : baseGroundY;
             group.position.x = actor.x;
@@ -10392,6 +12577,7 @@ export class StreetSimulatorScene {
     this.curbMat.dispose();
     this.sidewalkMat.dispose();
     this.selectedSidewalkMat.dispose();
+    this.gasStationRoadMat.dispose();
     this.fogMistTex?.dispose();
     this.rainOffsets = null;
     this.rainSpeeds = null;

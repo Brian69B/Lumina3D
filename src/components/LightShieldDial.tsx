@@ -200,7 +200,7 @@ export function LightShieldDial({
     : 0;
 
   return (
-    <div className="flex h-full flex-col justify-between gap-2 rounded-lg border border-slate-800/90 bg-slate-950/60 p-3">
+    <div className="flex h-full flex-col justify-between gap-2.5 lg:pl-4">
       <div className="flex items-center justify-between gap-1.5">
         <div className="flex items-center gap-1.5">
           {blockedDeg > 0 ? (
@@ -208,18 +208,18 @@ export function LightShieldDial({
           ) : (
             <ShieldOff className="h-3.5 w-3.5 text-slate-400 shrink-0" />
           )}
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-300 whitespace-nowrap">
-            360° Light Shield
+          <span className="text-xs font-semibold text-slate-200 whitespace-nowrap">
+            Light Shield
           </span>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 text-[11px]">
           {customCount > 0 && (
-            <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono-tabular text-[10px] font-medium text-cyan-300 whitespace-nowrap">
-              {customCount} custom
+            <span className="font-mono-tabular text-cyan-300 whitespace-nowrap">
+              {customCount} custom ·
             </span>
           )}
           <span
-            className={`font-mono-tabular text-[11px] font-semibold whitespace-nowrap ${
+            className={`font-mono-tabular font-semibold whitespace-nowrap ${
               blockedDeg > 0 ? 'text-rose-400' : 'text-cyan-400'
             }`}
           >
@@ -229,7 +229,7 @@ export function LightShieldDial({
       </div>
 
       {/* Ring click mode toggle */}
-      <div className="grid grid-cols-2 gap-1 rounded-md border border-slate-800 bg-slate-900/90 p-0.5">
+      <div className="grid grid-cols-2 gap-1 rounded-md bg-slate-900/90 p-0.5">
         <button
           type="button"
           onClick={() => setDialTool('shield')}
@@ -487,7 +487,7 @@ export function LightShieldDial({
       </div>
 
       {/* Selected Shield Part Beam Angle Control */}
-      <div className="space-y-1.5 rounded-md border border-slate-800/80 bg-slate-900/60 p-2">
+      <div className="space-y-1.5 border-t border-slate-800/80 pt-2">
         <div className="flex items-center justify-between gap-1.5">
           <div className="flex items-center gap-1 min-w-0">
             <button

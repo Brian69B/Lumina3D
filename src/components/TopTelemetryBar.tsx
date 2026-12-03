@@ -1,13 +1,19 @@
-import { memo } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
+  Camera,
+  ChevronDown,
   CloudFog,
   CloudLightning,
   CloudRain,
+  Download,
+  FileJson,
+  FileSpreadsheet,
   Moon,
   Snowflake,
   Sun,
   Sunrise,
   Sunset,
+  Upload,
 } from 'lucide-react';
 import {
   AmbientMode,
@@ -36,6 +42,10 @@ interface TopTelemetryBarProps {
   weather: WeatherMode;
   onTimeOfDayChange: (timeOfDay: number) => void;
   onWeatherChange: (weather: WeatherMode) => void;
+  onExportSceneJson: () => void;
+  onExportPhotometricCsv: () => void;
+  onExportSnapshotPng: () => void;
+  onImportSceneFile: (file: File) => void;
 }
 
 const WEATHER_SHORT_LABELS: Record<WeatherMode, string> = {
@@ -59,7 +69,33 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
   weather,
   onTimeOfDayChange,
   onWeatherChange,
+  onExportSceneJson,
+  onExportPhotometricCsv,
+  onExportSnapshotPng,
+  onImportSceneFile,
 }: TopTelemetryBarProps) {
+  const [exportOpen, setExportOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!exportOpen) return;
+    const handleOutside = (e: PointerEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExportOpen(false);
+    };
+    window.addEventListener('pointerdown', handleOutside);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      window.removeEventListener('pointerdown', handleOutside);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [exportOpen]);
+
   const activeColor = activeFixture ? getFixtureHex(activeFixture) : '#f59e0b';
   const thresholdLabel = Number.isInteger(luxThreshold)
     ? luxThreshold.toFixed(0)
@@ -88,36 +124,30 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
           : 'text-indigo-300';
 
   return (
-    <header className="pointer-events-auto relative z-20 flex h-12 w-full items-center justify-between gap-3 border-b border-slate-800/90 bg-[#0b0e17]/95 px-3 sm:px-5">
-      {/* Zone 1: Brand & Active Fixture Summary */}
+    <header className="pointer-events-auto relative z-20 flex h-11 w-full items-center justify-between gap-4 border-b border-slate-800/80 bg-[#0b0e17]/95 px-3 sm:px-5">
+      {/* Zone 1: Brand Lockup */}
       <div className="flex items-center gap-2.5 min-w-0">
         <img
           src="/assets/app-icon.png"
           alt="LuminaStreet 3D"
-          className="h-7 w-7 rounded-lg object-cover shadow-sm shrink-0"
+          className="h-6 w-6 rounded-md object-cover shadow-sm shrink-0"
         />
         <span className="text-sm font-semibold tracking-tight text-slate-100 whitespace-nowrap shrink-0">
           LuminaStreet 3D
         </span>
         {activeFixture && (
-          <div className="hidden 2xl:flex items-center gap-2 border-l border-slate-800/90 pl-3 text-xs text-slate-400 whitespace-nowrap min-w-0">
+          <div className="hidden 2xl:flex items-center gap-1.5 text-xs text-slate-400 whitespace-nowrap min-w-0 pl-1">
             <span
-              className="inline-block h-2.5 w-2.5 rounded-xs border border-white/20 shrink-0"
+              className="inline-block h-2 w-2 rounded-xs shrink-0"
               style={{ backgroundColor: activeColor }}
               aria-hidden="true"
             />
-            <span className="font-medium text-slate-200 truncate max-w-[140px]">
+            <span className="text-slate-300 truncate max-w-[140px]">
               {activeFixture.name}
-            </span>
-            <span className="font-mono-tabular text-slate-400">
-              {activeFixture.height.toFixed(1)}m · {activeFixture.angleRange}° ·{' '}
-              {activeFixture.useCustomColor
-                ? activeFixture.customColor.toUpperCase()
-                : `${activeFixture.kelvin}K`}
             </span>
             {fixtureCount > 1 && (
               <span className="font-mono-tabular text-[11px] text-slate-500">
-                ({fixtureCount} lights)
+                · {fixtureCount} lights
               </span>
             )}
           </div>
@@ -127,7 +157,7 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
       {/* Zone 2: Atmosphere Controls (Time of Day + Weather) */}
       <div className="flex items-center gap-2.5 shrink-0">
         <div
-          className="flex items-center gap-2 rounded-md border border-slate-800/90 bg-slate-900/70 px-2.5 py-1 whitespace-nowrap"
+          className="flex items-center gap-2 rounded-md bg-slate-900/75 px-2.5 py-1 whitespace-nowrap"
           title={`Time of day: ${formattedTime} (${phaseLabel}, ~${ambientKelvin} K ambient)`}
         >
           <TimeIcon className={`h-3.5 w-3.5 shrink-0 ${iconTone}`} aria-hidden="true" />
@@ -143,18 +173,18 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
             aria-valuetext={`${formattedTime} ${phaseLabel}, ${ambientKelvin} Kelvin`}
             className="instrument-slider time-of-day-slider w-20 sm:w-24"
           />
-          <div className="flex items-baseline gap-1 min-w-[78px]">
+          <div className="flex items-baseline gap-1 min-w-[74px]">
             <span className="font-mono-tabular text-xs font-semibold text-slate-100">
               {formattedTime}
             </span>
-            <span className="text-[11px] font-medium text-slate-400">
+            <span className="text-[11px] text-slate-400">
               {phaseLabel}
             </span>
           </div>
         </div>
 
         <div
-          className="hidden md:flex items-center gap-0.5 rounded-md border border-slate-800/90 bg-slate-900/70 p-0.5"
+          className="hidden md:flex items-center gap-0.5 rounded-md bg-slate-900/75 p-0.5"
           role="group"
           aria-label="Weather"
         >
@@ -181,45 +211,41 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
                 onClick={() => onWeatherChange(opt.id)}
                 className={`flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                   active
-                    ? 'bg-cyan-500/20 text-cyan-200 ring-1 ring-inset ring-cyan-500/50'
+                    ? 'bg-cyan-500/20 text-cyan-200'
                     : 'text-slate-400 hover:bg-slate-800/80 hover:text-slate-100'
                 }`}
               >
-                <Icon className="h-3 w-3 shrink-0" />
-                <span className="hidden lg:inline">{WEATHER_SHORT_LABELS[opt.id]}</span>
+                <Icon className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden xl:inline">{WEATHER_SHORT_LABELS[opt.id]}</span>
               </button>
             );
           })}
         </div>
       </div>
 
-      {/* Zone 3: Live Photometric Telemetry */}
-      <div className="flex items-center gap-3.5 lg:gap-4 shrink-0">
-        {/* Live Cursor Lux Probe */}
+      {/* Zone 3: Key Photometric Readouts & File Menu */}
+      <div className="flex items-center gap-4 shrink-0">
         <div className="flex items-baseline gap-1.5 whitespace-nowrap">
-          <span className="text-[11px] font-medium text-slate-400">Probe</span>
+          <span className="text-[11px] text-slate-400">Probe</span>
           {stats.cursorLux !== null && stats.cursorWorld ? (
             <span
               className={`font-mono-tabular text-xs sm:text-sm font-semibold ${
-                meetsThreshold ? 'text-cyan-400' : 'text-slate-300'
+                meetsThreshold ? 'text-cyan-400' : 'text-slate-200'
               }`}
+              title={`Ground coordinates (${stats.cursorWorld.x.toFixed(1)}, ${stats.cursorWorld.z.toFixed(1)}m)`}
             >
               {stats.cursorLux >= 100
                 ? stats.cursorLux.toFixed(0)
                 : stats.cursorLux.toFixed(1)}{' '}
               <span className="text-[11px] font-normal text-slate-400">lx</span>
-              <span className="hidden xl:inline ml-1.5 text-[10px] font-normal text-slate-500">
-                ({stats.cursorWorld.x.toFixed(1)}, {stats.cursorWorld.z.toFixed(1)}m)
-              </span>
             </span>
           ) : (
             <span className="font-mono-tabular text-xs text-slate-500">— lx</span>
           )}
         </div>
 
-        {/* Peak Ground Lux */}
-        <div className="hidden sm:flex items-baseline gap-1.5 whitespace-nowrap border-l border-slate-800/80 pl-3.5">
-          <span className="text-[11px] font-medium text-slate-400">Peak</span>
+        <div className="hidden sm:flex items-baseline gap-1.5 whitespace-nowrap">
+          <span className="text-[11px] text-slate-400">Peak</span>
           <span className="font-mono-tabular text-xs sm:text-sm font-semibold text-amber-400">
             {stats.peakGroundLux >= 100
               ? stats.peakGroundLux.toFixed(0)
@@ -228,48 +254,31 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
           </span>
         </div>
 
-        {/* Lit Footprint Area */}
-        <div className="hidden lg:flex items-baseline gap-1.5 whitespace-nowrap border-l border-slate-800/80 pl-3.5">
-          <span className="text-[11px] font-medium text-slate-400">
-            Area ≥{thresholdLabel}
-          </span>
+        <div className="hidden lg:flex items-baseline gap-1.5 whitespace-nowrap">
+          <span className="text-[11px] text-slate-400">≥{thresholdLabel} lx</span>
           <span className="font-mono-tabular text-xs sm:text-sm font-semibold text-slate-200">
             {stats.footprintAreaSqM.toLocaleString()}{' '}
             <span className="text-[11px] font-normal text-slate-400">m²</span>
           </span>
         </div>
 
-        {/* Beam Center Throw */}
-        <div className="hidden xl:flex items-baseline gap-1.5 whitespace-nowrap border-l border-slate-800/80 pl-3.5">
-          <span className="text-[11px] font-medium text-slate-400">Throw</span>
-          <span className="font-mono-tabular text-xs sm:text-sm font-semibold text-slate-200">
-            {stats.centerThrowDistM !== null
-              ? `${stats.centerThrowDistM.toFixed(1)} m`
-              : 'Horizon+'}
-          </span>
-        </div>
-
-        {/* Camera Fly Speed */}
-        <div
-          className="hidden sm:flex items-baseline gap-1.5 whitespace-nowrap border-l border-slate-800/80 pl-3.5"
-          title="Camera fly & pan speed (press keys 1–9)"
-        >
-          <span className="text-[11px] font-medium text-slate-400">Fly</span>
-          <span
-            className={`font-mono-tabular text-xs sm:text-sm font-semibold transition-colors ${
-              speedHighlighted ? 'text-amber-400' : 'text-slate-200'
-            }`}
+        {speedHighlighted && (
+          <div
+            className="hidden sm:flex items-baseline gap-1.5 whitespace-nowrap"
+            title="Camera fly & pan speed (keys 1–9)"
           >
-            {moveSpeed.toFixed(1)}×
-          </span>
-        </div>
+            <span className="text-[11px] text-slate-400">Fly</span>
+            <span className="font-mono-tabular text-xs sm:text-sm font-semibold text-amber-400">
+              {moveSpeed.toFixed(1)}×
+            </span>
+          </div>
+        )}
 
-        {/* Lux Isoline Legend */}
         {showLuxHeatmap && (
-          <div className="hidden 2xl:flex items-center gap-1.5 text-[10px] font-mono-tabular text-slate-400 whitespace-nowrap border-l border-slate-800/80 pl-3.5">
+          <div className="hidden 2xl:flex items-center gap-1.5 text-[10px] font-mono-tabular text-slate-400 whitespace-nowrap">
             <span>{thresholdLabel}</span>
             <div
-              className="h-2 w-16 rounded-sm"
+              className="h-1.5 w-14 rounded-sm"
               style={{
                 background:
                   'linear-gradient(90deg, #0f6be0 0%, #0ac7e6 25%, #24d67a 50%, #faa814 75%, #fff2c7 100%)',
@@ -279,6 +288,129 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
             <span>{scaleMax}+ lx</span>
           </div>
         )}
+
+        {/* Export / Import File Menu */}
+        <div ref={exportMenuRef} className="relative">
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".json,application/json"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) {
+                onImportSceneFile(file);
+              }
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            aria-expanded={exportOpen}
+            aria-haspopup="menu"
+            onClick={() => setExportOpen((o) => !o)}
+            className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+              exportOpen
+                ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-200'
+                : 'border-slate-700/80 bg-slate-900/90 text-slate-200 hover:border-slate-600 hover:bg-slate-800 hover:text-white'
+            }`}
+            title="Export scene, photometric report, or snapshot"
+          >
+            <Download className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
+            <span className="hidden sm:inline">Export</span>
+            <ChevronDown className="h-3 w-3 text-slate-400 shrink-0" />
+          </button>
+
+          {exportOpen && (
+            <div
+              role="menu"
+              aria-label="Export or import file"
+              className="absolute right-0 top-full z-40 mt-1.5 w-60 rounded-lg border border-slate-700/90 bg-[#0b0e17]/98 p-1.5 shadow-2xl backdrop-blur-md"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onExportSceneJson();
+                  setExportOpen(false);
+                }}
+                className="flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-slate-800/85"
+              >
+                <FileJson className="mt-0.5 h-4 w-4 text-amber-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-slate-100">
+                    Export Scene (.json)
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    Lights, objects, and settings
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onExportPhotometricCsv();
+                  setExportOpen(false);
+                }}
+                className="flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-slate-800/85"
+              >
+                <FileSpreadsheet className="mt-0.5 h-4 w-4 text-emerald-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-slate-100">
+                    Photometric Report (.csv)
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    Fixture specs & lux summary
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onExportSnapshotPng();
+                  setExportOpen(false);
+                }}
+                className="flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-slate-800/85"
+              >
+                <Camera className="mt-0.5 h-4 w-4 text-cyan-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-slate-100">
+                    3D Viewport Snapshot (.png)
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    High-res image of current view
+                  </div>
+                </div>
+              </button>
+
+              <div className="my-1 border-t border-slate-800/90" />
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setExportOpen(false);
+                  importInputRef.current?.click();
+                }}
+                className="flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-slate-800/85"
+              >
+                <Upload className="mt-0.5 h-4 w-4 text-slate-300 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-slate-100">
+                    Import Scene (.json)
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    Load a saved scene file
+                  </div>
+                </div>
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     </header>
   );

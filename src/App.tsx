@@ -47,6 +47,12 @@ import {
   generatePedestrianCrossingPath,
   SCENE_PRESETS,
 } from './utils/photometrics';
+import {
+  exportPhotometricCsvFile,
+  exportSceneAsJsonFile,
+  exportSnapshotPngFile,
+  parseImportedSceneJson,
+} from './utils/sceneExport';
 
 const INITIAL_PRESET = SCENE_PRESETS[0];
 
@@ -214,6 +220,7 @@ export default function App() {
   const [contextLost, setContextLost] = useState<boolean>(false);
   const [touchDetected, setTouchDetected] = useState<boolean>(false);
   const [touchDismissed, setTouchDismissed] = useState<boolean>(false);
+  const [fileError, setFileError] = useState<string | null>(null);
 
   const [settings, setSettings] = useState<ViewportSettings>({
     showBeamEnvelope: true,
@@ -752,19 +759,52 @@ export default function App() {
     };
   }, [controlsConfig.keybinds]);
 
-  // Show touch movement buttons automatically once the user touches the screen with fingers
+  // Show touch movement buttons only while actively using touch; hide when mouse or keyboard is used
   useEffect(() => {
-    const markTouch = () => setTouchDetected(true);
-    const onPointerDown = (e: PointerEvent) => {
+    let lastTouchMs = 0;
+
+    const showForTouch = () => {
+      lastTouchMs = performance.now();
+      setTouchDetected((prev) => (prev ? prev : true));
+      setTouchDismissed((prev) => (prev ? false : prev));
+    };
+
+    const hideForMouseOrKey = () => {
+      setTouchDetected((prev) => (prev ? false : prev));
+    };
+
+    const onPointerDownOrMove = (e: PointerEvent) => {
       if (e.pointerType === 'touch') {
-        markTouch();
+        showForTouch();
+      } else if (
+        e.pointerType === 'mouse' &&
+        performance.now() - lastTouchMs > 400
+      ) {
+        hideForMouseOrKey();
       }
     };
-    window.addEventListener('pointerdown', onPointerDown, { capture: true, passive: true });
-    window.addEventListener('touchstart', markTouch, { capture: true, passive: true });
+
+    const onWheel = () => {
+      if (performance.now() - lastTouchMs > 400) {
+        hideForMouseOrKey();
+      }
+    };
+
+    const onKeyDown = () => {
+      hideForMouseOrKey();
+    };
+
+    window.addEventListener('pointerdown', onPointerDownOrMove, { capture: true, passive: true });
+    window.addEventListener('pointermove', onPointerDownOrMove, { capture: true, passive: true });
+    window.addEventListener('touchstart', showForTouch, { capture: true, passive: true });
+    window.addEventListener('wheel', onWheel, { capture: true, passive: true });
+    window.addEventListener('keydown', onKeyDown, { capture: true, passive: true });
     return () => {
-      window.removeEventListener('pointerdown', onPointerDown, { capture: true });
-      window.removeEventListener('touchstart', markTouch, { capture: true });
+      window.removeEventListener('pointerdown', onPointerDownOrMove, { capture: true });
+      window.removeEventListener('pointermove', onPointerDownOrMove, { capture: true });
+      window.removeEventListener('touchstart', showForTouch, { capture: true });
+      window.removeEventListener('wheel', onWheel, { capture: true });
+      window.removeEventListener('keydown', onKeyDown, { capture: true });
     };
   }, []);
 
@@ -998,6 +1038,57 @@ export default function App() {
     });
   }, []);
 
+  const handleExportSceneJson = useCallback(() => {
+    setFileError(null);
+    exportSceneAsJsonFile(fixtures, targets, settings, stats, activePresetId);
+  }, [fixtures, targets, settings, stats, activePresetId]);
+
+  const handleExportPhotometricCsv = useCallback(() => {
+    setFileError(null);
+    exportPhotometricCsvFile(fixtures, settings, stats);
+  }, [fixtures, settings, stats]);
+
+  const handleExportSnapshotPng = useCallback(() => {
+    setFileError(null);
+    const dataUrl = sceneRef.current?.captureSnapshotDataUrl();
+    if (!dataUrl) {
+      setFileError('Unable to capture 3D viewport snapshot right now.');
+      return;
+    }
+    exportSnapshotPngFile(dataUrl);
+  }, []);
+
+  const handleImportSceneFile = useCallback((file: File) => {
+    setFileError(null);
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const text = typeof reader.result === 'string' ? reader.result : '';
+        const imported = parseImportedSceneJson(text);
+        setFixtures(imported.fixtures);
+        setTargets(imported.targets);
+        setActiveFixtureId(imported.fixtures[0].id);
+        setSelectedTargetId(null);
+        setSelectedSidewalk(null);
+        setCanvasSelectedFixtureId(null);
+        if (imported.activePresetId) {
+          setActivePresetId(imported.activePresetId);
+        }
+        if (imported.settings) {
+          setSettings((prev) => ({ ...prev, ...imported.settings }));
+        }
+      } catch (err) {
+        setFileError(
+          err instanceof Error ? err.message : 'Could not import scene file.',
+        );
+      }
+    };
+    reader.onerror = () => {
+      setFileError('Failed to read the selected file.');
+    };
+    reader.readAsText(file);
+  }, []);
+
   const handleDragStartBuilderTool = useCallback(
     (tool: Exclude<BuilderTool, null>) => {
       draggedToolRef.current = tool;
@@ -1070,6 +1161,10 @@ export default function App() {
         weather={settings.weather}
         onTimeOfDayChange={(timeOfDay) => handleUpdateSettings({ timeOfDay })}
         onWeatherChange={(weather) => handleUpdateSettings({ weather })}
+        onExportSceneJson={handleExportSceneJson}
+        onExportPhotometricCsv={handleExportPhotometricCsv}
+        onExportSnapshotPng={handleExportSnapshotPng}
+        onImportSceneFile={handleImportSceneFile}
       />
 
       {/* Dedicated Isolated WebGL Viewport Container */}
@@ -1086,14 +1181,22 @@ export default function App() {
         />
 
         {/* Floating Selection Inspector HUD for clicked objects, sidewalks, or light poles */}
+        {fileError && (
+          <div className="pointer-events-auto absolute top-3 right-3 z-30 flex items-center gap-2 rounded-lg border border-rose-500/60 bg-[#0b0e17]/95 px-3 py-1.5 text-xs text-rose-200 shadow-xl">
+            <span>{fileError}</span>
+            <button
+              type="button"
+              onClick={() => setFileError(null)}
+              className="rounded p-0.5 text-rose-300 hover:bg-rose-500/20"
+              aria-label="Dismiss file error"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
         {builderTool === null && (selectedTarget || selectedSidewalk || canvasSelectedFixture) && (
-          <div className="pointer-events-auto absolute top-3 left-1/2 z-20 flex max-w-[calc(100vw-24px)] -translate-x-1/2 flex-wrap items-center gap-2.5 rounded-lg border border-cyan-500/45 bg-[#0b0e17]/90 backdrop-blur-md px-3 py-1.5 text-xs shadow-2xl">
+          <div className="pointer-events-auto absolute top-3 left-1/2 z-20 flex max-w-[calc(100vw-24px)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-lg border border-white/10 bg-[#0b0e17]/85 backdrop-blur-md px-3 py-1.5 text-xs shadow-2xl">
             <div className="flex items-center gap-2 min-w-0">
-              <span
-                className={`h-2 w-2 rounded-xs shrink-0 ${
-                  selectedTarget || selectedSidewalk ? 'bg-cyan-400' : 'bg-amber-400'
-                }`}
-              />
               <span className="font-semibold text-slate-100 whitespace-nowrap">
                 {selectedTarget
                   ? selectedTarget.label
@@ -1103,10 +1206,10 @@ export default function App() {
               </span>
               <span className="font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap">
                 {selectedTarget
-                  ? `(${selectedTarget.position.x.toFixed(1)}, ${selectedTarget.position.z.toFixed(1)}) · ${selectedTargetDeg}°`
+                  ? `${selectedTargetDeg}°`
                   : selectedSidewalk
-                    ? `(${selectedSidewalk.position.x.toFixed(1)}, ${selectedSidewalk.position.z.toFixed(1)}) · Sidewalk`
-                    : `(${canvasSelectedFixture!.position.x.toFixed(1)}, ${canvasSelectedFixture!.position.z.toFixed(1)}) · Pole ${canvasSelectedFixture!.poleYawAngle ?? canvasSelectedFixture!.yawAngle}° · Aim ${canvasSelectedFixture!.yawAngle}°`}
+                    ? 'Sidewalk'
+                    : `Pole ${canvasSelectedFixture!.poleYawAngle ?? canvasSelectedFixture!.yawAngle}° · Aim ${canvasSelectedFixture!.yawAngle}°`}
               </span>
             </div>
 
@@ -1120,82 +1223,49 @@ export default function App() {
               const curL = selectedTarget.length ?? bDims.length;
               const curH = selectedTarget.height ?? bDims.height;
               return (
-                <div className="flex flex-wrap items-center gap-2 border-l border-slate-800 pl-2.5">
-                  <div className="flex items-center gap-0.5 rounded border border-slate-800 bg-slate-900/90 px-1 py-0.5">
-                    <button
-                      type="button"
-                      onClick={() => handleAdjustTargetDimension(selectedTarget.id, 'width', -1)}
-                      className="rounded px-1 text-[10px] font-medium text-slate-300 hover:bg-slate-800 hover:text-white"
-                      title="Decrease width by 1m"
+                <div className="flex flex-wrap items-center divide-x divide-slate-800/80 border-l border-slate-800/80 pl-2">
+                  {(
+                    [
+                      { axis: 'width', label: 'W', val: curW, step: 1 },
+                      { axis: 'length', label: 'L', val: curL, step: 1 },
+                      { axis: 'height', label: 'H', val: curH, step: 2 },
+                    ] as const
+                  ).map((dim, idx) => (
+                    <div
+                      key={dim.axis}
+                      className={`flex items-center gap-0.5 ${idx > 0 ? 'pl-1.5' : ''} pr-1.5 last:pr-0`}
                     >
-                      −
-                    </button>
-                    <span className="px-1 font-mono-tabular text-[11px] text-cyan-300 whitespace-nowrap">
-                      W {curW.toFixed(1)}m
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleAdjustTargetDimension(selectedTarget.id, 'width', 1)}
-                      className="rounded px-1 text-[10px] font-medium text-slate-300 hover:bg-slate-800 hover:text-white"
-                      title="Increase width by 1m"
-                    >
-                      +
-                    </button>
-                  </div>
-
-                  <div className="flex items-center gap-0.5 rounded border border-slate-800 bg-slate-900/90 px-1 py-0.5">
-                    <button
-                      type="button"
-                      onClick={() => handleAdjustTargetDimension(selectedTarget.id, 'length', -1)}
-                      className="rounded px-1 text-[10px] font-medium text-slate-300 hover:bg-slate-800 hover:text-white"
-                      title="Decrease length by 1m"
-                    >
-                      −
-                    </button>
-                    <span className="px-1 font-mono-tabular text-[11px] text-cyan-300 whitespace-nowrap">
-                      L {curL.toFixed(1)}m
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleAdjustTargetDimension(selectedTarget.id, 'length', 1)}
-                      className="rounded px-1 text-[10px] font-medium text-slate-300 hover:bg-slate-800 hover:text-white"
-                      title="Increase length by 1m"
-                    >
-                      +
-                    </button>
-                  </div>
-
-                  <div className="flex items-center gap-0.5 rounded border border-slate-800 bg-slate-900/90 px-1 py-0.5">
-                    <button
-                      type="button"
-                      onClick={() => handleAdjustTargetDimension(selectedTarget.id, 'height', -2)}
-                      className="rounded px-1 text-[10px] font-medium text-slate-300 hover:bg-slate-800 hover:text-white"
-                      title="Decrease height by 2m"
-                    >
-                      −
-                    </button>
-                    <span className="px-1 font-mono-tabular text-[11px] text-cyan-300 whitespace-nowrap">
-                      H {curH.toFixed(1)}m
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleAdjustTargetDimension(selectedTarget.id, 'height', 2)}
-                      className="rounded px-1 text-[10px] font-medium text-slate-300 hover:bg-slate-800 hover:text-white"
-                      title="Increase height by 2m"
-                    >
-                      +
-                    </button>
-                  </div>
+                      <button
+                        type="button"
+                        onClick={() => handleAdjustTargetDimension(selectedTarget.id, dim.axis, -dim.step)}
+                        className="rounded px-1 text-[10px] font-medium text-slate-400 hover:bg-slate-800 hover:text-white"
+                        title={`Decrease ${dim.axis} by ${dim.step}m`}
+                      >
+                        −
+                      </button>
+                      <span className="px-0.5 font-mono-tabular text-[11px] text-cyan-300 whitespace-nowrap">
+                        {dim.label} {dim.val.toFixed(1)}m
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleAdjustTargetDimension(selectedTarget.id, dim.axis, dim.step)}
+                        className="rounded px-1 text-[10px] font-medium text-slate-400 hover:bg-slate-800 hover:text-white"
+                        title={`Increase ${dim.axis} by ${dim.step}m`}
+                      >
+                        +
+                      </button>
+                    </div>
+                  ))}
                 </div>
               );
             })()}
 
             {selectedTarget && getRoadSidewalkPartKeys(selectedTarget.kind).length > 0 && (
-              <div className="flex items-center gap-1 border-l border-slate-800 pl-2.5">
+              <div className="flex items-center border-l border-slate-800/80 pl-2">
                 <button
                   type="button"
                   onClick={() => handleToggleRoadSidewalks(selectedTarget.id)}
-                  className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-200 hover:border-cyan-500/60 hover:text-white whitespace-nowrap shrink-0"
+                  className="rounded bg-slate-900/90 px-2 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0"
                   title="Toggle attached sidewalks on this road segment"
                 >
                   {(selectedTarget.hiddenSidewalks?.length ?? 0) > 0
@@ -1205,13 +1275,13 @@ export default function App() {
               </div>
             )}
 
-            <div className="flex items-center gap-1 border-l border-slate-800 pl-2.5">
+            <div className="flex items-center gap-1 border-l border-slate-800/80 pl-2">
               {!selectedSidewalk && (
                 <>
                   <button
                     type="button"
                     onClick={() => handleRotateSelected(-Math.PI / 4)}
-                    className="flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-200 hover:border-cyan-500/60 hover:text-white whitespace-nowrap shrink-0"
+                    className="flex items-center gap-1 rounded bg-slate-900/90 px-2 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0"
                     title="Rotate -45° (Shift+R)"
                   >
                     <RotateCcw className="h-3 w-3 text-cyan-400" />
@@ -1220,11 +1290,11 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => handleRotateSelected(Math.PI / 4)}
-                    className="flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-200 hover:border-cyan-500/60 hover:text-white whitespace-nowrap shrink-0"
+                    className="flex items-center gap-1 rounded bg-slate-900/90 px-2 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0"
                     title={`Rotate +45° (${formatKeyCode(controlsConfig.keybinds.rotate)})`}
                   >
                     <RotateCw className="h-3 w-3 text-cyan-400" />
-                    <span>+45° ({formatKeyCode(controlsConfig.keybinds.rotate)})</span>
+                    <span>+45°</span>
                   </button>
                 </>
               )}
@@ -1232,7 +1302,7 @@ export default function App() {
                 type="button"
                 disabled={!selectedTarget && !selectedSidewalk && fixtures.length <= 1}
                 onClick={handleDeleteSelected}
-                className="flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] font-medium text-rose-300 hover:border-rose-500/60 hover:bg-rose-500/15 disabled:opacity-35 whitespace-nowrap shrink-0"
+                className="flex items-center gap-1 rounded bg-slate-900/90 px-2 py-1 text-[11px] font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-35 whitespace-nowrap shrink-0"
                 title={
                   !selectedTarget && !selectedSidewalk && fixtures.length <= 1
                     ? 'At least 1 light fixture is required'
@@ -1240,7 +1310,7 @@ export default function App() {
                 }
               >
                 <Trash2 className="h-3 w-3" />
-                <span>Delete ({formatKeyCode(controlsConfig.keybinds.delete)})</span>
+                <span>Delete</span>
               </button>
               <button
                 type="button"
@@ -1311,6 +1381,10 @@ export default function App() {
         controlsConfig={controlsConfig}
         onUpdateControlsConfig={setControlsConfig}
         onResetControlsConfig={handleResetControlsConfig}
+        onExportSceneJson={handleExportSceneJson}
+        onExportPhotometricCsv={handleExportPhotometricCsv}
+        onExportSnapshotPng={handleExportSnapshotPng}
+        onImportSceneFile={handleImportSceneFile}
       />
     </div>
   );
