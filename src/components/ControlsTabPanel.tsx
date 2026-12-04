@@ -120,13 +120,13 @@ export function ControlsTabPanel({
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs text-slate-300">Rotate Camera</span>
-            <div className="flex items-center gap-0.5 rounded-md bg-slate-900 p-0.5">
+            <div className="flex items-center gap-1 rounded-lg bg-slate-900 p-1">
               {MOUSE_BUTTON_OPTIONS.map((opt) => (
                 <button
                   key={opt.id}
                   type="button"
                   onClick={() => handleSetRotateButton(opt.id)}
-                  className={`rounded px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                     controlsConfig.rotateMouseButton === opt.id
                       ? 'bg-amber-500 text-slate-950 font-semibold'
                       : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -140,13 +140,13 @@ export function ControlsTabPanel({
 
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs text-slate-300">Pan Camera</span>
-            <div className="flex items-center gap-0.5 rounded-md bg-slate-900 p-0.5">
+            <div className="flex items-center gap-1 rounded-lg bg-slate-900 p-1">
               {MOUSE_BUTTON_OPTIONS.map((opt) => (
                 <button
                   key={opt.id}
                   type="button"
                   onClick={() => handleSetPanButton(opt.id)}
-                  className={`rounded px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                     controlsConfig.panMouseButton === opt.id
                       ? 'bg-cyan-400 text-slate-950 font-semibold'
                       : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -201,7 +201,7 @@ export function ControlsTabPanel({
                       })
                     }
                     title={`Key ${idx + 1}: ${spd.toFixed(1)}× camera fly & pan speed`}
-                    className={`rounded border py-0.5 font-mono-tabular text-[10px] transition-colors ${
+                    className={`min-h-[36px] rounded-md border py-1 font-mono-tabular text-xs transition-colors ${
                       active
                         ? 'border-amber-400 bg-amber-500/20 text-amber-300 font-semibold'
                         : 'border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-700 hover:text-slate-200'
@@ -279,7 +279,7 @@ export function ControlsTabPanel({
       </div>
 
       {/* Right Column: Rebindable Keyboard Shortcuts */}
-      <div className="flex flex-col justify-between space-y-2.5 border-t border-slate-800/75 pt-3 lg:col-span-7 lg:border-t-0 lg:pt-0 lg:pl-5">
+      <div className="flex flex-col space-y-2.5 border-t border-slate-800/75 pt-3 lg:col-span-7 lg:border-t-0 lg:pt-0 lg:pl-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
             <Keyboard className="h-3.5 w-3.5 text-amber-400" />
@@ -298,22 +298,22 @@ export function ControlsTabPanel({
               setListeningAction(null);
               onResetControlsConfig();
             }}
-            className="flex items-center gap-1 rounded border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-300 hover:border-amber-500/50 hover:text-white whitespace-nowrap shrink-0"
+            className="flex min-h-[36px] items-center gap-1.5 rounded-md border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-300 hover:border-amber-500/50 hover:text-white whitespace-nowrap shrink-0"
             title="Restore default mouse and keyboard controls"
           >
-            <RotateCcw className="h-3 w-3" />
+            <RotateCcw className="h-3.5 w-3.5" />
             <span>Reset</span>
           </button>
         </div>
 
-        <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
           {KEYBIND_ROWS.map((row) => {
             const isListening = listeningAction === row.action;
             const boundCode = controlsConfig.keybinds[row.action];
             return (
               <div
                 key={row.action}
-                className={`flex items-center justify-between gap-2 rounded-md px-2 py-1 ${
+                className={`flex min-h-[44px] items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 ${
                   isListening ? 'bg-cyan-500/15' : 'bg-slate-900/60'
                 }`}
               >
@@ -325,7 +325,7 @@ export function ControlsTabPanel({
                   onClick={() =>
                     setListeningAction(isListening ? null : row.action)
                   }
-                  className={`min-w-[64px] rounded border px-2 py-0.5 text-center font-mono-tabular text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  className={`min-h-[36px] min-w-[72px] rounded-md border px-2.5 py-1.5 text-center font-mono-tabular text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                     isListening
                       ? 'border-cyan-400 bg-cyan-400 text-slate-950'
                       : 'border-slate-700/80 bg-slate-950 text-amber-300 hover:border-cyan-500/60 hover:text-white'
@@ -337,11 +337,11 @@ export function ControlsTabPanel({
             );
           })}
 
-          <div className="flex items-center justify-between gap-2 rounded-md bg-slate-900/40 px-2 py-1">
+          <div className="flex min-h-[44px] items-center justify-between gap-2 rounded-lg bg-slate-900/40 px-2.5 py-1.5">
             <span className="text-xs text-slate-400 truncate">
               Cancel / Deselect
             </span>
-            <span className="min-w-[64px] rounded border border-slate-800/80 bg-slate-950/60 px-2 py-0.5 text-center font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap shrink-0">
+            <span className="flex min-h-[36px] min-w-[72px] items-center justify-center rounded-md border border-slate-800/80 bg-slate-950/60 px-2.5 py-1.5 text-center font-mono-tabular text-xs text-slate-400 whitespace-nowrap shrink-0">
               Esc
             </span>
           </div>

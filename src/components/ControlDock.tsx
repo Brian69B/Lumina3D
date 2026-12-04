@@ -15,9 +15,6 @@ import {
   ChevronRight,
   ChevronUp,
   CircleDot,
-  CloudFog,
-  CloudLightning,
-  CloudRain,
   Coffee,
   Copy,
   CornerDownRight,
@@ -40,7 +37,6 @@ import {
   LayoutGrid,
   Lightbulb,
   Milestone,
-  Moon,
   MousePointer2,
   Plus,
   RotateCw,
@@ -48,12 +44,8 @@ import {
   Search,
   ShieldPlus,
   Sliders,
-  Snowflake,
   Sprout,
   Spline,
-  Sun,
-  Sunrise,
-  Sunset,
   Trash2,
   Trees,
   Truck,
@@ -76,10 +68,7 @@ import {
   PhotometricStats,
   StreetTarget,
   TargetKind,
-  TIME_OF_DAY_OPTIONS,
   ViewportSettings,
-  WEATHER_OPTIONS,
-  WeatherMode,
 } from '../types/lighting';
 import { getFixtureHex, kelvinToRgb, rgbToHex, SCENE_PRESETS } from '../utils/photometrics';
 import { ControlsTabPanel } from './ControlsTabPanel';
@@ -145,7 +134,37 @@ const KELVIN_STOPS = [
 
 const CUSTOM_SWATCHES = ['#fff4e0', '#38bdf8', '#f59e0b', '#34d399', '#f43f5e', '#a78bfa'];
 
-const LUX_THRESHOLD_STOPS = [1, 2, 5, 10, 20, 50];
+const LUX_THRESHOLD_STOPS = [0, 2, 10, 50, 500, 5000];
+const LUX_SLIDER_MIN_LX = 0.5;
+const LUX_SLIDER_MAX_LX = 5000;
+const LUX_SLIDER_STEPS = 1000;
+
+function luxToSliderStep(lux: number): number {
+  if (lux <= 0) return 0;
+  const clamped = Math.min(LUX_SLIDER_MAX_LX, Math.max(LUX_SLIDER_MIN_LX, lux));
+  const u =
+    Math.log(clamped / LUX_SLIDER_MIN_LX) /
+    Math.log(LUX_SLIDER_MAX_LX / LUX_SLIDER_MIN_LX);
+  return Math.round(1 + u * (LUX_SLIDER_STEPS - 1));
+}
+
+function sliderStepToLux(step: number): number {
+  if (step <= 0) return 0;
+  const u = Math.min(1, Math.max(0, (step - 1) / (LUX_SLIDER_STEPS - 1)));
+  const raw =
+    LUX_SLIDER_MIN_LX * Math.pow(LUX_SLIDER_MAX_LX / LUX_SLIDER_MIN_LX, u);
+  if (raw < 10) return Math.round(raw * 2) / 2;
+  if (raw < 50) return Math.round(raw);
+  if (raw < 250) return Math.round(raw / 5) * 5;
+  if (raw < 1000) return Math.round(raw / 25) * 25;
+  return Math.min(LUX_SLIDER_MAX_LX, Math.round(raw / 100) * 100);
+}
+
+function formatLuxThreshold(lux: number): string {
+  if (lux <= 0) return 'Off';
+  if (lux < 10 && !Number.isInteger(lux)) return `${lux.toFixed(1)} lx`;
+  return `${Math.round(lux).toLocaleString()} lx`;
+}
 
 type BuilderCategory =
   | 'Roads & Paths'
@@ -557,7 +576,7 @@ const BUILDER_CATALOG: Array<{
   {
     id: 'traffic-light',
     label: 'Traffic Light',
-    detail: '4-way intersection signal',
+    detail: 'Single corner signal',
     category: 'Props & Lights',
     icon: CircleDot,
   },
@@ -618,6 +637,10 @@ export const ControlDock = memo(function ControlDock({
   const [buildingSubFilter, setBuildingSubFilter] = useState<BuildingSubFilter>('All');
   const [builderSearch, setBuilderSearch] = useState('');
   const dockImportRef = useRef<HTMLInputElement | null>(null);
+  const lastLuxThresholdRef = useRef<number>(2.0);
+  if (settings.luxThreshold > 0) {
+    lastLuxThresholdRef.current = settings.luxThreshold;
+  }
 
   const hasRemovableSidewalk = targets.some(
     (t) =>
@@ -637,11 +660,11 @@ export const ControlDock = memo(function ControlDock({
       ? 'Straight collimated beam'
       : activeFixture.angleRange < 88
         ? `Conical beam (${activeFixture.angleRange * 2}° total)`
-        : activeFixture.angleRange <= 92
-          ? '180° downward hemisphere'
-          : activeFixture.angleRange < 179
-            ? `Wide wrap-around (${activeFixture.angleRange * 2}°)`
-            : 'Full 360° circle around';
+      : activeFixture.angleRange <= 92
+        ? '180° downward hemisphere'
+        : activeFixture.angleRange < 179
+          ? `Wide wrap-around (${activeFixture.angleRange * 2}°)`
+          : 'Full 360° circle around';
 
   const handleOpenBuilder = () => {
     if (builderTool !== null) {
@@ -691,49 +714,49 @@ export const ControlDock = memo(function ControlDock({
     <div className="pointer-events-none fixed inset-x-0 bottom-2 z-20 flex flex-col items-center px-2.5 sm:px-3">
       {/* Active Placement Strip */}
       {builderTool !== null && (
-        <div className="pointer-events-auto mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-cyan-500/45 bg-[#0b0e17]/90 px-3 py-1.5 text-xs backdrop-blur-md shadow-lg">
-          <Hammer className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
+        <div className="pointer-events-auto mb-2 flex flex-wrap items-center gap-2 rounded-xl border border-cyan-500/45 bg-[#0b0e17]/95 px-3 py-1.5 text-xs shadow-lg">
+          <Hammer className="h-4 w-4 text-cyan-400 shrink-0" />
           <span className="font-medium text-cyan-100 whitespace-nowrap">
             Placing: <strong className="text-white">{getBuilderLabel(builderTool)}</strong>
           </span>
-          <span className="font-mono-tabular text-[11px] text-cyan-300/80 whitespace-nowrap">
+          <span className="font-mono-tabular text-xs text-cyan-300/80 whitespace-nowrap">
             {builderAngleDeg}°
           </span>
           <button
             type="button"
             onClick={onRotateBuilderTool}
-            className="flex items-center gap-1 rounded bg-slate-900 px-2 py-0.5 text-[11px] font-medium text-slate-200 hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0"
+            className="flex min-h-[36px] items-center gap-1.5 rounded-md bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0"
             title={`Rotate placement 45° (${formatKeyCode(controlsConfig.keybinds.rotate)})`}
           >
-            <RotateCw className="h-3 w-3 text-cyan-400" />
+            <RotateCw className="h-3.5 w-3.5 text-cyan-400" />
             <span>Rotate 45°</span>
           </button>
           <button
             type="button"
             onClick={() => onSelectBuilderTool(null)}
-            className="flex items-center gap-1 rounded bg-slate-900 px-2 py-0.5 text-[11px] font-medium text-slate-300 hover:bg-slate-800 hover:text-rose-200 whitespace-nowrap shrink-0"
+            className="flex min-h-[36px] items-center gap-1.5 rounded-md bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-rose-200 whitespace-nowrap shrink-0"
             title="Exit placement mode (Esc)"
           >
-            <X className="h-3 w-3" />
+            <X className="h-3.5 w-3.5" />
             <span>Done</span>
           </button>
         </div>
       )}
 
       {/* Dock Handle (Quick Builder button only when controls are hidden) */}
-      <div className="pointer-events-auto mb-1 flex items-center gap-1.5">
+      <div className="pointer-events-auto mb-1 flex items-center gap-2">
         {collapsed && (
           <button
             type="button"
             onClick={handleOpenBuilder}
-            className={`flex items-center gap-1.5 rounded-t-lg border border-b-0 px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+            className={`flex min-h-[36px] items-center gap-1.5 rounded-t-lg border border-b-0 px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
               builderTool !== null
                 ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-200'
                 : 'border-slate-800 bg-[#0b0e17]/95 text-slate-300 hover:bg-slate-900 hover:text-white'
             }`}
             title="Open Street Builder palette to place buildings, people, and extra lights"
           >
-            <Hammer className="h-3 w-3 text-cyan-400" />
+            <Hammer className="h-3.5 w-3.5 text-cyan-400" />
             <span>{builderTool !== null ? 'Exit Builder' : 'Builder'}</span>
           </button>
         )}
@@ -741,17 +764,17 @@ export const ControlDock = memo(function ControlDock({
         <button
           type="button"
           onClick={onToggleCollapse}
-          className="flex items-center gap-1.5 rounded-t-lg border border-b-0 border-slate-800 bg-[#0b0e17]/95 px-3 py-1 text-[11px] font-medium text-slate-300 transition-colors hover:bg-slate-900 hover:text-white whitespace-nowrap shrink-0"
+          className="flex min-h-[36px] items-center gap-1.5 rounded-t-lg border border-b-0 border-slate-800 bg-[#0b0e17]/95 px-4 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-900 hover:text-white whitespace-nowrap shrink-0"
           title={`Toggle control dock (${formatKeyCode(controlsConfig.keybinds.toggleDock)})`}
         >
           {collapsed ? (
             <>
-              <ChevronUp className="h-3 w-3 text-amber-400" />
+              <ChevronUp className="h-3.5 w-3.5 text-amber-400" />
               <span>Show Controls</span>
             </>
           ) : (
             <>
-              <ChevronDown className="h-3 w-3 text-amber-400" />
+              <ChevronDown className="h-3.5 w-3.5 text-amber-400" />
               <span>Hide Controls</span>
             </>
           )}
@@ -762,11 +785,11 @@ export const ControlDock = memo(function ControlDock({
       {!collapsed && (
         <section
           aria-label="Photometric lighting controls"
-          className="pointer-events-auto flex max-h-[min(376px,46vh)] w-full max-w-[1080px] flex-col overflow-hidden rounded-xl border border-white/10 bg-[#0b0e17]/92 backdrop-blur-md shadow-2xl"
+          className="pointer-events-auto flex max-h-[min(430px,54vh)] w-full max-w-[1080px] flex-col overflow-hidden rounded-xl border border-white/10 bg-[#0b0e17]/95 shadow-2xl"
         >
           {/* Tab Bar + Active Fixture Switcher + Overlays */}
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 px-3 py-1.5">
-            <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-900/80 p-0.5">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 px-3 py-2">
+            <div className="dock-scroll flex max-w-full items-center gap-1 overflow-x-auto rounded-lg bg-slate-900/80 p-1">
               {(
                 [
                   { id: 'lighting', label: 'Beam', icon: Sliders },
@@ -783,7 +806,7 @@ export const ControlDock = memo(function ControlDock({
                     key={tab.id}
                     type="button"
                     onClick={() => setActiveTab(tab.id)}
-                    className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    className={`flex min-h-[38px] items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                       isActive
                         ? tab.id === 'builder'
                           ? 'bg-cyan-400 text-slate-950 font-semibold'
@@ -791,14 +814,14 @@ export const ControlDock = memo(function ControlDock({
                         : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                     }`}
                   >
-                    <Icon className="h-3 w-3" />
+                    <Icon className="h-3.5 w-3.5" />
                     <span>{tab.label}</span>
                   </button>
                 );
               })}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="dock-scroll flex max-w-full flex-wrap items-center gap-2">
               {fixtures.length > 1 &&
                 (activeTab === 'lighting' || activeTab === 'fixtures') &&
                 (() => {
@@ -810,26 +833,26 @@ export const ControlDock = memo(function ControlDock({
                     fixtures[(activeIdx - 1 + fixtures.length) % fixtures.length];
                   const nextFixture = fixtures[(activeIdx + 1) % fixtures.length];
                   return (
-                    <div className="flex items-center rounded-md bg-slate-900/90 p-0.5">
+                    <div className="flex items-center gap-0.5 rounded-lg bg-slate-900/90 p-0.5">
                       <button
                         type="button"
                         onClick={() => onSelectFixture(prevFixture.id)}
                         aria-label="Previous light fixture"
                         title="Previous light fixture"
-                        className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-slate-300 hover:bg-slate-800 hover:text-slate-100"
                       >
-                        <ChevronLeft className="h-3 w-3" />
+                        <ChevronLeft className="h-4 w-4" />
                       </button>
-                      <div className="flex items-center gap-1.5 px-1.5">
+                      <div className="flex min-h-[36px] items-center gap-1.5 px-1.5">
                         <span
-                          className="h-2 w-2 rounded-xs shrink-0"
+                          className="h-2.5 w-2.5 rounded-xs shrink-0"
                           style={{ backgroundColor: getFixtureHex(activeFixture) }}
                         />
                         <select
                           aria-label="Select active light fixture"
                           value={activeFixture.id}
                           onChange={(e) => onSelectFixture(e.target.value)}
-                          className="max-w-[140px] bg-transparent text-[11px] font-medium text-slate-100 outline-none cursor-pointer truncate"
+                          className="min-h-[36px] max-w-[155px] bg-transparent text-xs font-medium text-slate-100 outline-none cursor-pointer truncate"
                         >
                           {fixtures.map((f, idx) => (
                             <option
@@ -847,23 +870,23 @@ export const ControlDock = memo(function ControlDock({
                         onClick={() => onSelectFixture(nextFixture.id)}
                         aria-label="Next light fixture"
                         title="Next light fixture"
-                        className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-slate-300 hover:bg-slate-800 hover:text-slate-100"
                       >
-                        <ChevronRight className="h-3 w-3" />
+                        <ChevronRight className="h-4 w-4" />
                       </button>
                     </div>
                   );
                 })()}
 
               {/* Segmented Viewport Overlay Toggles */}
-              <div className="hidden sm:flex items-center rounded-md bg-slate-900/80 p-0.5">
+              <div className="dock-scroll flex max-w-full items-center gap-1 overflow-x-auto rounded-lg bg-slate-900/80 p-1">
                 <button
                   type="button"
                   aria-pressed={settings.showBeamEnvelope}
                   onClick={() =>
                     onUpdateSettings({ showBeamEnvelope: !settings.showBeamEnvelope })
                   }
-                  className={`rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  className={`min-h-[36px] rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                     settings.showBeamEnvelope
                       ? 'bg-cyan-500/20 text-cyan-200'
                       : 'text-slate-400 hover:text-slate-200'
@@ -873,12 +896,22 @@ export const ControlDock = memo(function ControlDock({
                 </button>
                 <button
                   type="button"
-                  aria-pressed={settings.showLuxHeatmap}
-                  onClick={() =>
-                    onUpdateSettings({ showLuxHeatmap: !settings.showLuxHeatmap })
-                  }
-                  className={`rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    settings.showLuxHeatmap
+                  aria-pressed={settings.showLuxHeatmap && settings.luxThreshold > 0}
+                  onClick={() => {
+                    if (settings.showLuxHeatmap && settings.luxThreshold > 0) {
+                      onUpdateSettings({ showLuxHeatmap: false });
+                    } else {
+                      onUpdateSettings({
+                        showLuxHeatmap: true,
+                        luxThreshold:
+                          settings.luxThreshold > 0
+                            ? settings.luxThreshold
+                            : lastLuxThresholdRef.current,
+                      });
+                    }
+                  }}
+                  className={`min-h-[36px] rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    settings.showLuxHeatmap && settings.luxThreshold > 0
                       ? 'bg-cyan-500/20 text-cyan-200'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
@@ -891,7 +924,7 @@ export const ControlDock = memo(function ControlDock({
                   onClick={() =>
                     onUpdateSettings({ showGrid: !settings.showGrid })
                   }
-                  className={`rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  className={`min-h-[36px] rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                     settings.showGrid
                       ? 'bg-slate-800 text-slate-100'
                       : 'text-slate-400 hover:text-slate-200'
@@ -908,14 +941,39 @@ export const ControlDock = memo(function ControlDock({
             {activeTab === 'lighting' && (
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:divide-x lg:divide-slate-800/75">
                 {/* Column 1: Geometry & Aim */}
-                <div className="flex flex-col justify-between gap-2.5 lg:col-span-4 lg:pr-1">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-200">
+                <div className="flex flex-col gap-2.5 lg:col-span-4 lg:pr-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-200 whitespace-nowrap">
                       Geometry & Aim
                     </span>
-                    <span className="font-mono-tabular text-[11px] text-slate-400 truncate max-w-[140px]">
-                      {activeFixture.name}
-                    </span>
+                    <div className="relative flex min-h-[36px] max-w-[200px] items-center gap-1.5 rounded-md border border-slate-700/80 bg-slate-900/90 pl-2 pr-1.5 hover:border-slate-600 focus-within:border-amber-500/70">
+                      <span
+                        className="h-2.5 w-2.5 rounded-xs shrink-0"
+                        style={{ backgroundColor: getFixtureHex(activeFixture) }}
+                        aria-hidden="true"
+                      />
+                      <select
+                        aria-label="Select street lamp"
+                        value={activeFixture.id}
+                        onChange={(e) => onSelectFixture(e.target.value)}
+                        className="min-h-[34px] w-full appearance-none bg-transparent pr-5 font-mono-tabular text-xs font-medium text-slate-100 outline-none cursor-pointer truncate"
+                      >
+                        {fixtures.map((f) => (
+                          <option
+                            key={f.id}
+                            value={f.id}
+                            className="bg-slate-900 text-slate-100"
+                          >
+                            {f.name}
+                            {f.enabled ? '' : ' (Off)'}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown
+                        className="pointer-events-none absolute right-1.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+                        aria-hidden="true"
+                      />
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-1">
@@ -1007,7 +1065,7 @@ export const ControlDock = memo(function ControlDock({
                         }
                         className="instrument-slider"
                       />
-                      <div className="grid grid-cols-5 gap-1 pt-0.5">
+                      <div className="grid grid-cols-5 gap-1.5 pt-0.5">
                         {ANGLE_QUICK_STOPS.map((stop) => (
                           <button
                             key={stop.value}
@@ -1015,7 +1073,7 @@ export const ControlDock = memo(function ControlDock({
                             onClick={() =>
                               onUpdateFixture(activeFixture.id, { angleRange: stop.value })
                             }
-                            className={`rounded py-0.5 text-[10px] font-medium transition-colors whitespace-nowrap ${
+                            className={`min-h-[36px] rounded-md py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
                               activeFixture.angleRange === stop.value
                                 ? 'bg-cyan-500/25 text-cyan-200 ring-1 ring-inset ring-cyan-500/50'
                                 : 'bg-slate-900/90 text-slate-400 hover:text-slate-200'
@@ -1058,8 +1116,8 @@ export const ControlDock = memo(function ControlDock({
                         <span className="text-[11px] text-slate-400 whitespace-nowrap">
                           Position
                         </span>
-                        <div className="flex items-center gap-1.5">
-                          <label className="flex items-center gap-1 text-[10px] text-slate-400">
+                        <div className="flex items-center gap-2">
+                          <label className="flex items-center gap-1.5 text-xs text-slate-400">
                             <span>X</span>
                             <input
                               type="number"
@@ -1076,10 +1134,10 @@ export const ControlDock = memo(function ControlDock({
                                   },
                                 })
                               }
-                              className="w-14 rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 font-mono-tabular text-[11px] text-slate-200"
+                              className="min-h-[36px] w-16 rounded-md border border-slate-800 bg-slate-900 px-2 py-1 font-mono-tabular text-xs text-slate-200"
                             />
                           </label>
-                          <label className="flex items-center gap-1 text-[10px] text-slate-400">
+                          <label className="flex items-center gap-1.5 text-xs text-slate-400">
                             <span>Z</span>
                             <input
                               type="number"
@@ -1096,7 +1154,7 @@ export const ControlDock = memo(function ControlDock({
                                   },
                                 })
                               }
-                              className="w-14 rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 font-mono-tabular text-[11px] text-slate-200"
+                              className="min-h-[36px] w-16 rounded-md border border-slate-800 bg-slate-900 px-2 py-1 font-mono-tabular text-xs text-slate-200"
                             />
                           </label>
                         </div>
@@ -1106,18 +1164,18 @@ export const ControlDock = memo(function ControlDock({
                 </div>
 
                 {/* Column 2: Output, Color & Lux Threshold */}
-                <div className="flex flex-col justify-between gap-2.5 lg:col-span-4 lg:pl-4 lg:pr-1">
+                <div className="flex flex-col gap-2.5 lg:col-span-4 lg:pl-4 lg:pr-1">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-slate-200">
                       Output & Color
                     </span>
-                    <div className="flex items-center gap-1 rounded bg-slate-900/90 p-0.5">
+                    <div className="flex items-center gap-1 rounded-lg bg-slate-900/90 p-1">
                       <button
                         type="button"
                         onClick={() =>
                           onUpdateFixture(activeFixture.id, { useCustomColor: false })
                         }
-                        className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                        className={`min-h-[36px] rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
                           !activeFixture.useCustomColor
                             ? 'bg-amber-500/20 text-amber-200'
                             : 'text-slate-400 hover:text-slate-200'
@@ -1135,7 +1193,7 @@ export const ControlDock = memo(function ControlDock({
                               : rgbToHex(kelvinToRgb(activeFixture.kelvin)),
                           })
                         }
-                        className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                        className={`min-h-[36px] rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
                           activeFixture.useCustomColor
                             ? 'bg-amber-500/20 text-amber-200'
                             : 'text-slate-400 hover:text-slate-200'
@@ -1212,8 +1270,8 @@ export const ControlDock = memo(function ControlDock({
                           'linear-gradient(90deg, #ff7e2e 0%, #ffb46b 25%, #fff2dc 50%, #dceaff 75%, #a8c9ff 100%)',
                       }}
                     />
-                    <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
-                      <div className="flex items-center gap-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         {KELVIN_STOPS.map((k) => (
                           <button
                             key={k.value}
@@ -1224,7 +1282,7 @@ export const ControlDock = memo(function ControlDock({
                                 useCustomColor: false,
                               })
                             }
-                            className={`rounded px-1.5 py-0.5 text-[10px] font-mono-tabular transition-colors whitespace-nowrap ${
+                            className={`min-h-[36px] rounded-md px-2.5 py-1 text-[11px] font-mono-tabular transition-colors whitespace-nowrap ${
                               !activeFixture.useCustomColor &&
                               Math.abs(activeFixture.kelvin - k.value) <= 150
                                 ? 'bg-amber-500/25 text-amber-200 ring-1 ring-inset ring-amber-500/50'
@@ -1236,7 +1294,7 @@ export const ControlDock = memo(function ControlDock({
                           </button>
                         ))}
                       </div>
-                      <div className="flex items-center gap-1">
+                      <div className="flex items-center gap-1.5">
                         <input
                           type="color"
                           aria-label="Custom beam RGB color"
@@ -1247,7 +1305,7 @@ export const ControlDock = memo(function ControlDock({
                               customColor: e.target.value,
                             })
                           }
-                          className="h-5 w-6 cursor-pointer rounded border border-slate-700 bg-slate-900 p-0.5"
+                          className="h-8 w-10 cursor-pointer rounded-md border border-slate-700 bg-slate-900 p-0.5"
                         />
                         {CUSTOM_SWATCHES.map((hex) => (
                           <button
@@ -1260,7 +1318,7 @@ export const ControlDock = memo(function ControlDock({
                                 customColor: hex,
                               })
                             }
-                            className="h-3.5 w-3.5 rounded border border-white/20 transition-transform hover:scale-110"
+                            className="h-7 w-7 rounded-md border border-white/25 transition-transform hover:scale-105"
                             style={{ backgroundColor: hex }}
                           />
                         ))}
@@ -1279,7 +1337,10 @@ export const ControlDock = memo(function ControlDock({
                       </label>
                       <span className="font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap">
                         <strong className="text-cyan-300">
-                          {stats.footprintAreaSqM.toLocaleString()} m²
+                          {settings.luxThreshold <= 0
+                            ? '—'
+                            : stats.footprintAreaSqM.toLocaleString()}{' '}
+                          m²
                         </strong>
                         {' · '}
                         <strong className="text-amber-300">
@@ -1289,39 +1350,58 @@ export const ControlDock = memo(function ControlDock({
                           lx
                         </strong>
                       </span>
-                      <span className="font-mono-tabular text-xs font-semibold text-cyan-400 shrink-0">
-                        {settings.luxThreshold.toFixed(1)} lx
+                      <span
+                        className={`font-mono-tabular text-xs font-semibold shrink-0 ${
+                          settings.luxThreshold <= 0 ? 'text-slate-400' : 'text-cyan-400'
+                        }`}
+                      >
+                        {formatLuxThreshold(settings.luxThreshold)}
                       </span>
                     </div>
                     <input
                       id="slider-lux-threshold"
                       type="range"
-                      min={0.5}
-                      max={50}
-                      step={0.5}
-                      value={settings.luxThreshold}
-                      onChange={(e) =>
-                        onUpdateSettings({
-                          luxThreshold: parseFloat(e.target.value),
-                        })
-                      }
+                      min={0}
+                      max={LUX_SLIDER_STEPS}
+                      step={1}
+                      value={luxToSliderStep(settings.luxThreshold)}
+                      onChange={(e) => {
+                        const nextLux = sliderStepToLux(parseInt(e.target.value, 10));
+                        onUpdateSettings(
+                          nextLux <= 0
+                            ? { luxThreshold: 0, showLuxHeatmap: false }
+                            : { luxThreshold: nextLux, showLuxHeatmap: true },
+                        );
+                      }}
                       className="instrument-slider"
                     />
-                    <div className="grid grid-cols-6 gap-1 pt-0.5">
-                      {LUX_THRESHOLD_STOPS.map((val) => (
-                        <button
-                          key={val}
-                          type="button"
-                          onClick={() => onUpdateSettings({ luxThreshold: val })}
-                          className={`rounded py-0.5 text-[10px] font-mono-tabular transition-colors whitespace-nowrap ${
-                            Math.abs(settings.luxThreshold - val) < 0.05
-                              ? 'bg-cyan-500/25 text-cyan-200 ring-1 ring-inset ring-cyan-500/50'
-                              : 'bg-slate-900/90 text-slate-400 hover:text-slate-200'
-                          }`}
-                        >
-                          {val} lx
-                        </button>
-                      ))}
+                    <div className="grid grid-cols-3 gap-1.5 pt-0.5 sm:grid-cols-6">
+                      {LUX_THRESHOLD_STOPS.map((val) => {
+                        const isActive =
+                          val === 0
+                            ? settings.luxThreshold <= 0
+                            : Math.abs(settings.luxThreshold - val) < 0.05;
+                        return (
+                          <button
+                            key={val}
+                            type="button"
+                            onClick={() =>
+                              onUpdateSettings(
+                                val <= 0
+                                  ? { luxThreshold: 0, showLuxHeatmap: false }
+                                  : { luxThreshold: val, showLuxHeatmap: true },
+                              )
+                            }
+                            className={`min-h-[36px] rounded-md py-1.5 text-[11px] font-mono-tabular transition-colors whitespace-nowrap ${
+                              isActive
+                                ? 'bg-cyan-500/25 text-cyan-200 ring-1 ring-inset ring-cyan-500/50'
+                                : 'bg-slate-900/90 text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            {val === 0 ? 'Off' : `${val} lx`}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 </div>
@@ -1346,8 +1426,8 @@ export const ControlDock = memo(function ControlDock({
                 {/* Search + Category Filters + Tool Actions */}
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2.5">
                   <div className="flex flex-1 flex-wrap items-center gap-2 min-w-[220px]">
-                    <div className="relative min-w-[180px] flex-1 max-w-xs">
-                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                    <div className="relative min-w-[190px] flex-1 max-w-xs">
+                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                       <input
                         type="search"
                         value={builderSearch}
@@ -1360,21 +1440,21 @@ export const ControlDock = memo(function ControlDock({
                         }}
                         placeholder="Search roads, buildings, props..."
                         aria-label="Search builder items"
-                        className="w-full rounded-md border border-slate-800 bg-slate-900/90 py-1 pl-8 pr-7 text-[11px] text-slate-100 placeholder:text-slate-500 focus:border-cyan-500/70 focus:outline-none"
+                        className="min-h-[38px] w-full rounded-lg border border-slate-800 bg-slate-900/90 py-1.5 pl-9 pr-9 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500/70 focus:outline-none"
                       />
                       {builderSearch && (
                         <button
                           type="button"
                           onClick={() => setBuilderSearch('')}
                           aria-label="Clear builder search"
-                          className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                          className="absolute right-1 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-slate-100"
                         >
-                          <X className="h-3 w-3" />
+                          <X className="h-3.5 w-3.5" />
                         </button>
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-0.5 rounded-md bg-slate-900/80 p-0.5">
+                    <div className="dock-scroll flex max-w-full items-center gap-1 overflow-x-auto rounded-lg bg-slate-900/80 p-1">
                       {(
                         [
                           { id: 'All', label: 'All' },
@@ -1388,7 +1468,7 @@ export const ControlDock = memo(function ControlDock({
                           key={filter.id}
                           type="button"
                           onClick={() => setBuilderFilter(filter.id)}
-                          className={`rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                          className={`min-h-[36px] rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                             builderFilter === filter.id
                               ? 'bg-cyan-500/20 text-cyan-200'
                               : 'text-slate-400 hover:text-slate-200'
@@ -1404,42 +1484,42 @@ export const ControlDock = memo(function ControlDock({
                     <button
                       type="button"
                       onClick={() => onSelectBuilderTool(null)}
-                      className={`flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      className={`flex min-h-[36px] items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                         builderTool === null
                           ? 'bg-amber-500/15 text-amber-200 ring-1 ring-inset ring-amber-500/50'
                           : 'bg-slate-900 text-slate-300 hover:text-white'
                       }`}
                     >
-                      <MousePointer2 className="h-3 w-3" />
+                      <MousePointer2 className="h-3.5 w-3.5" />
                       <span>Select</span>
                     </button>
                     <button
                       type="button"
                       onClick={onRotateBuilderTool}
-                      className="flex items-center gap-1 rounded-md bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0"
+                      className="flex min-h-[36px] items-center gap-1.5 rounded-md bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0"
                       title="Rotate placement heading 45° (R)"
                     >
-                      <RotateCw className="h-3 w-3 text-cyan-400" />
+                      <RotateCw className="h-3.5 w-3.5 text-cyan-400" />
                       <span className="font-mono-tabular">{builderAngleDeg}°</span>
                     </button>
                     <button
                       type="button"
                       disabled={!hasRemovableSidewalk}
                       onClick={onRemoveAllSidewalks}
-                      className="flex items-center gap-1 rounded-md bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-300 hover:bg-slate-800 hover:text-amber-200 disabled:opacity-40 whitespace-nowrap shrink-0"
+                      className="flex min-h-[36px] items-center gap-1.5 rounded-md bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-amber-200 disabled:opacity-40 whitespace-nowrap shrink-0"
                       title="Remove all sidewalks and concrete paths across the map"
                     >
-                      <Trash2 className="h-3 w-3" />
+                      <Trash2 className="h-3.5 w-3.5" />
                       <span>No Sidewalks</span>
                     </button>
                     <button
                       type="button"
                       disabled={targets.length === 0}
                       onClick={onClearTargets}
-                      className="flex items-center gap-1 rounded-md bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-400 hover:bg-rose-500/15 hover:text-rose-300 disabled:opacity-40 whitespace-nowrap shrink-0"
+                      className="flex min-h-[36px] items-center gap-1.5 rounded-md bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-400 hover:bg-rose-500/15 hover:text-rose-300 disabled:opacity-40 whitespace-nowrap shrink-0"
                       title="Clear all placed targets"
                     >
-                      <Trash2 className="h-3 w-3" />
+                      <Trash2 className="h-3.5 w-3.5" />
                       <span>Clear ({targets.length})</span>
                     </button>
                   </div>
@@ -1457,7 +1537,7 @@ export const ControlDock = memo(function ControlDock({
                         setBuilderFilter('All');
                         setBuildingSubFilter('All');
                       }}
-                      className="rounded-md bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-cyan-200 hover:bg-slate-700"
+                      className="min-h-[38px] rounded-md bg-slate-800 px-3.5 py-1.5 text-xs font-medium text-cyan-200 hover:bg-slate-700"
                     >
                       Clear Search
                     </button>
@@ -1467,16 +1547,16 @@ export const ControlDock = memo(function ControlDock({
                     {activeBuilderCategories
                       .filter((group) => group.items.length > 0)
                       .map(({ category, items }) => (
-                        <div key={category} className="space-y-1.5">
-                          <div className="flex flex-wrap items-center justify-between gap-1.5">
-                            <div className="text-[11px] font-semibold text-slate-300">
+                        <div key={category} className="space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="text-xs font-semibold text-slate-300">
                               {category}{' '}
                               <span className="font-mono-tabular font-normal text-slate-500">
                                 · {items.length}
                               </span>
                             </div>
                             {category === 'Buildings & Scenery' && searchTerms.length === 0 && (
-                              <div className="flex flex-wrap items-center gap-1">
+                              <div className="dock-scroll flex max-w-full items-center gap-1 overflow-x-auto">
                                 {(
                                   [
                                     'All',
@@ -1491,7 +1571,7 @@ export const ControlDock = memo(function ControlDock({
                                     key={sub}
                                     type="button"
                                     onClick={() => setBuildingSubFilter(sub)}
-                                    className={`rounded px-2 py-0.5 text-[10px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                                    className={`min-h-[34px] rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                                       buildingSubFilter === sub
                                         ? 'bg-amber-500/20 text-amber-200'
                                         : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
@@ -1503,7 +1583,7 @@ export const ControlDock = memo(function ControlDock({
                               </div>
                             )}
                           </div>
-                          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 lg:grid-cols-5">
+                          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-5">
                             {items.map((item) => {
                               const Icon = item.icon;
                               const isArmed = builderTool === item.id;
@@ -1525,7 +1605,7 @@ export const ControlDock = memo(function ControlDock({
                                   onClick={() =>
                                     onSelectBuilderTool(isArmed ? null : item.id)
                                   }
-                                  className={`flex items-start gap-2 rounded-lg border p-2 text-left transition-colors cursor-grab active:cursor-grabbing ${
+                                  className={`flex min-h-[54px] items-start gap-2.5 rounded-lg border p-2.5 text-left transition-colors cursor-grab active:cursor-grabbing ${
                                     isArmed
                                       ? 'border-cyan-400 bg-cyan-500/15 text-white'
                                       : 'border-slate-800/70 bg-slate-900/55 text-slate-200 hover:border-slate-700 hover:bg-slate-900'
@@ -1547,7 +1627,7 @@ export const ControlDock = memo(function ControlDock({
                                     <div className="text-xs font-semibold truncate">
                                       {item.label}
                                     </div>
-                                    <div className="text-[10px] text-slate-400 truncate">
+                                    <div className="text-[11px] text-slate-400 truncate">
                                       {item.id === 'light'
                                         ? `${fixtures.length} placed`
                                         : item.detail}
@@ -1576,36 +1656,36 @@ export const ControlDock = memo(function ControlDock({
                       <button
                         type="button"
                         onClick={() => onDuplicateFixture(activeFixture.id)}
-                        className="flex items-center gap-1 rounded bg-slate-900 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
+                        className="flex min-h-[36px] items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
                       >
-                        <Copy className="h-3 w-3" />
+                        <Copy className="h-3.5 w-3.5" />
                         <span>Duplicate</span>
                       </button>
                       <button
                         type="button"
                         onClick={onAddFixture}
-                        className="flex items-center gap-1 rounded bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 hover:bg-amber-400 whitespace-nowrap shrink-0"
+                        className="flex min-h-[36px] items-center gap-1.5 rounded-md bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400 whitespace-nowrap shrink-0"
                       >
-                        <Plus className="h-3 w-3" />
+                        <Plus className="h-3.5 w-3.5" />
                         <span>Add Light</span>
                       </button>
                     </div>
                   </div>
 
-                  <div className="dock-scroll divide-y divide-slate-800/50 max-h-48 overflow-y-auto pr-1">
+                  <div className="dock-scroll divide-y divide-slate-800/50 max-h-56 overflow-y-auto pr-1">
                     {fixtures.map((f) => {
                       const isSel = f.id === activeFixture.id;
                       return (
                         <div
                           key={f.id}
-                          className={`flex items-center justify-between gap-2 rounded-md px-2 py-1.5 ${
+                          className={`flex min-h-[44px] items-center justify-between gap-2 rounded-lg px-2 py-1 ${
                             isSel ? 'bg-amber-500/12' : 'hover:bg-slate-900/60'
                           }`}
                         >
                           <button
                             type="button"
                             onClick={() => onSelectFixture(f.id)}
-                            className="flex flex-1 items-center gap-2 text-left min-w-0"
+                            className="flex min-h-[36px] flex-1 items-center gap-2 text-left min-w-0"
                           >
                             <span
                               className="h-2.5 w-2.5 rounded-xs shrink-0"
@@ -1625,9 +1705,9 @@ export const ControlDock = memo(function ControlDock({
                               title="Rotate pole 45°"
                               aria-label="Rotate pole 45 degrees"
                               onClick={() => onRotateFixture(f.id, 45)}
-                              className="rounded p-1 text-slate-300 hover:bg-slate-800"
+                              className="flex h-9 w-9 items-center justify-center rounded-md text-slate-300 hover:bg-slate-800"
                             >
-                              <RotateCw className="h-3.5 w-3.5" />
+                              <RotateCw className="h-4 w-4" />
                             </button>
                             <button
                               type="button"
@@ -1635,12 +1715,12 @@ export const ControlDock = memo(function ControlDock({
                               onClick={() =>
                                 onUpdateFixture(f.id, { enabled: !f.enabled })
                               }
-                              className="rounded p-1 text-slate-300 hover:bg-slate-800"
+                              className="flex h-9 w-9 items-center justify-center rounded-md text-slate-300 hover:bg-slate-800"
                             >
                               {f.enabled ? (
-                                <Eye className="h-3.5 w-3.5 text-amber-400" />
+                                <Eye className="h-4 w-4 text-amber-400" />
                               ) : (
-                                <EyeOff className="h-3.5 w-3.5 text-slate-500" />
+                                <EyeOff className="h-4 w-4 text-slate-500" />
                               )}
                             </button>
                             <button
@@ -1648,9 +1728,9 @@ export const ControlDock = memo(function ControlDock({
                               aria-label="Remove light"
                               disabled={fixtures.length <= 1}
                               onClick={() => onRemoveFixture(f.id)}
-                              className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-rose-400 disabled:opacity-30"
+                              className="flex h-9 w-9 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-rose-400 disabled:opacity-30"
                             >
-                              <Trash2 className="h-3.5 w-3.5" />
+                              <Trash2 className="h-4 w-4" />
                             </button>
                           </div>
                         </div>
@@ -1665,14 +1745,14 @@ export const ControlDock = memo(function ControlDock({
                     <span className="text-xs font-semibold text-slate-200">
                       Scene Objects ({targets.length})
                     </span>
-                    <div className="flex flex-wrap items-center gap-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       {(['pedestrian', 'sedan', 'traffic-light', 'building-small'] as TargetKind[]).map(
                         (kind) => (
                           <button
                             key={kind}
                             type="button"
                             onClick={() => onAddTarget(kind)}
-                            className="rounded bg-slate-900 px-1.5 py-0.5 text-[11px] font-medium text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
+                            className="min-h-[36px] rounded-md bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
                           >
                             + {kind === 'building-small' ? 'Building' : kind === 'pedestrian' ? 'Person' : kind === 'sedan' ? 'Sedan' : 'Signal'}
                           </button>
@@ -1681,14 +1761,14 @@ export const ControlDock = memo(function ControlDock({
                       <button
                         type="button"
                         onClick={() => setActiveTab('builder')}
-                        className="rounded bg-cyan-500/15 px-1.5 py-0.5 text-[11px] font-medium text-cyan-200 hover:bg-cyan-500/25 whitespace-nowrap shrink-0"
+                        className="min-h-[36px] rounded-md bg-cyan-500/15 px-2.5 py-1.5 text-xs font-medium text-cyan-200 hover:bg-cyan-500/25 whitespace-nowrap shrink-0"
                       >
                         Builder…
                       </button>
                     </div>
                   </div>
 
-                  <div className="dock-scroll divide-y divide-slate-800/50 max-h-48 overflow-y-auto pr-1">
+                  <div className="dock-scroll divide-y divide-slate-800/50 max-h-56 overflow-y-auto pr-1">
                     {targets.map((t) => {
                       const isSel = t.id === selectedTargetId;
                       const deg =
@@ -1699,14 +1779,14 @@ export const ControlDock = memo(function ControlDock({
                       return (
                         <div
                           key={t.id}
-                          className={`flex items-center justify-between gap-2 rounded-md px-2 py-1.5 ${
+                          className={`flex min-h-[44px] items-center justify-between gap-2 rounded-lg px-2 py-1 ${
                             isSel ? 'bg-cyan-500/12' : 'hover:bg-slate-900/60'
                           }`}
                         >
                           <button
                             type="button"
                             onClick={() => onSelectTarget(t.id)}
-                            className="flex flex-1 items-center gap-2 text-left min-w-0"
+                            className="flex min-h-[36px] flex-1 items-center gap-2 text-left min-w-0"
                           >
                             <span className="text-xs font-medium text-slate-100 truncate">
                               {t.label}
@@ -1723,18 +1803,18 @@ export const ControlDock = memo(function ControlDock({
                               title="Rotate 45° (R)"
                               aria-label="Rotate target 45 degrees"
                               onClick={() => onRotateTarget(t.id)}
-                              className="rounded p-1 text-slate-300 hover:bg-slate-800"
+                              className="flex h-9 w-9 items-center justify-center rounded-md text-slate-300 hover:bg-slate-800"
                             >
-                              <RotateCw className="h-3.5 w-3.5" />
+                              <RotateCw className="h-4 w-4" />
                             </button>
                             <button
                               type="button"
                               title="Delete object (Del)"
                               aria-label="Remove target"
                               onClick={() => onRemoveTarget(t.id)}
-                              className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-rose-400"
+                              className="flex h-9 w-9 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-rose-400"
                             >
-                              <Trash2 className="h-3.5 w-3.5" />
+                              <Trash2 className="h-4 w-4" />
                             </button>
                           </div>
                         </div>
@@ -1765,7 +1845,7 @@ export const ControlDock = memo(function ControlDock({
                           key={preset.id}
                           type="button"
                           onClick={() => onApplyPreset(preset.id)}
-                          className={`rounded-lg border p-2 text-left transition-colors ${
+                          className={`min-h-[56px] rounded-lg border p-2.5 text-left transition-colors ${
                             active
                               ? 'border-amber-500/80 bg-amber-500/15'
                               : 'border-slate-800/70 bg-slate-900/55 hover:border-slate-700 hover:bg-slate-900'
@@ -1774,7 +1854,7 @@ export const ControlDock = memo(function ControlDock({
                           <div className="text-xs font-semibold text-slate-100 truncate">
                             {preset.name}
                           </div>
-                          <div className="mt-0.5 text-[10px] leading-snug text-slate-400">
+                          <div className="mt-0.5 text-[11px] leading-snug text-slate-400">
                             {preset.subtitle}
                           </div>
                         </button>
@@ -1783,13 +1863,13 @@ export const ControlDock = memo(function ControlDock({
                   </div>
                 </div>
 
-                {/* Camera Views & Atmosphere */}
+                {/* Camera Views & File Export */}
                 <div className="grid grid-cols-1 gap-4 border-t border-slate-800/80 pt-3 lg:grid-cols-12 lg:divide-x lg:divide-slate-800/75">
-                  <div className="flex flex-col justify-between gap-2 lg:col-span-5 lg:pr-1">
+                  <div className="flex flex-col gap-2.5 lg:col-span-6 lg:pr-1">
                     <div className="text-xs font-semibold text-slate-200">
                       Camera Views
                     </div>
-                    <div className="grid grid-cols-2 gap-1.5">
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-2">
                       {(
                         [
                           { id: 'perspective', label: 'Perspective Street' },
@@ -1802,7 +1882,7 @@ export const ControlDock = memo(function ControlDock({
                           key={cam.id}
                           type="button"
                           onClick={() => onCameraPreset(cam.id)}
-                          className="rounded-md bg-slate-900/90 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 transition-colors hover:bg-slate-800 hover:text-white whitespace-nowrap"
+                          className="min-h-[40px] rounded-lg bg-slate-900/90 px-3 py-2 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800 hover:text-white whitespace-nowrap"
                         >
                           {cam.label}
                         </button>
@@ -1814,134 +1894,59 @@ export const ControlDock = memo(function ControlDock({
                     </p>
                   </div>
 
-                  <div className="flex flex-col justify-between gap-2.5 lg:col-span-7 lg:pl-4">
-                    <div className="text-xs font-semibold text-slate-200">
-                      Atmosphere & Sky
+                  {/* Export / Import Scene Files */}
+                  <div className="flex flex-col gap-2.5 border-t border-slate-800/75 pt-3 lg:col-span-6 lg:border-t-0 lg:pt-0 lg:pl-4">
+                    <div className="flex items-center gap-2">
+                      <Download className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
+                      <span className="text-xs font-semibold text-slate-200">
+                        Export &amp; Import Scene
+                      </span>
                     </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[11px] font-medium text-slate-400">Time</span>
-                      <div className="flex flex-wrap items-center gap-1">
-                        {TIME_OF_DAY_OPTIONS.map((opt) => {
-                          const active = settings.ambientMode === opt.id;
-                          const Icon =
-                            opt.id === 'dawn'
-                              ? Sunrise
-                              : opt.id === 'morning' || opt.id === 'noon'
-                                ? Sun
-                                : opt.id === 'sunset'
-                                  ? Sunset
-                                  : Moon;
-                          return (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => onUpdateSettings({ ambientMode: opt.id })}
-                              className={`flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                                active
-                                  ? 'bg-amber-500/20 text-amber-200 ring-1 ring-inset ring-amber-500/50'
-                                  : 'bg-slate-900/90 text-slate-300 hover:bg-slate-800'
-                              }`}
-                            >
-                              <Icon className="h-3 w-3" />
-                              <span>{opt.label}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        ref={dockImportRef}
+                        type="file"
+                        accept=".json,application/json"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) onImportSceneFile(file);
+                          e.target.value = '';
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={onExportSceneJson}
+                        className="flex min-h-[40px] items-center gap-2 rounded-lg bg-slate-900/90 px-3 py-2 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0"
+                      >
+                        <FileJson className="h-4 w-4 text-amber-400" />
+                        <span>Scene (.json)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onExportPhotometricCsv}
+                        className="flex min-h-[40px] items-center gap-2 rounded-lg bg-slate-900/90 px-3 py-2 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0"
+                      >
+                        <FileSpreadsheet className="h-4 w-4 text-emerald-400" />
+                        <span>Report (.csv)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onExportSnapshotPng}
+                        className="flex min-h-[40px] items-center gap-2 rounded-lg bg-slate-900/90 px-3 py-2 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0"
+                      >
+                        <Camera className="h-4 w-4 text-cyan-400" />
+                        <span>Snapshot (.png)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => dockImportRef.current?.click()}
+                        className="flex min-h-[40px] items-center gap-2 rounded-lg bg-slate-900/90 px-3 py-2 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0"
+                      >
+                        <Upload className="h-4 w-4 text-slate-300" />
+                        <span>Import (.json)</span>
+                      </button>
                     </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/70 pt-2">
-                      <span className="text-[11px] font-medium text-slate-400">Weather</span>
-                      <div className="flex flex-wrap items-center gap-1">
-                        {WEATHER_OPTIONS.map((opt) => {
-                          const active = settings.weather === opt.id;
-                          const Icon =
-                            opt.id === 'clear'
-                              ? settings.ambientMode === 'night' ||
-                                settings.ambientMode === 'twilight'
-                                ? Moon
-                                : Sun
-                              : opt.id === 'foggy'
-                                ? CloudFog
-                                : opt.id === 'rainy'
-                                  ? CloudRain
-                                  : opt.id === 'stormy'
-                                    ? CloudLightning
-                                    : Snowflake;
-                          return (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => onUpdateSettings({ weather: opt.id })}
-                              className={`flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                                active
-                                  ? 'bg-cyan-500/20 text-cyan-200 ring-1 ring-inset ring-cyan-500/50'
-                                  : 'bg-slate-900/90 text-slate-300 hover:bg-slate-800'
-                              }`}
-                            >
-                              <Icon className="h-3 w-3" />
-                              <span>{opt.label}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Export / Import Scene Files */}
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2.5">
-                  <div className="flex items-center gap-2">
-                    <Download className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
-                    <span className="text-xs font-semibold text-slate-200">
-                      Export as File
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <input
-                      ref={dockImportRef}
-                      type="file"
-                      accept=".json,application/json"
-                      className="hidden"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) onImportSceneFile(file);
-                        e.target.value = '';
-                      }}
-                    />
-                    <button
-                      type="button"
-                      onClick={onExportSceneJson}
-                      className="flex items-center gap-1.5 rounded-md bg-slate-900/90 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition-colors hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0"
-                    >
-                      <FileJson className="h-3.5 w-3.5 text-amber-400" />
-                      <span>Scene (.json)</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onExportPhotometricCsv}
-                      className="flex items-center gap-1.5 rounded-md bg-slate-900/90 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition-colors hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0"
-                    >
-                      <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-400" />
-                      <span>Report (.csv)</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onExportSnapshotPng}
-                      className="flex items-center gap-1.5 rounded-md bg-slate-900/90 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition-colors hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0"
-                    >
-                      <Camera className="h-3.5 w-3.5 text-cyan-400" />
-                      <span>Snapshot (.png)</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => dockImportRef.current?.click()}
-                      className="flex items-center gap-1.5 rounded-md bg-slate-900/90 px-2.5 py-1 text-[11px] font-medium text-slate-300 transition-colors hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0"
-                    >
-                      <Upload className="h-3.5 w-3.5 text-slate-300" />
-                      <span>Import (.json)</span>
-                    </button>
                   </div>
                 </div>
               </div>

@@ -16,7 +16,6 @@ import {
   Upload,
 } from 'lucide-react';
 import {
-  AmbientMode,
   formatTimeOfDay,
   getTimeOfDayKelvin,
   getTimeOfDayPhaseLabel,
@@ -24,8 +23,9 @@ import {
   MAX_TIME_OF_DAY,
   MIN_TIME_OF_DAY,
   PhotometricStats,
+  TIME_OF_DAY_OPTIONS,
+  ViewportSettings,
   WEATHER_OPTIONS,
-  WeatherMode,
 } from '../types/lighting';
 import { getFixtureHex } from '../utils/photometrics';
 
@@ -33,60 +33,63 @@ interface TopTelemetryBarProps {
   activeFixture: LightFixture | undefined;
   fixtureCount: number;
   stats: PhotometricStats;
+  settings: ViewportSettings;
+  onUpdateSettings: (patch: Partial<ViewportSettings>) => void;
   showLuxHeatmap: boolean;
   luxThreshold: number;
   moveSpeed: number;
   speedHighlighted: boolean;
-  timeOfDay: number;
-  ambientMode: AmbientMode;
-  weather: WeatherMode;
-  onTimeOfDayChange: (timeOfDay: number) => void;
-  onWeatherChange: (weather: WeatherMode) => void;
   onExportSceneJson: () => void;
   onExportPhotometricCsv: () => void;
   onExportSnapshotPng: () => void;
   onImportSceneFile: (file: File) => void;
 }
 
-const WEATHER_SHORT_LABELS: Record<WeatherMode, string> = {
-  clear: 'Clear',
-  foggy: 'Fog',
-  rainy: 'Rain',
-  stormy: 'Storm',
-  snowing: 'Snow',
-};
-
 export const TopTelemetryBar = memo(function TopTelemetryBar({
   activeFixture,
   fixtureCount,
   stats,
+  settings,
+  onUpdateSettings,
   showLuxHeatmap,
   luxThreshold,
   moveSpeed,
   speedHighlighted,
-  timeOfDay,
-  ambientMode,
-  weather,
-  onTimeOfDayChange,
-  onWeatherChange,
   onExportSceneJson,
   onExportPhotometricCsv,
   onExportSnapshotPng,
   onImportSceneFile,
 }: TopTelemetryBarProps) {
   const [exportOpen, setExportOpen] = useState(false);
+  const [atmosphereOpen, setAtmosphereOpen] = useState(false);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const atmosphereMenuRef = useRef<HTMLDivElement | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (!exportOpen) return;
+    if (!exportOpen && !atmosphereOpen) return;
     const handleOutside = (e: PointerEvent) => {
-      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        exportOpen &&
+        exportMenuRef.current &&
+        !exportMenuRef.current.contains(target)
+      ) {
         setExportOpen(false);
+      }
+      if (
+        atmosphereOpen &&
+        atmosphereMenuRef.current &&
+        !atmosphereMenuRef.current.contains(target)
+      ) {
+        setAtmosphereOpen(false);
       }
     };
     const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setExportOpen(false);
+      if (e.key === 'Escape') {
+        setExportOpen(false);
+        setAtmosphereOpen(false);
+      }
     };
     window.addEventListener('pointerdown', handleOutside);
     window.addEventListener('keydown', handleEsc);
@@ -94,37 +97,56 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
       window.removeEventListener('pointerdown', handleOutside);
       window.removeEventListener('keydown', handleEsc);
     };
-  }, [exportOpen]);
+  }, [exportOpen, atmosphereOpen]);
 
   const activeColor = activeFixture ? getFixtureHex(activeFixture) : '#f59e0b';
-  const thresholdLabel = Number.isInteger(luxThreshold)
-    ? luxThreshold.toFixed(0)
-    : luxThreshold.toFixed(1);
+  const isThresholdOff = luxThreshold <= 0;
+  const thresholdLabel = isThresholdOff
+    ? 'Off'
+    : luxThreshold < 10 && !Number.isInteger(luxThreshold)
+      ? luxThreshold.toFixed(1)
+      : Math.round(luxThreshold).toLocaleString();
   const scaleMax = Math.round(Math.max(luxThreshold * 16, 250));
-  const meetsThreshold = stats.cursorLux !== null && stats.cursorLux >= luxThreshold;
+  const meetsThreshold =
+    !isThresholdOff && stats.cursorLux !== null && stats.cursorLux >= luxThreshold;
 
-  const formattedTime = formatTimeOfDay(timeOfDay);
-  const phaseLabel = getTimeOfDayPhaseLabel(timeOfDay);
-  const ambientKelvin = getTimeOfDayKelvin(timeOfDay);
+  const formattedTime = formatTimeOfDay(settings.timeOfDay);
+  const phaseLabel = getTimeOfDayPhaseLabel(settings.timeOfDay);
+  const ambientKelvin = getTimeOfDayKelvin(settings.timeOfDay);
   const TimeIcon =
-    timeOfDay < 7.5
+    settings.timeOfDay < 7.5
       ? Sunrise
-      : timeOfDay < 17.5
+      : settings.timeOfDay < 17.5
         ? Sun
-        : timeOfDay < 19.6
+        : settings.timeOfDay < 19.6
           ? Sunset
           : Moon;
-  const iconTone =
-    timeOfDay < 7.5
+  const timeIconTone =
+    settings.timeOfDay < 7.5
       ? 'text-amber-300'
-      : timeOfDay < 17.5
+      : settings.timeOfDay < 17.5
         ? 'text-sky-300'
-        : timeOfDay < 19.6
+        : settings.timeOfDay < 19.6
           ? 'text-orange-400'
           : 'text-indigo-300';
 
+  const WeatherIcon =
+    settings.weather === 'clear'
+      ? settings.ambientMode === 'night' || settings.ambientMode === 'twilight'
+        ? Moon
+        : Sun
+      : settings.weather === 'foggy'
+        ? CloudFog
+        : settings.weather === 'rainy'
+          ? CloudRain
+          : settings.weather === 'stormy'
+            ? CloudLightning
+            : Snowflake;
+  const weatherLabel =
+    WEATHER_OPTIONS.find((w) => w.id === settings.weather)?.label ?? settings.weather;
+
   return (
-    <header className="pointer-events-auto relative z-20 flex h-11 w-full items-center justify-between gap-4 border-b border-slate-800/80 bg-[#0b0e17]/95 px-3 sm:px-5">
+    <header className="pointer-events-auto relative z-20 flex h-12 w-full items-center justify-between gap-2.5 border-b border-slate-800/80 bg-[#0b0e17]/95 px-3 sm:gap-3 sm:px-5">
       {/* Zone 1: Brand Lockup */}
       <div className="flex items-center gap-2.5 min-w-0">
         <img
@@ -154,77 +176,8 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
         )}
       </div>
 
-      {/* Zone 2: Atmosphere Controls (Time of Day + Weather) */}
-      <div className="flex items-center gap-2.5 shrink-0">
-        <div
-          className="flex items-center gap-2 rounded-md bg-slate-900/75 px-2.5 py-1 whitespace-nowrap"
-          title={`Time of day: ${formattedTime} (${phaseLabel}, ~${ambientKelvin} K ambient)`}
-        >
-          <TimeIcon className={`h-3.5 w-3.5 shrink-0 ${iconTone}`} aria-hidden="true" />
-          <input
-            id="top-time-of-day-slider"
-            type="range"
-            min={MIN_TIME_OF_DAY}
-            max={MAX_TIME_OF_DAY}
-            step={0.1}
-            value={timeOfDay}
-            onChange={(e) => onTimeOfDayChange(parseFloat(e.target.value))}
-            aria-label="Time of day"
-            aria-valuetext={`${formattedTime} ${phaseLabel}, ${ambientKelvin} Kelvin`}
-            className="instrument-slider time-of-day-slider w-20 sm:w-24"
-          />
-          <div className="flex items-baseline gap-1 min-w-[74px]">
-            <span className="font-mono-tabular text-xs font-semibold text-slate-100">
-              {formattedTime}
-            </span>
-            <span className="text-[11px] text-slate-400">
-              {phaseLabel}
-            </span>
-          </div>
-        </div>
-
-        <div
-          className="hidden md:flex items-center gap-0.5 rounded-md bg-slate-900/75 p-0.5"
-          role="group"
-          aria-label="Weather"
-        >
-          {WEATHER_OPTIONS.map((opt) => {
-            const active = weather === opt.id;
-            const Icon =
-              opt.id === 'clear'
-                ? ambientMode === 'night' || ambientMode === 'twilight'
-                  ? Moon
-                  : Sun
-                : opt.id === 'foggy'
-                  ? CloudFog
-                  : opt.id === 'rainy'
-                    ? CloudRain
-                    : opt.id === 'stormy'
-                      ? CloudLightning
-                      : Snowflake;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                aria-pressed={active}
-                title={`Weather: ${opt.label}`}
-                onClick={() => onWeatherChange(opt.id)}
-                className={`flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  active
-                    ? 'bg-cyan-500/20 text-cyan-200'
-                    : 'text-slate-400 hover:bg-slate-800/80 hover:text-slate-100'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5 shrink-0" />
-                <span className="hidden xl:inline">{WEATHER_SHORT_LABELS[opt.id]}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Zone 3: Key Photometric Readouts & File Menu */}
-      <div className="flex items-center gap-4 shrink-0">
+      {/* Zone 2: Time & Weather Top Tab + Photometric Readouts + File Menu */}
+      <div className="flex items-center gap-2.5 sm:gap-4 shrink-0">
         <div className="flex items-baseline gap-1.5 whitespace-nowrap">
           <span className="text-[11px] text-slate-400">Probe</span>
           {stats.cursorLux !== null && stats.cursorWorld ? (
@@ -255,11 +208,22 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
         </div>
 
         <div className="hidden lg:flex items-baseline gap-1.5 whitespace-nowrap">
-          <span className="text-[11px] text-slate-400">≥{thresholdLabel} lx</span>
-          <span className="font-mono-tabular text-xs sm:text-sm font-semibold text-slate-200">
-            {stats.footprintAreaSqM.toLocaleString()}{' '}
-            <span className="text-[11px] font-normal text-slate-400">m²</span>
-          </span>
+          {isThresholdOff ? (
+            <>
+              <span className="text-[11px] text-slate-400">Thresh</span>
+              <span className="font-mono-tabular text-xs sm:text-sm font-semibold text-slate-500">
+                Off
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="text-[11px] text-slate-400">≥{thresholdLabel} lx</span>
+              <span className="font-mono-tabular text-xs sm:text-sm font-semibold text-slate-200">
+                {stats.footprintAreaSqM.toLocaleString()}{' '}
+                <span className="text-[11px] font-normal text-slate-400">m²</span>
+              </span>
+            </>
+          )}
         </div>
 
         {speedHighlighted && (
@@ -274,7 +238,7 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
           </div>
         )}
 
-        {showLuxHeatmap && (
+        {showLuxHeatmap && !isThresholdOff && (
           <div className="hidden 2xl:flex items-center gap-1.5 text-[10px] font-mono-tabular text-slate-400 whitespace-nowrap">
             <span>{thresholdLabel}</span>
             <div
@@ -283,11 +247,169 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
                 background:
                   'linear-gradient(90deg, #0f6be0 0%, #0ac7e6 25%, #24d67a 50%, #faa814 75%, #fff2c7 100%)',
               }}
-              aria-label={`Lux isoline scale from ${thresholdLabel} to ${scaleMax}+ lux`}
+              aria-label={`Lux isoline scale from ${thresholdLabel} to ${scaleMax.toLocaleString()}+ lux`}
             />
-            <span>{scaleMax}+ lx</span>
+            <span>{scaleMax.toLocaleString()}+ lx</span>
           </div>
         )}
+
+        {/* Time & Weather Top Tab */}
+        <div ref={atmosphereMenuRef} className="relative">
+          <button
+            type="button"
+            aria-expanded={atmosphereOpen}
+            aria-haspopup="dialog"
+            onClick={() => {
+              setExportOpen(false);
+              setAtmosphereOpen((o) => !o);
+            }}
+            className={`flex min-h-[36px] items-center gap-1.5 rounded-md border px-2.5 sm:px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              atmosphereOpen
+                ? 'border-amber-500/65 bg-amber-500/15 text-amber-100'
+                : 'border-slate-700/80 bg-slate-900/90 text-slate-200 hover:border-slate-600 hover:bg-slate-800 hover:text-white'
+            }`}
+            title="Time of Day & Weather"
+          >
+            <TimeIcon className={`h-4 w-4 shrink-0 ${timeIconTone}`} aria-hidden="true" />
+            <span className="font-mono-tabular">{formattedTime}</span>
+            <span className="hidden md:inline text-slate-500">·</span>
+            <WeatherIcon className="hidden md:inline h-4 w-4 text-cyan-300 shrink-0" aria-hidden="true" />
+            <span className="hidden md:inline text-slate-200">Time &amp; Weather</span>
+            <ChevronDown className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+          </button>
+
+          {atmosphereOpen && (
+            <div
+              role="dialog"
+              aria-label="Time & Weather"
+              className="dock-scroll fixed right-3 top-[54px] z-40 max-h-[calc(100vh-66px)] w-[min(calc(100vw-24px),520px)] overflow-y-auto rounded-xl border border-slate-700/90 bg-[#0b0e17]/98 p-4 shadow-2xl sm:absolute sm:right-0 sm:top-full sm:mt-1.5"
+            >
+              {/* Time of Day */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <TimeIcon className={`h-4 w-4 shrink-0 ${timeIconTone}`} aria-hidden="true" />
+                    <span className="text-xs font-semibold text-slate-200">
+                      Time of Day
+                    </span>
+                  </div>
+                  <div className="flex items-baseline gap-2">
+                    <span className="font-mono-tabular text-sm font-semibold text-slate-100">
+                      {formattedTime}
+                    </span>
+                    <span className="text-xs text-slate-300">{phaseLabel}</span>
+                    <span className="font-mono-tabular text-[11px] text-slate-400">
+                      ~{ambientKelvin} K
+                    </span>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5 rounded-lg border border-slate-800/80 bg-slate-900/65 p-3">
+                  <input
+                    id="top-time-of-day-slider"
+                    type="range"
+                    min={MIN_TIME_OF_DAY}
+                    max={MAX_TIME_OF_DAY}
+                    step={0.1}
+                    value={settings.timeOfDay}
+                    onChange={(e) =>
+                      onUpdateSettings({ timeOfDay: parseFloat(e.target.value) })
+                    }
+                    aria-label="Time of day"
+                    aria-valuetext={`${formattedTime} ${phaseLabel}, ${ambientKelvin} Kelvin`}
+                    className="instrument-slider time-of-day-slider"
+                  />
+                  <div className="flex items-center justify-between text-[11px] font-mono-tabular text-slate-400">
+                    <span>06:00 Dawn</span>
+                    <span>12:00 Noon</span>
+                    <span>18:30 Sunset</span>
+                    <span>23:00 Night</span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+                  {TIME_OF_DAY_OPTIONS.map((opt) => {
+                    const active = settings.ambientMode === opt.id;
+                    const OptIcon =
+                      opt.id === 'dawn'
+                        ? Sunrise
+                        : opt.id === 'morning' || opt.id === 'noon'
+                          ? Sun
+                          : opt.id === 'sunset'
+                            ? Sunset
+                            : Moon;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onUpdateSettings({ ambientMode: opt.id })}
+                        className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                          active
+                            ? 'bg-amber-500/20 text-amber-200 ring-1 ring-inset ring-amber-500/50'
+                            : 'bg-slate-900/90 text-slate-300 hover:bg-slate-800 hover:text-white'
+                        }`}
+                      >
+                        <OptIcon className="h-3.5 w-3.5 shrink-0" />
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Weather */}
+              <div className="mt-4 space-y-2.5 border-t border-slate-800/80 pt-3.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-200">
+                    Weather Conditions
+                  </span>
+                  <span className="text-xs text-slate-400 capitalize">
+                    {weatherLabel}
+                  </span>
+                </div>
+
+                <div
+                  className="grid grid-cols-2 gap-2 sm:grid-cols-5"
+                  role="group"
+                  aria-label="Weather"
+                >
+                  {WEATHER_OPTIONS.map((opt) => {
+                    const active = settings.weather === opt.id;
+                    const WIcon =
+                      opt.id === 'clear'
+                        ? settings.ambientMode === 'night' ||
+                          settings.ambientMode === 'twilight'
+                          ? Moon
+                          : Sun
+                        : opt.id === 'foggy'
+                          ? CloudFog
+                          : opt.id === 'rainy'
+                            ? CloudRain
+                            : opt.id === 'stormy'
+                              ? CloudLightning
+                              : Snowflake;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => onUpdateSettings({ weather: opt.id })}
+                        className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                          active
+                            ? 'border-cyan-500/60 bg-cyan-500/18 text-cyan-100'
+                            : 'border-slate-800/80 bg-slate-900/75 text-slate-300 hover:border-slate-700 hover:bg-slate-800 hover:text-white'
+                        }`}
+                      >
+                        <WIcon className="h-4 w-4 shrink-0" />
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
 
         {/* Export / Import File Menu */}
         <div ref={exportMenuRef} className="relative">
@@ -308,24 +430,27 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
             type="button"
             aria-expanded={exportOpen}
             aria-haspopup="menu"
-            onClick={() => setExportOpen((o) => !o)}
-            className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+            onClick={() => {
+              setAtmosphereOpen(false);
+              setExportOpen((o) => !o);
+            }}
+            className={`flex min-h-[36px] items-center gap-1.5 rounded-md border px-2.5 sm:px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
               exportOpen
                 ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-200'
                 : 'border-slate-700/80 bg-slate-900/90 text-slate-200 hover:border-slate-600 hover:bg-slate-800 hover:text-white'
             }`}
             title="Export scene, photometric report, or snapshot"
           >
-            <Download className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
+            <Download className="h-4 w-4 text-cyan-400 shrink-0" />
             <span className="hidden sm:inline">Export</span>
-            <ChevronDown className="h-3 w-3 text-slate-400 shrink-0" />
+            <ChevronDown className="h-3.5 w-3.5 text-slate-400 shrink-0" />
           </button>
 
           {exportOpen && (
             <div
               role="menu"
               aria-label="Export or import file"
-              className="absolute right-0 top-full z-40 mt-1.5 w-60 rounded-lg border border-slate-700/90 bg-[#0b0e17]/98 p-1.5 shadow-2xl backdrop-blur-md"
+              className="dock-scroll fixed right-3 top-[54px] z-40 max-h-[calc(100vh-66px)] w-64 overflow-y-auto rounded-xl border border-slate-700/90 bg-[#0b0e17]/98 p-2 shadow-2xl sm:absolute sm:right-0 sm:top-full sm:mt-1.5"
             >
               <button
                 type="button"
@@ -334,14 +459,14 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
                   onExportSceneJson();
                   setExportOpen(false);
                 }}
-                className="flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-slate-800/85"
+                className="flex min-h-[48px] w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-slate-800/85 active:bg-slate-800"
               >
-                <FileJson className="mt-0.5 h-4 w-4 text-amber-400 shrink-0" />
+                <FileJson className="h-4 w-4 text-amber-400 shrink-0" />
                 <div className="min-w-0">
                   <div className="text-xs font-medium text-slate-100">
                     Export Scene (.json)
                   </div>
-                  <div className="text-[10px] text-slate-400">
+                  <div className="text-[11px] text-slate-400">
                     Lights, objects, and settings
                   </div>
                 </div>
@@ -354,14 +479,14 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
                   onExportPhotometricCsv();
                   setExportOpen(false);
                 }}
-                className="flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-slate-800/85"
+                className="flex min-h-[48px] w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-slate-800/85 active:bg-slate-800"
               >
-                <FileSpreadsheet className="mt-0.5 h-4 w-4 text-emerald-400 shrink-0" />
+                <FileSpreadsheet className="h-4 w-4 text-emerald-400 shrink-0" />
                 <div className="min-w-0">
                   <div className="text-xs font-medium text-slate-100">
                     Photometric Report (.csv)
                   </div>
-                  <div className="text-[10px] text-slate-400">
+                  <div className="text-[11px] text-slate-400">
                     Fixture specs & lux summary
                   </div>
                 </div>
@@ -374,20 +499,20 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
                   onExportSnapshotPng();
                   setExportOpen(false);
                 }}
-                className="flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-slate-800/85"
+                className="flex min-h-[48px] w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-slate-800/85 active:bg-slate-800"
               >
-                <Camera className="mt-0.5 h-4 w-4 text-cyan-400 shrink-0" />
+                <Camera className="h-4 w-4 text-cyan-400 shrink-0" />
                 <div className="min-w-0">
                   <div className="text-xs font-medium text-slate-100">
                     3D Viewport Snapshot (.png)
                   </div>
-                  <div className="text-[10px] text-slate-400">
+                  <div className="text-[11px] text-slate-400">
                     High-res image of current view
                   </div>
                 </div>
               </button>
 
-              <div className="my-1 border-t border-slate-800/90" />
+              <div className="my-1.5 border-t border-slate-800/90" />
 
               <button
                 type="button"
@@ -396,14 +521,14 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
                   setExportOpen(false);
                   importInputRef.current?.click();
                 }}
-                className="flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-slate-800/85"
+                className="flex min-h-[48px] w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-slate-800/85 active:bg-slate-800"
               >
-                <Upload className="mt-0.5 h-4 w-4 text-slate-300 shrink-0" />
+                <Upload className="h-4 w-4 text-slate-300 shrink-0" />
                 <div className="min-w-0">
                   <div className="text-xs font-medium text-slate-100">
                     Import Scene (.json)
                   </div>
-                  <div className="text-[10px] text-slate-400">
+                  <div className="text-[11px] text-slate-400">
                     Load a saved scene file
                   </div>
                 </div>

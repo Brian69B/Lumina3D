@@ -181,9 +181,9 @@ export const TouchMoveControls = memo(function TouchMoveControls({
               releaseAll();
               onDismiss();
             }}
-            className="flex h-5 w-5 items-center justify-center rounded text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+            className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-slate-100"
           >
-            <X className="h-3 w-3" />
+            <X className="h-3.5 w-3.5" />
           </button>
         </div>
 

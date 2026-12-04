@@ -109,10 +109,14 @@ interface TrafficController {
   axisXZ: number;
   stopBarDist: number;
   cycleOffset: number;
-  lastAspectX?: SignalAspect;
-  lastAspectZ?: SignalAspect;
-  lastCountdownX?: number;
-  lastCountdownZ?: number;
+}
+
+interface TrafficSignalVisualBinding {
+  targetId: string;
+  controller: TrafficController;
+  axis: 'axisZ' | 'axisX';
+  lastAspect?: SignalAspect;
+  lastCountdown?: number;
 }
 
 type VehicleParkingPhase =
@@ -256,7 +260,10 @@ export interface SceneCallbacks {
   onSelectFixture: (id: string) => void;
   onSelectTarget: (id: string | null) => void;
   onSelectSidewalk?: (info: SelectedSidewalkInfo | null) => void;
-  onMoveTarget: (id: string, pos: { x: number; z: number }) => void;
+  onMoveTarget: (
+    id: string,
+    pos: { x: number; z: number; rotationY?: number },
+  ) => void;
   onMoveFixture: (id: string, pos: { x: number; z: number }) => void;
   onPlaceBuilderItem: (
     tool: Exclude<BuilderTool, null>,
@@ -1966,6 +1973,60 @@ function formatCompassSideLabel(dx: number, dz: number, roadLabel: string): stri
   return `${dirs[idx]} Sidewalk · ${roadLabel}`;
 }
 
+interface SolarEphemeris {
+  dirX: number; // +X = East, -X = West
+  dirY: number; // +Y = Zenith
+  dirZ: number; // +Z = South, -Z = North
+  trueAltDeg: number;
+  apparentAltDeg: number;
+}
+
+/**
+ * Computes unit solar direction vector using Northern mid-latitude spherical astronomy
+ * (lat 36.5° N, solar declination +5.0°, solar noon 12:15) aligned with world compass:
+ * +X = East, -X = West, +Z = South, -Z = North, +Y = Up.
+ * Sunrise occurs ~06:00 in the East, peaks at ~58.5° due South at 12:15, sets ~18:30 in the West.
+ */
+function computeSolarEphemeris(timeOfDayHours: number): SolarEphemeris {
+  const latRad = degToRad(36.5);
+  const decRad = degToRad(5.0);
+  const solarNoon = 12.25;
+  const hourAngle = ((timeOfDayHours - solarNoon) / 24) * Math.PI * 2;
+
+  const sinLat = Math.sin(latRad);
+  const cosLat = Math.cos(latRad);
+  const sinDec = Math.sin(decRad);
+  const cosDec = Math.cos(decRad);
+  const sinH = Math.sin(hourAngle);
+  const cosH = Math.cos(hourAngle);
+
+  const eastX = -cosDec * sinH;
+  const trueUpY = clamp(sinLat * sinDec + cosLat * cosDec * cosH, -1, 1);
+  const southZ = sinLat * cosDec * cosH - cosLat * sinDec;
+
+  const trueAltDeg = (Math.asin(trueUpY) * 180) / Math.PI;
+  let dirX = eastX;
+  let dirY = trueUpY;
+  let dirZ = southZ;
+  let apparentAltDeg = trueAltDeg;
+
+  if (trueAltDeg > -4.5) {
+    const refractionDeg = 0.65 * Math.exp(-Math.max(trueAltDeg + 0.5, 0) / 5.5);
+    apparentAltDeg = clamp(trueAltDeg + refractionDeg, -89.9, 89.9);
+    const appAltRad = degToRad(apparentAltDeg);
+    const appCosAlt = Math.cos(appAltRad);
+    const horizLen = Math.hypot(eastX, southZ);
+    if (horizLen > 0.0001) {
+      const scale = appCosAlt / horizLen;
+      dirX = eastX * scale;
+      dirZ = southZ * scale;
+    }
+    dirY = Math.sin(appAltRad);
+  }
+
+  return { dirX, dirY, dirZ, trueAltDeg, apparentAltDeg };
+}
+
 function detectSoftwareGl(): boolean {
   try {
     const probeCanvas = document.createElement('canvas');
@@ -2045,6 +2106,7 @@ export class StreetSimulatorScene {
   private roadGraph: RoadLaneGraph = { nodes: [], edges: [] };
   private walkGraph: WalkGraph = { nodes: [], edges: [] };
   private trafficControllers: TrafficController[] = [];
+  private trafficSignalVisuals: TrafficSignalVisualBinding[] = [];
   private trafficSignalClock = 0;
   private simElapsedSeconds = 0;
   private lastRoadSignature = '__init__';
@@ -2071,6 +2133,13 @@ export class StreetSimulatorScene {
   private currentWeather: WeatherMode = 'clear';
   private terrainMat: THREE.MeshStandardMaterial | null = null;
   private starField: THREE.Points | null = null;
+  private sunGroup: THREE.Group | null = null;
+  private sunCoreSprite: THREE.Sprite | null = null;
+  private sunCoronaSprite: THREE.Sprite | null = null;
+  private sunCoreTex: THREE.CanvasTexture | null = null;
+  private sunCoronaTex: THREE.CanvasTexture | null = null;
+  private sunDir = new THREE.Vector3(0, 0.85, 0.52);
+  private sunSkyActive = false;
   private rainLines: THREE.LineSegments | null = null;
   private rainOffsets: Float32Array | null = null;
   private rainSpeeds: Float32Array | null = null;
@@ -2218,7 +2287,7 @@ export class StreetSimulatorScene {
     this.scene.environmentIntensity = 0.25;
     pmremGenerator.dispose();
 
-    this.camera = new THREE.PerspectiveCamera(46, width / height, 0.1, 520);
+    this.camera = new THREE.PerspectiveCamera(46, width / height, 0.1, 680);
     this.camera.position.set(16.5, 12.5, 21.5);
     this.camera.layers.mask = (1 << 0) | (1 << 2);
 
@@ -2261,7 +2330,7 @@ export class StreetSimulatorScene {
     this.moonLight.castShadow = false;
     this.moonLight.shadow.mapSize.set(1024, 1024);
     this.moonLight.shadow.camera.near = 1;
-    this.moonLight.shadow.camera.far = 140;
+    this.moonLight.shadow.camera.far = 160;
     this.moonLight.shadow.camera.left = -48;
     this.moonLight.shadow.camera.right = 48;
     this.moonLight.shadow.camera.top = 48;
@@ -2380,7 +2449,7 @@ export class StreetSimulatorScene {
     });
     this.terrainMat = terrainMat;
     attachLuxOverlayToMaterial(terrainMat, this.luxOverlayState);
-    const terrain = new THREE.Mesh(new THREE.PlaneGeometry(420, 420), terrainMat);
+    const terrain = new THREE.Mesh(new THREE.PlaneGeometry(760, 760), terrainMat);
     terrain.rotation.x = -Math.PI / 2;
     terrain.position.y = -0.02;
     terrain.receiveShadow = true;
@@ -2418,6 +2487,78 @@ export class StreetSimulatorScene {
     this.starField.frustumCulled = false;
     this.starField.visible = true;
     this.scene.add(this.starField);
+
+    // 1b. Daytime solar photosphere disc + atmospheric scattering corona
+    const sunCoreCanvas = document.createElement('canvas');
+    sunCoreCanvas.width = 256;
+    sunCoreCanvas.height = 256;
+    const scCtx = sunCoreCanvas.getContext('2d');
+    if (scCtx) {
+      const grad = scCtx.createRadialGradient(128, 128, 0, 128, 128, 128);
+      grad.addColorStop(0.0, 'rgba(255, 255, 255, 1)');
+      grad.addColorStop(0.3, 'rgba(255, 252, 240, 1)');
+      grad.addColorStop(0.35, 'rgba(255, 240, 200, 0.94)');
+      grad.addColorStop(0.41, 'rgba(255, 222, 148, 0.42)');
+      grad.addColorStop(0.58, 'rgba(255, 204, 118, 0.1)');
+      grad.addColorStop(1.0, 'rgba(255, 185, 90, 0)');
+      scCtx.fillStyle = grad;
+      scCtx.fillRect(0, 0, 256, 256);
+    }
+    this.sunCoreTex = new THREE.CanvasTexture(sunCoreCanvas);
+    this.sunCoreTex.colorSpace = THREE.SRGBColorSpace;
+
+    const sunCoronaCanvas = document.createElement('canvas');
+    sunCoronaCanvas.width = 256;
+    sunCoronaCanvas.height = 256;
+    const shCtx = sunCoronaCanvas.getContext('2d');
+    if (shCtx) {
+      const grad = shCtx.createRadialGradient(128, 128, 4, 128, 128, 128);
+      grad.addColorStop(0.0, 'rgba(255, 246, 222, 0.72)');
+      grad.addColorStop(0.2, 'rgba(255, 214, 142, 0.36)');
+      grad.addColorStop(0.48, 'rgba(255, 168, 86, 0.12)');
+      grad.addColorStop(0.78, 'rgba(255, 132, 60, 0.03)');
+      grad.addColorStop(1.0, 'rgba(255, 110, 42, 0)');
+      shCtx.fillStyle = grad;
+      shCtx.fillRect(0, 0, 256, 256);
+    }
+    this.sunCoronaTex = new THREE.CanvasTexture(sunCoronaCanvas);
+    this.sunCoronaTex.colorSpace = THREE.SRGBColorSpace;
+
+    const sunCoreMat = new THREE.SpriteMaterial({
+      map: this.sunCoreTex,
+      color: 0xfffcf0,
+      transparent: true,
+      opacity: 1.0,
+      depthTest: true,
+      depthWrite: false,
+      fog: false,
+      toneMapped: false,
+    });
+    this.sunCoreSprite = new THREE.Sprite(sunCoreMat);
+    this.sunCoreSprite.scale.set(46, 46, 1);
+    this.sunCoreSprite.renderOrder = -1;
+    this.sunCoreSprite.frustumCulled = false;
+
+    const sunCoronaMat = new THREE.SpriteMaterial({
+      map: this.sunCoronaTex,
+      color: 0xffdf99,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      opacity: 0.72,
+      depthTest: true,
+      depthWrite: false,
+      fog: false,
+      toneMapped: false,
+    });
+    this.sunCoronaSprite = new THREE.Sprite(sunCoronaMat);
+    this.sunCoronaSprite.scale.set(165, 165, 1);
+    this.sunCoronaSprite.renderOrder = -2;
+    this.sunCoronaSprite.frustumCulled = false;
+
+    this.sunGroup = new THREE.Group();
+    this.sunGroup.visible = false;
+    this.sunGroup.add(this.sunCoronaSprite, this.sunCoreSprite);
+    this.scene.add(this.sunGroup);
 
     // 2. Camera-centered falling rain streaks
     const rainCount = this.isSoftwareGl ? 480 : 1500;
@@ -3856,9 +3997,73 @@ export class StreetSimulatorScene {
     };
 
     for (const target of targets) {
-      if (!isBuildingKind(target.kind) || target.kind === 'building-gas-station') continue;
-      const anchors = getBuildingDoorWorldAnchors(target);
+      if (!isBuildingKind(target.kind)) continue;
+      const isGasStation = target.kind === 'building-gas-station';
+      let anchors: Array<BuildingDoorWorldAnchor & { allowVisit?: boolean }>;
+      if (isGasStation) {
+        const w = target.width ?? 11.4;
+        const l = target.length ?? 7.8;
+        const halfW = w * 0.5;
+        const halfL = l * 0.5;
+        const lScale = clamp(l / 7.8, 0.45, 2.8);
+        const cosR = Math.cos(target.rotationY);
+        const sinR = Math.sin(target.rotationY);
+        const toAnchor = (
+          lx: number,
+          lz: number,
+          lnx: number,
+          lnz: number,
+          width: number,
+          allowVisit = false,
+        ): BuildingDoorWorldAnchor & { allowVisit: boolean } => ({
+          wx: target.position.x + lx * cosR + lz * sinR,
+          wz: target.position.z - lx * sinR + lz * cosR,
+          nx: lnx * cosR + lnz * sinR,
+          nz: -lnx * sinR + lnz * cosR,
+          width,
+          allowVisit,
+        });
+
+        const driveway = this.roadConnectorEntries.find(
+          (c) => c.ownerId === target.id && c.kind === 'gas-station-driveway',
+        );
+        let driveLX = 0;
+        let driveLZ = 0;
+        if (driveway) {
+          driveLX = driveway.dirX * cosR - driveway.dirZ * sinR;
+          driveLZ = driveway.dirX * sinR + driveway.dirZ * cosR;
+        }
+
+        anchors = [];
+        if (driveway && driveLZ > 0.7) {
+          const curbOuter = driveway.halfWidth + 0.3;
+          const shoulderW = halfW - curbOuter;
+          if (shoulderW >= 0.55) {
+            const shoulderMidX = (curbOuter + halfW) * 0.5;
+            anchors.push(toAnchor(shoulderMidX, halfL, 0, 1, shoulderW, false));
+            anchors.push(toAnchor(-shoulderMidX, halfL, 0, 1, shoulderW, false));
+          }
+        } else {
+          anchors.push(toAnchor(0, halfL, 0, 1, clamp(w * 0.26, 1.2, 2.4), false));
+        }
+
+        const sideWalkW = clamp(2.6 * lScale, 1.1, 2.8);
+        const shopMidZ = -2.35 * lScale;
+        if (!(driveway && driveLX > 0.7)) {
+          anchors.push(toAnchor(halfW, shopMidZ, 1, 0, sideWalkW, false));
+        }
+        if (!(driveway && driveLX < -0.7)) {
+          anchors.push(toAnchor(-halfW, shopMidZ, -1, 0, sideWalkW, false));
+        }
+        if (!(driveway && driveLZ < -0.7)) {
+          anchors.push(toAnchor(0, -halfL, 0, -1, clamp(w * 0.24, 1.2, 2.2), true));
+        }
+      } else {
+        anchors = getBuildingDoorWorldAnchors(target);
+      }
+
       for (const anchor of anchors) {
+        const allowVisit = anchor.allowVisit ?? true;
         const tx = -anchor.nz;
         const tz = anchor.nx;
         const halfW = anchor.width * 0.5;
@@ -3872,7 +4077,9 @@ export class StreetSimulatorScene {
             pathSidewalks,
           );
           if (checkOut === 'road') {
-            registerBuildingEntrance(target, anchor, 0.2);
+            if (allowVisit) {
+              registerBuildingEntrance(target, anchor, 0.2);
+            }
             continue;
           }
         }
@@ -4075,7 +4282,9 @@ export class StreetSimulatorScene {
           halfW,
           len: maxDEnd,
         });
-        registerBuildingEntrance(target, anchor, centerHitDist);
+        if (allowVisit) {
+          registerBuildingEntrance(target, anchor, centerHitDist);
+        }
       }
     }
 
@@ -4534,7 +4743,7 @@ export class StreetSimulatorScene {
     clientY: number,
     tool?: Exclude<BuilderTool, null>,
     rotationY = 0,
-  ): { x: number; y: number; z: number } | null {
+  ): { x: number; y: number; z: number; rotationY: number } | null {
     if (!this.updateNormalizedPointer(clientX, clientY)) return null;
     this.raycaster.setFromCamera(_mouse, this.camera);
     const kind = tool && tool !== 'light' ? tool : undefined;
@@ -4553,6 +4762,7 @@ export class StreetSimulatorScene {
         x: snapped.x,
         y: this.getGroundPlacementHeight(snapped.x, snapped.z, kind),
         z: snapped.z,
+        rotationY,
       };
     }
 
@@ -4562,48 +4772,81 @@ export class StreetSimulatorScene {
         x: snapped.x,
         y: this.getGroundPlacementHeight(snapped.x, snapped.z, kind),
         z: snapped.z,
+        rotationY: snapped.rotationY,
       };
     }
 
     const sx = clamp(this.snapCoordinate(pt.x), -MAP_HALF_X, MAP_HALF_X);
     const sz = clamp(this.snapCoordinate(pt.z), -MAP_HALF_Z, MAP_HALF_Z);
-    return { x: sx, y: this.getGroundPlacementHeight(sx, sz, kind), z: sz };
+    return { x: sx, y: this.getGroundPlacementHeight(sx, sz, kind), z: sz, rotationY };
   }
 
   private snapTrafficLightPosition(
     rawX: number,
     rawZ: number,
-    rotationY: number,
-  ): { x: number; z: number } {
-    const cosR = Math.cos(rotationY);
-    const sinR = Math.sin(rotationY);
-    const offX = 5.01 * cosR + 5.01 * sinR;
-    const offZ = -5.01 * sinR + 5.01 * cosR;
-    let bestDist = 3.5;
+    fallbackRotationY: number,
+    excludeTargetId?: string,
+  ): { x: number; z: number; rotationY: number; snapped: boolean } {
+    // 4 flush corner slots in intersection / T-junction local space
+    const cornerSlots: ReadonlyArray<[number, number, number]> = [
+      [5.01, 5.01, 0],
+      [-5.01, 5.01, -Math.PI / 2],
+      [-5.01, -5.01, Math.PI],
+      [5.01, -5.01, Math.PI / 2],
+    ];
+    const snapRadius = 4.6;
+    let bestScore = Infinity;
     let bestX = rawX;
     let bestZ = rawZ;
+    let bestRotY = fallbackRotationY;
+    let foundSnap = false;
 
     for (const target of this.currentTargets) {
-      if (target.kind !== 'road-intersection') continue;
-      const sx = target.position.x + offX;
-      const sz = target.position.z + offZ;
-      const d = Math.hypot(rawX - sx, rawZ - sz);
-      if (d <= bestDist) {
-        bestDist = d;
-        bestX = sx;
-        bestZ = sz;
+      if (target.kind !== 'road-intersection' && target.kind !== 'road-t-junction') {
+        continue;
+      }
+      const cosT = Math.cos(target.rotationY);
+      const sinT = Math.sin(target.rotationY);
+
+      for (const [lx, lz, localRotY] of cornerSlots) {
+        const sx = target.position.x + lx * cosT + lz * sinT;
+        const sz = target.position.z - lx * sinT + lz * cosT;
+        const d = Math.hypot(rawX - sx, rawZ - sz);
+        if (d > snapRadius) continue;
+
+        let occupied = false;
+        for (const other of this.currentTargets) {
+          if (other.id === excludeTargetId || other.kind !== 'traffic-light') continue;
+          if (Math.hypot(other.position.x - sx, other.position.z - sz) < 0.9) {
+            occupied = true;
+            break;
+          }
+        }
+        const score = d + (occupied ? 1.5 : 0);
+        if (score < bestScore) {
+          bestScore = score;
+          bestX = sx;
+          bestZ = sz;
+          bestRotY = target.rotationY + localRotY;
+          foundSnap = true;
+        }
       }
     }
 
-    if (bestDist < 3.5) {
+    if (foundSnap) {
       return {
         x: clamp(Math.round(bestX * 100) / 100, -MAP_HALF_X, MAP_HALF_X),
         z: clamp(Math.round(bestZ * 100) / 100, -MAP_HALF_Z, MAP_HALF_Z),
+        rotationY: bestRotY,
+        snapped: true,
       };
     }
+
     return {
       x: clamp(this.snapCoordinate(rawX), -MAP_HALF_X, MAP_HALF_X),
       z: clamp(this.snapCoordinate(rawZ), -MAP_HALF_Z, MAP_HALF_Z),
+      rotationY: fallbackRotationY,
+      snapped: false,
     };
   }
 
@@ -4624,7 +4867,7 @@ export class StreetSimulatorScene {
     const coords = this.resolvePlacementCoords(clientX, clientY, tool, rotationY);
     if (coords) {
       this.dragGhostGroup.position.set(coords.x, coords.y, coords.z);
-      this.dragGhostGroup.rotation.y = rotationY;
+      this.dragGhostGroup.rotation.y = coords.rotationY;
       this.dragGhostGroup.visible = true;
     } else {
       this.dragGhostGroup.visible = false;
@@ -4649,7 +4892,11 @@ export class StreetSimulatorScene {
     const coords = this.resolvePlacementCoords(clientX, clientY, tool, rotationY);
     this.clearBuilderDragPreview();
     if (coords) {
-      this.callbacks.onPlaceBuilderItem(tool, { x: coords.x, z: coords.z }, rotationY);
+      this.callbacks.onPlaceBuilderItem(
+        tool,
+        { x: coords.x, z: coords.z },
+        coords.rotationY,
+      );
     }
   }
 
@@ -5224,6 +5471,18 @@ export class StreetSimulatorScene {
             dragged.length,
           );
           this.callbacks.onMoveTarget(this.draggingTargetId, snapped);
+        } else if (dragged && dragged.kind === 'traffic-light') {
+          const snapped = this.snapTrafficLightPosition(
+            nx,
+            nz,
+            dragged.rotationY,
+            dragged.id,
+          );
+          this.callbacks.onMoveTarget(this.draggingTargetId, {
+            x: snapped.x,
+            z: snapped.z,
+            ...(snapped.snapped ? { rotationY: snapped.rotationY } : {}),
+          });
         } else {
           this.callbacks.onMoveTarget(this.draggingTargetId, {
             x: Math.round(nx * 20) / 20,
@@ -5347,6 +5606,7 @@ export class StreetSimulatorScene {
           const kind = this.builderTool !== 'light' ? this.builderTool : undefined;
           let sx = clamp(this.snapCoordinate(pt.x), -MAP_HALF_X, MAP_HALF_X);
           let sz = clamp(this.snapCoordinate(pt.z), -MAP_HALF_Z, MAP_HALF_Z);
+          let rotY = this.builderRotationY;
           if (kind && isRoadOrPathKind(kind)) {
             const snapped = this.snapRoadOrPathPosition(kind, pt.x, pt.z, this.builderRotationY);
             sx = snapped.x;
@@ -5355,10 +5615,11 @@ export class StreetSimulatorScene {
             const snapped = this.snapTrafficLightPosition(pt.x, pt.z, this.builderRotationY);
             sx = snapped.x;
             sz = snapped.z;
+            rotY = snapped.rotationY;
           }
           const sy = this.getGroundPlacementHeight(sx, sz, kind);
           this.builderGhostGroup.position.set(sx, sy, sz);
-          this.builderGhostGroup.rotation.y = this.builderRotationY;
+          this.builderGhostGroup.rotation.y = rotY;
           this.builderGhostGroup.visible = true;
         } else if (this.builderGhostGroup) {
           this.builderGhostGroup.visible = false;
@@ -5464,15 +5725,21 @@ export class StreetSimulatorScene {
           const kind = this.builderTool !== 'light' ? this.builderTool : undefined;
           let sx = clamp(this.snapCoordinate(pt.x), -MAP_HALF_X, MAP_HALF_X);
           let sz = clamp(this.snapCoordinate(pt.z), -MAP_HALF_Z, MAP_HALF_Z);
+          let rotY = this.builderRotationY;
           if (kind && isRoadOrPathKind(kind)) {
             const snapped = this.snapRoadOrPathPosition(kind, pt.x, pt.z, this.builderRotationY);
             sx = snapped.x;
             sz = snapped.z;
+          } else if (kind === 'traffic-light') {
+            const snapped = this.snapTrafficLightPosition(pt.x, pt.z, this.builderRotationY);
+            sx = snapped.x;
+            sz = snapped.z;
+            rotY = snapped.rotationY;
           }
           this.callbacks.onPlaceBuilderItem(
             this.builderTool,
             { x: sx, z: sz },
-            this.builderRotationY,
+            rotY,
           );
         }
       }
@@ -5556,6 +5823,7 @@ export class StreetSimulatorScene {
     if (this.disposed || this.renderer.getContext().isContextLost()) return null;
     const prevProbeVisible = this.cursorProbeMesh.visible;
     this.cursorProbeMesh.visible = false;
+    this.updateSunSkyPosition();
     this.renderer.render(this.scene, this.camera);
     const dataUrl = this.renderer.domElement.toDataURL('image/png');
     this.cursorProbeMesh.visible = prevProbeVisible;
@@ -5614,7 +5882,6 @@ export class StreetSimulatorScene {
         hemiIntensity: number;
         keyColor: number;
         keyIntensity: number;
-        keyPos: [number, number, number];
         envIntensity: number;
         exposure: number;
       }
@@ -5629,7 +5896,6 @@ export class StreetSimulatorScene {
           hemiIntensity: 0.94,
           keyColor: 0xffb375,
           keyIntensity: 1.45,
-          keyPos: [-38, 10, 20],
           envIntensity: 0.56,
           exposure: 1.06,
         },
@@ -5642,7 +5908,6 @@ export class StreetSimulatorScene {
           hemiIntensity: 1.18,
           keyColor: 0xfff4de,
           keyIntensity: 2.3,
-          keyPos: [-24, 30, 18],
           envIntensity: 0.8,
           exposure: 0.96,
         },
@@ -5655,7 +5920,6 @@ export class StreetSimulatorScene {
           hemiIntensity: 1.32,
           keyColor: 0xffffff,
           keyIntensity: 2.75,
-          keyPos: [10, 48, 14],
           envIntensity: 0.92,
           exposure: 0.92,
         },
@@ -5668,7 +5932,6 @@ export class StreetSimulatorScene {
           hemiIntensity: 1.12,
           keyColor: 0xffd199,
           keyIntensity: 2.25,
-          keyPos: [28, 22, -6],
           envIntensity: 0.74,
           exposure: 1.0,
         },
@@ -5680,10 +5943,21 @@ export class StreetSimulatorScene {
           hemiGround: 0x261f2f,
           hemiIntensity: 0.9,
           keyColor: 0xff8c3d,
-          keyIntensity: 1.8,
-          keyPos: [38, 10, -18],
+          keyIntensity: 1.55,
           envIntensity: 0.56,
           exposure: 1.08,
+        },
+        {
+          hour: 19.1, // Civil Dusk
+          skyHex: 0x282947,
+          fogDensity: 0.0066,
+          hemiSky: 0x7a749e,
+          hemiGround: 0x181c2b,
+          hemiIntensity: 0.76,
+          keyColor: 0x8ea6d8,
+          keyIntensity: 0.42,
+          envIntensity: 0.48,
+          exposure: 1.12,
         },
         {
           hour: 20.0, // Twilight
@@ -5694,7 +5968,6 @@ export class StreetSimulatorScene {
           hemiIntensity: 0.68,
           keyColor: 0x94b5eb,
           keyIntensity: 0.55,
-          keyPos: [-16, 22, 14],
           envIntensity: 0.44,
           exposure: 1.14,
         },
@@ -5707,7 +5980,6 @@ export class StreetSimulatorScene {
           hemiIntensity: 0.36,
           keyColor: 0x9ab8e8,
           keyIntensity: 0.22,
-          keyPos: [-16, 22, 14],
           envIntensity: 0.22,
           exposure: 1.15,
         },
@@ -5720,7 +5992,6 @@ export class StreetSimulatorScene {
           hemiIntensity: 0.32,
           keyColor: 0x94b2e3,
           keyIntensity: 0.2,
-          keyPos: [-16, 22, 14],
           envIntensity: 0.2,
           exposure: 1.15,
         },
@@ -5781,14 +6052,30 @@ export class StreetSimulatorScene {
       const baseExposure =
         kA.exposure + (kB.exposure - kA.exposure) * smoothAlpha;
 
+      // Astronomically accurate solar position & synchronized directional sunlight
+      const solar = computeSolarEphemeris(timeOfDay);
+      this.sunDir.set(solar.dirX, solar.dirY, solar.dirZ);
+
+      const sunShadowDist = 58;
+      const shadowUpY = Math.max(solar.dirY, 0.08);
+      const rawHoriz = Math.hypot(solar.dirX, solar.dirZ);
+      const targetHoriz = Math.sqrt(Math.max(0, 1 - shadowUpY * shadowUpY));
+      const horizScale = rawHoriz > 0.0001 ? targetHoriz / rawHoriz : 0;
+      const sunKeyX = solar.dirX * horizScale * sunShadowDist;
+      const sunKeyY = shadowUpY * sunShadowDist;
+      const sunKeyZ = solar.dirZ * horizScale * sunShadowDist;
+
+      const moonRawBlend = clamp((timeOfDay - 18.65) / 0.95, 0, 1);
+      const moonBlend = moonRawBlend * moonRawBlend * (3 - 2 * moonRawBlend);
+      const keyPos: [number, number, number] = [
+        sunKeyX + (-16 - sunKeyX) * moonBlend,
+        sunKeyY + (22 - sunKeyY) * moonBlend,
+        sunKeyZ + (14 - sunKeyZ) * moonBlend,
+      ];
+
       let fogDensity = baseFogDensity;
       let hemiIntensity = baseHemiIntensity;
       let keyIntensity = baseKeyIntensity;
-      const keyPos: [number, number, number] = [
-        kA.keyPos[0] + (kB.keyPos[0] - kA.keyPos[0]) * smoothAlpha,
-        kA.keyPos[1] + (kB.keyPos[1] - kA.keyPos[1]) * smoothAlpha,
-        kA.keyPos[2] + (kB.keyPos[2] - kA.keyPos[2]) * smoothAlpha,
-      ];
       let castSunShadow = baseKeyIntensity >= 0.85;
       let envIntensity = baseEnvIntensity;
       let exposure = baseExposure;
@@ -5907,11 +6194,53 @@ export class StreetSimulatorScene {
         this.terrainMat.metalness = isSnowing ? 0.02 : pavementWetness * 0.12;
       }
 
-      // Toggle weather particle layers
+      // Update visible daytime Sun & starfield sky layers
+      if (this.sunGroup && this.sunCoreSprite && this.sunCoronaSprite) {
+        const elevT = clamp((solar.apparentAltDeg + 1.2) / 2.6, 0, 1);
+        const elevSmooth = elevT * elevT * (3 - 2 * elevT);
+        let coreWeather = 1.0;
+        let coronaWeather = 1.0;
+        if (settings.weather === 'foggy') {
+          coreWeather = 0.28;
+          coronaWeather = 0.42;
+        } else if (settings.weather === 'snowing') {
+          coreWeather = 0.22;
+          coronaWeather = 0.34;
+        } else if (settings.weather === 'rainy') {
+          coreWeather = 0.12;
+          coronaWeather = 0.18;
+        } else if (settings.weather === 'stormy') {
+          coreWeather = 0.0;
+          coronaWeather = 0.0;
+        }
+
+        const lowSun = clamp(1 - solar.apparentAltDeg / 22, 0, 1);
+        const coreMat = this.sunCoreSprite.material as THREE.SpriteMaterial;
+        const coronaMat = this.sunCoronaSprite.material as THREE.SpriteMaterial;
+
+        coreMat.color.setHex(0xfffdf2).lerp(_colorA.setHex(0xffa95e), lowSun * 0.85);
+        coronaMat.color.setHex(0xffdf99).lerp(_colorA.setHex(0xff6e24), lowSun * 0.9);
+        if (settings.weather !== 'clear') {
+          coreMat.color.lerp(_colorA.setHex(0xe2e8f0), 0.55);
+          coronaMat.color.lerp(_colorA.setHex(0xcbd5e1), 0.6);
+        }
+
+        this.sunCoreSprite.scale.setScalar(46 + lowSun * 6);
+        this.sunCoronaSprite.scale.setScalar(165 + lowSun * 65);
+        coreMat.opacity = elevSmooth * coreWeather;
+        coronaMat.opacity = elevSmooth * coronaWeather * (0.72 + lowSun * 0.24);
+
+        this.sunSkyActive = elevSmooth * (coreWeather + coronaWeather) > 0.01;
+        this.sunGroup.visible = this.sunSkyActive;
+        this.updateSunSkyPosition();
+      }
+
       if (this.starField) {
-        this.starField.visible =
-          settings.weather === 'clear' &&
-          (timeOfDay >= 19.3 || timeOfDay <= 6.2);
+        const eveningStars = clamp((timeOfDay - 18.9) / 1.1, 0, 1);
+        const dawnStars = clamp((6.35 - timeOfDay) / 0.35, 0, 1);
+        const starFade = Math.max(eveningStars, dawnStars);
+        this.starField.visible = settings.weather === 'clear' && starFade > 0.01;
+        (this.starField.material as THREE.PointsMaterial).opacity = 0.72 * starFade;
       }
       const isRaining = settings.weather === 'rainy' || settings.weather === 'stormy';
       if (this.rainLines) {
@@ -5947,15 +6276,16 @@ export class StreetSimulatorScene {
     const thresholdChanged = settings.luxThreshold !== this.prevLuxThreshold;
 
     this.gridHelper.visible = settings.showGrid;
+    const heatmapActive = settings.showLuxHeatmap && settings.luxThreshold > 0;
     if (
       settings.showLuxHeatmap !== this.prevShowLuxHeatmap ||
-      (settings.showLuxHeatmap &&
-        (fixtures !== this.prevFixturesProp || thresholdChanged))
+      thresholdChanged ||
+      (heatmapActive && fixtures !== this.prevFixturesProp)
     ) {
       updateLuxOverlayUniforms(
         this.luxOverlayState,
         fixtures,
-        settings.showLuxHeatmap,
+        heatmapActive,
         settings.luxThreshold,
       );
     }
@@ -6700,7 +7030,8 @@ export class StreetSimulatorScene {
   }
 
   private rebuildTrafficControllers(targets: StreetTarget[]): void {
-    const controllers: TrafficController[] = [];
+    const controllerByKey = new Map<string, TrafficController>();
+    const visuals: TrafficSignalVisualBinding[] = [];
     const intersections = targets.filter(
       (t) => t.kind === 'road-intersection' || t.kind === 'road-t-junction',
     );
@@ -6720,30 +7051,47 @@ export class StreetSimulatorScene {
         }
       }
 
-      const cx = bestInt ? bestInt.position.x : tl.position.x;
-      const cz = bestInt ? bestInt.position.z : tl.position.z;
-      const cos = Math.cos(tl.rotationY);
-      const sin = Math.sin(tl.rotationY);
-      const offset = ((cx * 0.14 + cz * 0.18) % 44 + 44) % 44;
+      const key = bestInt ? `int:${bestInt.id}` : `tl:${tl.id}`;
+      let ctrl = controllerByKey.get(key);
+      if (!ctrl) {
+        const cx = bestInt ? bestInt.position.x : tl.position.x;
+        const cz = bestInt ? bestInt.position.z : tl.position.z;
+        const refRotY = bestInt ? bestInt.rotationY : tl.rotationY;
+        const cos = Math.cos(refRotY);
+        const sin = Math.sin(refRotY);
+        const offset = ((cx * 0.14 + cz * 0.18) % 44 + 44) % 44;
 
-      controllers.push({
+        ctrl = {
+          targetId: tl.id,
+          cx,
+          cz,
+          axisZX: sin,
+          axisZZ: cos,
+          axisXX: cos,
+          axisXZ: -sin,
+          stopBarDist: bestInt
+            ? bestInt.kind === 'road-t-junction'
+              ? 3.05
+              : 7.72
+            : 3.2,
+          cycleOffset: offset,
+        };
+        controllerByKey.set(key, ctrl);
+      }
+
+      const tlZDirX = Math.sin(tl.rotationY);
+      const tlZDirZ = Math.cos(tl.rotationY);
+      const dotZ = Math.abs(tlZDirX * ctrl.axisZX + tlZDirZ * ctrl.axisZZ);
+      const dotX = Math.abs(tlZDirX * ctrl.axisXX + tlZDirZ * ctrl.axisXZ);
+      visuals.push({
         targetId: tl.id,
-        cx,
-        cz,
-        axisZX: sin,
-        axisZZ: cos,
-        axisXX: cos,
-        axisXZ: -sin,
-        stopBarDist: bestInt
-          ? bestInt.kind === 'road-t-junction'
-            ? 3.05
-            : 7.72
-          : 3.2,
-        cycleOffset: offset,
+        controller: ctrl,
+        axis: dotZ >= dotX ? 'axisZ' : 'axisX',
       });
     }
 
-    this.trafficControllers = controllers;
+    this.trafficControllers = Array.from(controllerByKey.values());
+    this.trafficSignalVisuals = visuals;
   }
 
   private getTrafficSignalAspects(ctrl: TrafficController): {
@@ -6803,15 +7151,16 @@ export class StreetSimulatorScene {
   }
 
   private updateTrafficLightVisuals(): void {
-    for (const ctrl of this.trafficControllers) {
-      const { axisX, axisZ, remX, remZ } = this.getTrafficSignalAspects(ctrl);
-      const changedAspect = ctrl.lastAspectX !== axisX || ctrl.lastAspectZ !== axisZ;
-      const changedCountdownX = ctrl.lastAspectX !== axisX || ctrl.lastCountdownX !== remX;
-      const changedCountdownZ = ctrl.lastAspectZ !== axisZ || ctrl.lastCountdownZ !== remZ;
+    for (const binding of this.trafficSignalVisuals) {
+      const aspects = this.getTrafficSignalAspects(binding.controller);
+      const aspect = binding.axis === 'axisZ' ? aspects.axisZ : aspects.axisX;
+      const rem = binding.axis === 'axisZ' ? aspects.remZ : aspects.remX;
+      const changedAspect = binding.lastAspect !== aspect;
+      const changedCountdown = changedAspect || binding.lastCountdown !== rem;
 
-      if (!changedAspect && !changedCountdownX && !changedCountdownZ) continue;
+      if (!changedAspect && !changedCountdown) continue;
 
-      const group = this.targetGroups.get(ctrl.targetId);
+      const group = this.targetGroups.get(binding.targetId);
       if (!group) continue;
       const mats = group.userData.trafficSignalMaterials as
         | TrafficSignalMaterials
@@ -6819,30 +7168,17 @@ export class StreetSimulatorScene {
       if (!mats) continue;
 
       if (changedAspect) {
-        ctrl.lastAspectX = axisX;
-        ctrl.lastAspectZ = axisZ;
-
-        for (const m of mats.axisZ.red) m.emissiveIntensity = axisZ === 'red' ? 2.6 : 0.05;
-        for (const m of mats.axisZ.yellow) m.emissiveIntensity = axisZ === 'yellow' ? 2.6 : 0.05;
-        for (const m of mats.axisZ.green) m.emissiveIntensity = axisZ === 'green' ? 2.6 : 0.05;
-
-        for (const m of mats.axisX.red) m.emissiveIntensity = axisX === 'red' ? 2.6 : 0.05;
-        for (const m of mats.axisX.yellow) m.emissiveIntensity = axisX === 'yellow' ? 2.6 : 0.05;
-        for (const m of mats.axisX.green) m.emissiveIntensity = axisX === 'green' ? 2.6 : 0.05;
+        binding.lastAspect = aspect;
+        for (const m of mats.red) m.emissiveIntensity = aspect === 'red' ? 2.6 : 0.05;
+        for (const m of mats.yellow) m.emissiveIntensity = aspect === 'yellow' ? 2.6 : 0.05;
+        for (const m of mats.green) m.emissiveIntensity = aspect === 'green' ? 2.6 : 0.05;
       }
 
-      if (changedCountdownX) {
-        ctrl.lastCountdownX = remX;
-        const texX = getTrafficCountdownTexture(axisX, remX);
-        mats.axisX.countdown.map = texX;
-        mats.axisX.countdown.emissiveMap = texX;
-      }
-
-      if (changedCountdownZ) {
-        ctrl.lastCountdownZ = remZ;
-        const texZ = getTrafficCountdownTexture(axisZ, remZ);
-        mats.axisZ.countdown.map = texZ;
-        mats.axisZ.countdown.emissiveMap = texZ;
+      if (changedCountdown) {
+        binding.lastCountdown = rem;
+        const tex = getTrafficCountdownTexture(aspect, rem);
+        mats.countdown.map = tex;
+        mats.countdown.emissiveMap = tex;
       }
     }
   }
@@ -8352,18 +8688,7 @@ export class StreetSimulatorScene {
         continue;
       }
       if (t.kind === 'traffic-light') {
-        const cosR = Math.cos(t.rotationY);
-        const sinR = Math.sin(t.rotationY);
-        for (const [lx, lz] of [
-          [0, 0],
-          [-10.02, 0],
-          [-10.02, -10.02],
-          [0, -10.02],
-        ] as [number, number][]) {
-          const wx = t.position.x + lx * cosR + lz * sinR;
-          const wz = t.position.z - lx * sinR + lz * cosR;
-          if (Math.hypot(px - wx, pz - wz) < 0.68) return true;
-        }
+        if (Math.hypot(px - t.position.x, pz - t.position.z) < 0.68) return true;
         continue;
       }
       const bDims =
@@ -11073,31 +11398,20 @@ export class StreetSimulatorScene {
                     continue;
                   }
                   if (prop.kind === 'traffic-light') {
-                    const cosR = Math.cos(prop.rotationY);
-                    const sinR = Math.sin(prop.rotationY);
-                    for (const [lx, lz] of [
-                      [0, 0],
-                      [-10.02, 0],
-                      [-10.02, -10.02],
-                      [0, -10.02],
-                    ] as [number, number][]) {
-                      const wx = prop.position.x + lx * cosR + lz * sinR;
-                      const wz = prop.position.z - lx * sinR + lz * cosR;
-                      steerPedestrianAroundCircle(
-                        _pedMove,
-                        actor.x,
-                        actor.z,
-                        dirX,
-                        dirZ,
-                        wx,
-                        wz,
-                        0.76,
-                        propLookAhead,
-                        goalX,
-                        goalZ,
-                        sideBias,
-                      );
-                    }
+                    steerPedestrianAroundCircle(
+                      _pedMove,
+                      actor.x,
+                      actor.z,
+                      dirX,
+                      dirZ,
+                      prop.position.x,
+                      prop.position.z,
+                      0.76,
+                      propLookAhead,
+                      goalX,
+                      goalZ,
+                      sideBias,
+                    );
                     continue;
                   }
                   const bDims =
@@ -11247,18 +11561,7 @@ export class StreetSimulatorScene {
                     continue;
                   }
                   if (prop.kind === 'traffic-light') {
-                    const cosR = Math.cos(prop.rotationY);
-                    const sinR = Math.sin(prop.rotationY);
-                    for (const [lx, lz] of [
-                      [0, 0],
-                      [-10.02, 0],
-                      [-10.02, -10.02],
-                      [0, -10.02],
-                    ] as [number, number][]) {
-                      const wx = prop.position.x + lx * cosR + lz * sinR;
-                      const wz = prop.position.z - lx * sinR + lz * cosR;
-                      clampActorOutsideCircle(actor, wx, wz, 0.42);
-                    }
+                    clampActorOutsideCircle(actor, prop.position.x, prop.position.z, 0.42);
                     continue;
                   }
                   if (prop.kind === 'hedge' || prop.kind === 'bench' || prop.kind === 'crate') {
@@ -12537,6 +12840,7 @@ export class StreetSimulatorScene {
         }
       }
 
+      this.updateSunSkyPosition();
       this.camera.layers.mask = (1 << 0) | (1 << 2);
       this.renderer.render(this.scene, this.camera);
 
@@ -12553,6 +12857,16 @@ export class StreetSimulatorScene {
         done();
       }
     });
+  }
+
+  private updateSunSkyPosition(): void {
+    if (!this.sunGroup || !this.sunSkyActive) return;
+    const sunDist = 460;
+    this.sunGroup.position.set(
+      this.camera.position.x + this.sunDir.x * sunDist,
+      this.camera.position.y + this.sunDir.y * sunDist,
+      this.camera.position.z + this.sunDir.z * sunDist,
+    );
   }
 
   public dispose(): void {
@@ -12574,6 +12888,8 @@ export class StreetSimulatorScene {
     this.asphaltTex.dispose();
     this.sidewalkTex.dispose();
     this.contactShadowTex.dispose();
+    this.sunCoreTex?.dispose();
+    this.sunCoronaTex?.dispose();
     this.curbMat.dispose();
     this.sidewalkMat.dispose();
     this.selectedSidewalkMat.dispose();

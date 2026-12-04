@@ -438,7 +438,8 @@ export function computeScenePhotometrics(
 } {
   let peakGroundLux = 0;
   let litCells = 0;
-  const threshold = Math.max(0.1, luxThreshold);
+  const thresholdActive = luxThreshold > 0;
+  const threshold = thresholdActive ? Math.max(0.1, luxThreshold) : Infinity;
   const step = 0.5;
   const compiled: CompiledFixture[] = [];
   for (const f of fixtures) {
@@ -507,7 +508,7 @@ export function computeScenePhotometrics(
           lux += (effPeakCandela * angularFactor * shieldFactor * cosIncidence) / distSq;
         }
         if (lux > peakGroundLux) peakGroundLux = lux;
-        if (lux >= threshold) litCells++;
+        if (thresholdActive && lux >= threshold) litCells++;
       }
     }
   }
@@ -802,19 +803,52 @@ const CORRIDOR_SCENERY_TARGETS: StreetTarget[] = [
   { id: 'env-tree-11', kind: 'tree', label: 'South Courtyard Tree W', position: { x: -45.5, z: 18.0 }, rotationY: 0.8 },
   { id: 'env-tree-12', kind: 'tree', label: 'South Courtyard Tree E', position: { x: 45.5, z: 18.0 }, rotationY: 2.1 },
 
-  // 7. Synchronized Intersection Traffic Signals (4 poles flush at ±4.74m intersection curb corners)
-  { id: 'env-tl-1w-main', kind: 'traffic-light', label: 'Signal · 1st Ave & Main', position: { x: -58.49, z: 5.01 }, rotationY: 0 },
-  { id: 'env-tl-wc-main', kind: 'traffic-light', label: 'Signal · West Central & Main', position: { x: -22.49, z: 5.01 }, rotationY: 0 },
-  { id: 'env-tl-ec-main', kind: 'traffic-light', label: 'Signal · East Central & Main', position: { x: 32.51, z: 5.01 }, rotationY: 0 },
-  { id: 'env-tl-4e-main', kind: 'traffic-light', label: 'Signal · 4th Ave & Main', position: { x: 68.51, z: 5.01 }, rotationY: 0 },
-  { id: 'env-tl-1w-north', kind: 'traffic-light', label: 'Signal · 1st Ave & North', position: { x: -58.49, z: -30.99 }, rotationY: 0 },
-  { id: 'env-tl-wc-north', kind: 'traffic-light', label: 'Signal · West Central & North', position: { x: -22.49, z: -30.99 }, rotationY: 0 },
-  { id: 'env-tl-ec-north', kind: 'traffic-light', label: 'Signal · East Central & North', position: { x: 32.51, z: -30.99 }, rotationY: 0 },
-  { id: 'env-tl-4e-north', kind: 'traffic-light', label: 'Signal · 4th Ave & North', position: { x: 68.51, z: -30.99 }, rotationY: 0 },
-  { id: 'env-tl-1w-south', kind: 'traffic-light', label: 'Signal · 1st Ave & South', position: { x: -58.49, z: 41.01 }, rotationY: 0 },
-  { id: 'env-tl-wc-south', kind: 'traffic-light', label: 'Signal · West Central & South', position: { x: -22.49, z: 41.01 }, rotationY: 0 },
-  { id: 'env-tl-ec-south', kind: 'traffic-light', label: 'Signal · East Central & South', position: { x: 32.51, z: 41.01 }, rotationY: 0 },
-  { id: 'env-tl-4e-south', kind: 'traffic-light', label: 'Signal · 4th Ave & South', position: { x: 68.51, z: 41.01 }, rotationY: 0 },
+  // 7. Synchronized Individual Corner Traffic Signals (4 flush corner poles at ±5.01m around each intersection)
+  ...(
+    [
+      { slug: '1w-main', label: '1st Ave & Main', x: -63.5, z: 0.0 },
+      { slug: 'wc-main', label: 'West Central & Main', x: -27.5, z: 0.0 },
+      { slug: 'ec-main', label: 'East Central & Main', x: 27.5, z: 0.0 },
+      { slug: '4e-main', label: '4th Ave & Main', x: 63.5, z: 0.0 },
+      { slug: '1w-north', label: '1st Ave & North', x: -63.5, z: -36.0 },
+      { slug: 'wc-north', label: 'West Central & North', x: -27.5, z: -36.0 },
+      { slug: 'ec-north', label: 'East Central & North', x: 27.5, z: -36.0 },
+      { slug: '4e-north', label: '4th Ave & North', x: 63.5, z: -36.0 },
+      { slug: '1w-south', label: '1st Ave & South', x: -63.5, z: 36.0 },
+      { slug: 'wc-south', label: 'West Central & South', x: -27.5, z: 36.0 },
+      { slug: 'ec-south', label: 'East Central & South', x: 27.5, z: 36.0 },
+      { slug: '4e-south', label: '4th Ave & South', x: 63.5, z: 36.0 },
+    ] as const
+  ).flatMap((inter): StreetTarget[] => [
+    {
+      id: `env-tl-${inter.slug}-se`,
+      kind: 'traffic-light',
+      label: `Signal · ${inter.label} (SE)`,
+      position: { x: Math.round((inter.x + 5.01) * 100) / 100, z: Math.round((inter.z + 5.01) * 100) / 100 },
+      rotationY: 0,
+    },
+    {
+      id: `env-tl-${inter.slug}-sw`,
+      kind: 'traffic-light',
+      label: `Signal · ${inter.label} (SW)`,
+      position: { x: Math.round((inter.x - 5.01) * 100) / 100, z: Math.round((inter.z + 5.01) * 100) / 100 },
+      rotationY: -Math.PI / 2,
+    },
+    {
+      id: `env-tl-${inter.slug}-nw`,
+      kind: 'traffic-light',
+      label: `Signal · ${inter.label} (NW)`,
+      position: { x: Math.round((inter.x - 5.01) * 100) / 100, z: Math.round((inter.z - 5.01) * 100) / 100 },
+      rotationY: Math.PI,
+    },
+    {
+      id: `env-tl-${inter.slug}-ne`,
+      kind: 'traffic-light',
+      label: `Signal · ${inter.label} (NE)`,
+      position: { x: Math.round((inter.x + 5.01) * 100) / 100, z: Math.round((inter.z - 5.01) * 100) / 100 },
+      rotationY: Math.PI / 2,
+    },
+  ]),
 ];
 
 function withCorridorScenery(targets: StreetTarget[]): StreetTarget[] {

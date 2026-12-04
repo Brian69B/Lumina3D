@@ -52,10 +52,7 @@ export interface TrafficSignalLensMaterials {
   countdown: THREE.MeshStandardMaterial;
 }
 
-export interface TrafficSignalMaterials {
-  axisZ: TrafficSignalLensMaterials;
-  axisX: TrafficSignalLensMaterials;
-}
+export type TrafficSignalMaterials = TrafficSignalLensMaterials;
 
 const geoCache = new Map<string, THREE.BufferGeometry>();
 const stdMatCache = new Map<string, THREE.MeshStandardMaterial>();
@@ -2560,8 +2557,7 @@ export function createStreetTargetGroup(
     hazardBand.position.y = 0.84;
     group.add(hazardBand);
   } else if (kind === 'traffic-light') {
-    // Sleek black 4-pole intersection traffic signal system:
-    // 4 corner vertical poles (SE, SW, NW, NE), each connecting to 1 horizontal cantilever bar
+    // Sleek black single-pole cantilever intersection traffic signal centered at local (0, 0, 0)
     const blackPoleMat = getSharedStdMat('tl:blackPole', {
       color: 0x11151c,
       metalness: 0.44,
@@ -2588,24 +2584,23 @@ export function createStreetTargetGroup(
       roughness: 0.72,
     });
 
-    const createCountdownMat = () => {
-      const initTex = getTrafficCountdownTexture('red', 8);
-      const mat = new THREE.MeshStandardMaterial({
-        map: initTex,
-        emissiveMap: initTex,
-        color: 0xffffff,
-        emissive: 0xffffff,
-        emissiveIntensity: 1.9,
-        roughness: 0.25,
-        metalness: 0.05,
-      });
-      mat.userData.skipLuxOverlay = true;
-      return mat;
-    };
+    const initTex = getTrafficCountdownTexture('red', 8);
+    const countdownMat = new THREE.MeshStandardMaterial({
+      map: initTex,
+      emissiveMap: initTex,
+      color: 0xffffff,
+      emissive: 0xffffff,
+      emissiveIntensity: 1.9,
+      roughness: 0.25,
+      metalness: 0.05,
+    });
+    countdownMat.userData.skipLuxOverlay = true;
 
     const signalMaterials: TrafficSignalMaterials = {
-      axisZ: { red: [], yellow: [], green: [], countdown: createCountdownMat() },
-      axisX: { red: [], yellow: [], green: [], countdown: createCountdownMat() },
+      red: [],
+      yellow: [],
+      green: [],
+      countdown: countdownMat,
     };
 
     const basePlateGeo = getSharedBoxGeo(0.54, 0.07, 0.54);
@@ -2630,10 +2625,8 @@ export function createStreetTargetGroup(
       px: number,
       py: number,
       pz: number,
-      targetBucket: TrafficSignalLensMaterials,
       arrow: 'left' | 'up' | 'right',
       scale = 1.0,
-      doubleSided = true,
       attachToBar = true,
     ) => {
       const head = new THREE.Group();
@@ -2685,9 +2678,9 @@ export function createStreetTargetGroup(
       });
       greenMat.userData.skipLuxOverlay = true;
 
-      targetBucket.red.push(redMat);
-      targetBucket.yellow.push(yellowMat);
-      targetBucket.green.push(greenMat);
+      signalMaterials.red.push(redMat);
+      signalMaterials.yellow.push(yellowMat);
+      signalMaterials.green.push(greenMat);
 
       const lensSpecs: Array<[number, THREE.MeshStandardMaterial]> = [
         [0.3, redMat],
@@ -2737,75 +2730,55 @@ export function createStreetTargetGroup(
       parent.add(cd);
     };
 
-    // 4 intersection corners: SE (0,0), SW (-10.02,0), NW (-10.02,-10.02), NE (0,-10.02)
-    // Base plate (0.54x0.54) sits flush against the ±4.74m intersection curb corners with zero gap
-    const cornerSpecs: Array<{
-      x: number;
-      z: number;
-      rotY: number;
-      bucket: TrafficSignalLensMaterials;
-    }> = [
-      { x: 0, z: 0, rotY: 0, bucket: signalMaterials.axisZ },
-      { x: -10.02, z: 0, rotY: -Math.PI / 2, bucket: signalMaterials.axisX },
-      { x: -10.02, z: -10.02, rotY: Math.PI, bucket: signalMaterials.axisZ },
-      { x: 0, z: -10.02, rotY: Math.PI / 2, bucket: signalMaterials.axisX },
-    ];
+    const rig = new THREE.Group();
 
-    for (const corner of cornerSpecs) {
-      const rig = new THREE.Group();
-      rig.position.set(corner.x, 0, corner.z);
-      rig.rotation.y = corner.rotY;
+    const basePlate = new THREE.Mesh(basePlateGeo, collarMat);
+    basePlate.position.y = 0.035;
+    basePlate.castShadow = true;
+    basePlate.receiveShadow = true;
+    rig.add(basePlate);
 
-      const basePlate = new THREE.Mesh(basePlateGeo, collarMat);
-      basePlate.position.y = 0.035;
-      basePlate.castShadow = true;
-      basePlate.receiveShadow = true;
-      rig.add(basePlate);
+    const pedestal = new THREE.Mesh(pedestalGeo, blackPoleMat);
+    pedestal.position.y = 0.35;
+    pedestal.castShadow = true;
+    rig.add(pedestal);
 
-      const pedestal = new THREE.Mesh(pedestalGeo, blackPoleMat);
-      pedestal.position.y = 0.35;
-      pedestal.castShadow = true;
-      rig.add(pedestal);
+    const mast = new THREE.Mesh(mastGeo, blackPoleMat);
+    mast.position.y = 3.35;
+    mast.castShadow = true;
+    mast.receiveShadow = true;
+    rig.add(mast);
 
-      const mast = new THREE.Mesh(mastGeo, blackPoleMat);
-      mast.position.y = 3.35;
-      mast.castShadow = true;
-      mast.receiveShadow = true;
-      rig.add(mast);
+    const finial = new THREE.Mesh(finialGeo, collarMat);
+    finial.position.y = 6.1;
+    rig.add(finial);
 
-      const finial = new THREE.Mesh(finialGeo, collarMat);
-      finial.position.y = 6.1;
-      rig.add(finial);
+    const topStub = new THREE.Mesh(topStubGeo, blackPoleMat);
+    topStub.position.set(-0.36, 5.94, 0);
+    topStub.rotation.z = Math.PI * 0.42;
+    rig.add(topStub);
 
-      const topStub = new THREE.Mesh(topStubGeo, blackPoleMat);
-      topStub.position.set(-0.36, 5.94, 0);
-      topStub.rotation.z = Math.PI * 0.42;
-      rig.add(topStub);
+    const clamp = new THREE.Mesh(clampGeo, collarMat);
+    clamp.position.y = 5.42;
+    rig.add(clamp);
 
-      const clamp = new THREE.Mesh(clampGeo, collarMat);
-      clamp.position.y = 5.42;
-      rig.add(clamp);
+    const armBar = new THREE.Mesh(armGeo, blackPoleMat);
+    armBar.rotation.z = Math.PI / 2;
+    armBar.position.set(-4.5, 5.42, 0);
+    armBar.castShadow = true;
+    rig.add(armBar);
 
-      const armBar = new THREE.Mesh(armGeo, blackPoleMat);
-      armBar.rotation.z = Math.PI / 2;
-      armBar.position.set(-4.5, 5.42, 0);
-      armBar.castShadow = true;
-      rig.add(armBar);
+    // 4 single-sided black arrow heads + central digital countdown facing approaching drivers
+    addSignalHead(rig, -1.95, 4.9, 0, 'left', 1.0, true);
+    addSignalHead(rig, -3.35, 4.9, 0, 'up', 1.0, true);
+    addCountdownBox(rig, -5.01, 5.42, 0, signalMaterials.countdown);
+    addSignalHead(rig, -6.55, 4.9, 0, 'up', 1.0, true);
+    addSignalHead(rig, -7.95, 4.9, 0, 'right', 1.0, true);
 
-      // 4 single-sided black arrow heads + central digital countdown facing approaching drivers
-      // From approaching driver's left to right: Left <- | Up | Countdown | Up | Right ->
-      addSignalHead(rig, -1.95, 4.9, 0, corner.bucket, 'left', 1.0, false, true);
-      addSignalHead(rig, -3.35, 4.9, 0, corner.bucket, 'up', 1.0, false, true);
-      addCountdownBox(rig, -5.01, 5.42, 0, corner.bucket.countdown);
-      addSignalHead(rig, -6.55, 4.9, 0, corner.bucket, 'up', 1.0, false, true);
-      addSignalHead(rig, -7.95, 4.9, 0, corner.bucket, 'right', 1.0, false, true);
+    // Secondary lower post-mounted head (tucked tightly on pole, clear of turning vehicle roofs)
+    addSignalHead(rig, 0, 3.15, -0.18, 'up', 0.8, false);
 
-      // Secondary lower post-mounted head (tucked tightly on pole, clear of turning vehicle roofs)
-      addSignalHead(rig, 0, 3.15, -0.18, corner.bucket, 'up', 0.8, false, false);
-
-      group.add(rig);
-    }
-
+    group.add(rig);
     group.userData.trafficSignalMaterials = signalMaterials;
   } else if (isBuildingKind(kind)) {
     type DoorStyle = 'wood' | 'glass-metal' | 'steel' | 'civic-bronze' | 'artdeco';
@@ -4513,17 +4486,17 @@ export function createStreetTargetGroup(
       forecourtAsphalt.receiveShadow = true;
       bodyGroup.add(forecourtAsphalt);
 
-      // Perimeter concrete curbs flanking the asphalt forecourt (front +Z stays open to road)
-      for (const sideX of [-5.58, 5.58]) {
-        const sideCurb = new THREE.Mesh(getSharedBoxGeo(0.24, 0.12, 4.8), curbMat);
-        sideCurb.position.set(sideX, 0.06, 1.5);
-        sideCurb.castShadow = true;
-        sideCurb.receiveShadow = true;
-        bodyGroup.add(sideCurb);
+      // Raised concrete pedestrian walkways flanking both sides of the asphalt forecourt (y = 0.12 flush with street sidewalks)
+      for (const sideX of [-5.01, 5.01]) {
+        const sideWalkway = new THREE.Mesh(getSharedBoxGeo(1.38, 0.12, 4.8), curbMat);
+        sideWalkway.position.set(sideX, 0.06, 1.5);
+        sideWalkway.castShadow = true;
+        sideWalkway.receiveShadow = true;
+        bodyGroup.add(sideWalkway);
       }
 
       // Asphalt drive-through bay stripes around pump lanes
-      for (const laneX of [-4.25, 0, 4.25]) {
+      for (const laneX of [-4.05, 0, 4.05]) {
         for (const dashZ of [0.15, 1.35, 2.55]) {
           const dash = new THREE.Mesh(getSharedBoxGeo(0.12, 0.006, 0.65), stripeMat);
           dash.position.set(laneX, 0.017, dashZ);
@@ -5743,18 +5716,17 @@ export function createStreetTargetGroup(
   // Add a generous invisible click hitbox for slender street props & two-wheelers
   const hitboxInvisibleMat = getSharedBasicMat('hitbox:invisible', { visible: false });
   if (kind === 'traffic-light') {
-    const hitGeo = getSharedCylinderGeo(0.65, 0.65, 3.2, 10);
-    for (const [hx, hz] of [
-      [0, 0],
-      [-10.02, 0],
-      [-10.02, -10.02],
-      [0, -10.02],
-    ] as [number, number][]) {
-      const hitMesh = new THREE.Mesh(hitGeo, hitboxInvisibleMat);
-      hitMesh.position.set(hx, 1.6, hz);
-      hitMesh.name = 'targetHitbox';
-      group.add(hitMesh);
-    }
+    const poleHitGeo = getSharedCylinderGeo(0.65, 0.65, 3.6, 10);
+    const poleHitMesh = new THREE.Mesh(poleHitGeo, hitboxInvisibleMat);
+    poleHitMesh.position.set(0, 1.8, 0);
+    poleHitMesh.name = 'targetHitbox';
+    group.add(poleHitMesh);
+
+    const armHitGeo = getSharedBoxGeo(9.0, 1.35, 0.75);
+    const armHitMesh = new THREE.Mesh(armHitGeo, hitboxInvisibleMat);
+    armHitMesh.position.set(-4.5, 5.1, 0);
+    armHitMesh.name = 'targetHitbox';
+    group.add(armHitMesh);
   } else if (kind === 'pedestrian' || kind === 'bollard') {
     const hitGeo =
       kind === 'pedestrian'
@@ -5912,35 +5884,25 @@ export function createBuilderGhostGroup(tool: Exclude<BuilderTool, null>): THREE
     post.position.y = 0.5;
     ghost.add(post);
   } else if (tool === 'traffic-light') {
-    const poleGeo = new THREE.CylinderGeometry(0.11, 0.15, 6.0, 10);
-    const barGeo = new THREE.BoxGeometry(9.0, 0.16, 0.16);
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.15, 6.0, 10), ghostMat);
+    mast.position.y = 3.0;
+    ghost.add(mast);
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(9.0, 0.16, 0.16), ghostMat);
+    bar.position.set(-4.5, 5.42, 0);
+    ghost.add(bar);
     const headGeo = new THREE.BoxGeometry(0.42, 1.05, 0.28);
-    const cdGeo = new THREE.BoxGeometry(0.5, 0.46, 0.24);
-    for (const [cx, cz, ry] of [
-      [0, 0, 0],
-      [-10.02, 0, -Math.PI / 2],
-      [-10.02, -10.02, Math.PI],
-      [0, -10.02, Math.PI / 2],
-    ] as [number, number, number][]) {
-      const rig = new THREE.Group();
-      rig.position.set(cx, 0, cz);
-      rig.rotation.y = ry;
-      const mast = new THREE.Mesh(poleGeo, ghostMat);
-      mast.position.y = 3.0;
-      rig.add(mast);
-      const bar = new THREE.Mesh(barGeo, ghostMat);
-      bar.position.set(-4.5, 5.42, 0);
-      rig.add(bar);
-      for (const hx of [-7.95, -6.55, -3.35, -1.95]) {
-        const h = new THREE.Mesh(headGeo, ghostMat);
-        h.position.set(hx, 4.9, 0);
-        rig.add(h);
-      }
-      const cd = new THREE.Mesh(cdGeo, ghostMat);
-      cd.position.set(-5.01, 5.42, 0);
-      rig.add(cd);
-      ghost.add(rig);
+    for (const hx of [-7.95, -6.55, -3.35, -1.95]) {
+      const h = new THREE.Mesh(headGeo, ghostMat);
+      h.position.set(hx, 4.9, 0);
+      ghost.add(h);
     }
+    const cd = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.46, 0.24), ghostMat);
+    cd.position.set(-5.01, 5.42, 0);
+    ghost.add(cd);
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.45, 0.6, 28), edgeMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.04;
+    ghost.add(ring);
   } else if (tool === 'road-2lane') {
     addBox(8.0, 0.06, 9.0, 0, 0.03, 0);
   } else if (tool === 'road-intersection') {

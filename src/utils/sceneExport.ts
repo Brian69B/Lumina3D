@@ -134,7 +134,9 @@ export function exportPhotometricCsvFile(
   lines.push(`Time Of Day,${escapeCsvCell(settings.timeOfDay.toFixed(1))}`);
   lines.push(`Ambient Mode,${escapeCsvCell(settings.ambientMode)}`);
   lines.push(`Weather,${escapeCsvCell(settings.weather)}`);
-  lines.push(`Lux Threshold (lx),${escapeCsvCell(settings.luxThreshold)}`);
+  lines.push(
+    `Lux Threshold (lx),${escapeCsvCell(settings.luxThreshold <= 0 ? 'Off' : settings.luxThreshold)}`,
+  );
   lines.push(`Peak Ground Lux (lx),${escapeCsvCell(stats.peakGroundLux.toFixed(2))}`);
   lines.push(`Lit Footprint Area >= Threshold (m2),${escapeCsvCell(Math.round(stats.footprintAreaSqM))}`);
   lines.push(
@@ -344,7 +346,10 @@ export function parseImportedSceneJson(rawText: string): {
     }
     if (s.weather && VALID_WEATHERS.has(s.weather)) nextSettings.weather = s.weather;
     if (typeof s.luxThreshold === 'number' && Number.isFinite(s.luxThreshold)) {
-      nextSettings.luxThreshold = clamp(s.luxThreshold, 0.1, 100);
+      nextSettings.luxThreshold = clamp(s.luxThreshold, 0, 5000);
+      if (nextSettings.luxThreshold <= 0) {
+        nextSettings.showLuxHeatmap = false;
+      }
     }
   }
 

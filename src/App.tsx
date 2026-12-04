@@ -298,15 +298,22 @@ export default function App() {
   }, []);
 
   const handleMoveTarget = useCallback(
-    (id: string, pos: { x: number; z: number }) => {
+    (id: string, pos: { x: number; z: number; rotationY?: number }) => {
+      const nextPos = { x: pos.x, z: pos.z };
       setTargets((prev) => {
         const nextTargets = prev.map((t) =>
-          t.id === id ? { ...t, position: pos } : t,
+          t.id === id
+            ? {
+                ...t,
+                position: nextPos,
+                ...(pos.rotationY !== undefined ? { rotationY: pos.rotationY } : {}),
+              }
+            : t,
         );
         const moved = nextTargets.find((t) => t.id === id);
         if (!moved) return nextTargets;
         if (moved.kind === 'pedestrian') {
-          const crossingPath = generatePedestrianCrossingPath(pos, nextTargets);
+          const crossingPath = generatePedestrianCrossingPath(nextPos, nextTargets);
           return nextTargets.map((t) =>
             t.id === id
               ? {
@@ -923,10 +930,11 @@ export default function App() {
             ]
           : undefined;
     const pedXOptions = [-38, -28.45, -16.5, -8.5, 4.0, 16.5, 28.45, 38];
+    let quickRotationY = isWestbound ? Math.PI : 0;
     const newPos = {
       x:
         kind === 'traffic-light'
-          ? -7.4
+          ? -22.49
           : kind === 'pedestrian'
             ? pedXOptions[Math.floor(Math.random() * pedXOptions.length)]
             : Math.round((Math.random() * 18 - 9) * 2) / 2,
@@ -938,7 +946,7 @@ export default function App() {
               ? -2.2
               : 2.2
             : kind === 'traffic-light'
-              ? 5.1
+              ? 5.01
               : kind === 'bollard'
                 ? -4.5
                 : isSurface
@@ -949,6 +957,34 @@ export default function App() {
                       : -12.5
                     : Math.round((Math.random() * 4 - 2) * 2) / 2,
     };
+    if (kind === 'traffic-light') {
+      const cornerSlots: ReadonlyArray<[number, number, number]> = [
+        [5.01, 5.01, 0],
+        [-5.01, 5.01, -Math.PI / 2],
+        [-5.01, -5.01, Math.PI],
+        [5.01, -5.01, Math.PI / 2],
+      ];
+      outer: for (const inter of targets) {
+        if (inter.kind !== 'road-intersection' && inter.kind !== 'road-t-junction') continue;
+        const cosT = Math.cos(inter.rotationY);
+        const sinT = Math.sin(inter.rotationY);
+        for (const [lx, lz, localRotY] of cornerSlots) {
+          const sx = Math.round((inter.position.x + lx * cosT + lz * sinT) * 100) / 100;
+          const sz = Math.round((inter.position.z - lx * sinT + lz * cosT) * 100) / 100;
+          const occupied = targets.some(
+            (other) =>
+              other.kind === 'traffic-light' &&
+              Math.hypot(other.position.x - sx, other.position.z - sz) < 0.9,
+          );
+          if (!occupied) {
+            newPos.x = sx;
+            newPos.z = sz;
+            quickRotationY = inter.rotationY + localRotY;
+            break outer;
+          }
+        }
+      }
+    }
     const newId = `tgt-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     setTargets((prev) => {
       const crossingPath =
@@ -960,7 +996,7 @@ export default function App() {
         kind,
         label: TARGET_LABELS[kind],
         position: newPos,
-        rotationY: isWestbound ? Math.PI : 0,
+        rotationY: quickRotationY,
         width: BUILDING_DEFAULT_DIMENSIONS[kind]?.width,
         length: BUILDING_DEFAULT_DIMENSIONS[kind]?.length,
         height: BUILDING_DEFAULT_HEIGHTS[kind],
@@ -1152,15 +1188,12 @@ export default function App() {
         activeFixture={activeFixture}
         fixtureCount={fixtures.length}
         stats={stats}
+        settings={settings}
+        onUpdateSettings={handleUpdateSettings}
         showLuxHeatmap={settings.showLuxHeatmap}
         luxThreshold={settings.luxThreshold}
         moveSpeed={controlsConfig.moveSpeed}
         speedHighlighted={speedHighlighted}
-        timeOfDay={settings.timeOfDay}
-        ambientMode={settings.ambientMode}
-        weather={settings.weather}
-        onTimeOfDayChange={(timeOfDay) => handleUpdateSettings({ timeOfDay })}
-        onWeatherChange={(weather) => handleUpdateSettings({ weather })}
         onExportSceneJson={handleExportSceneJson}
         onExportPhotometricCsv={handleExportPhotometricCsv}
         onExportSnapshotPng={handleExportSnapshotPng}
@@ -1187,15 +1220,15 @@ export default function App() {
             <button
               type="button"
               onClick={() => setFileError(null)}
-              className="rounded p-0.5 text-rose-300 hover:bg-rose-500/20"
+              className="flex h-8 w-8 items-center justify-center rounded-md text-rose-300 hover:bg-rose-500/20"
               aria-label="Dismiss file error"
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="h-4 w-4" />
             </button>
           </div>
         )}
         {builderTool === null && (selectedTarget || selectedSidewalk || canvasSelectedFixture) && (
-          <div className="pointer-events-auto absolute top-3 left-1/2 z-20 flex max-w-[calc(100vw-24px)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-lg border border-white/10 bg-[#0b0e17]/85 backdrop-blur-md px-3 py-1.5 text-xs shadow-2xl">
+          <div className="pointer-events-auto absolute top-3 left-1/2 z-20 flex max-w-[calc(100vw-24px)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-xl border border-white/10 bg-[#0b0e17]/92 px-3 py-2 text-xs shadow-2xl">
             <div className="flex items-center gap-2 min-w-0">
               <span className="font-semibold text-slate-100 whitespace-nowrap">
                 {selectedTarget
@@ -1223,7 +1256,7 @@ export default function App() {
               const curL = selectedTarget.length ?? bDims.length;
               const curH = selectedTarget.height ?? bDims.height;
               return (
-                <div className="flex flex-wrap items-center divide-x divide-slate-800/80 border-l border-slate-800/80 pl-2">
+                <div className="flex flex-wrap items-center gap-y-1 divide-x divide-slate-800/80 border-l border-slate-800/80 pl-2">
                   {(
                     [
                       { axis: 'width', label: 'W', val: curW, step: 1 },
@@ -1233,23 +1266,23 @@ export default function App() {
                   ).map((dim, idx) => (
                     <div
                       key={dim.axis}
-                      className={`flex items-center gap-0.5 ${idx > 0 ? 'pl-1.5' : ''} pr-1.5 last:pr-0`}
+                      className={`flex items-center gap-1 ${idx > 0 ? 'pl-2' : ''} pr-2 last:pr-0`}
                     >
                       <button
                         type="button"
                         onClick={() => handleAdjustTargetDimension(selectedTarget.id, dim.axis, -dim.step)}
-                        className="rounded px-1 text-[10px] font-medium text-slate-400 hover:bg-slate-800 hover:text-white"
+                        className="flex h-8 min-w-[32px] items-center justify-center rounded-md bg-slate-900/90 text-xs font-semibold text-slate-300 hover:bg-slate-800 hover:text-white"
                         title={`Decrease ${dim.axis} by ${dim.step}m`}
                       >
                         −
                       </button>
-                      <span className="px-0.5 font-mono-tabular text-[11px] text-cyan-300 whitespace-nowrap">
+                      <span className="px-0.5 font-mono-tabular text-xs text-cyan-300 whitespace-nowrap">
                         {dim.label} {dim.val.toFixed(1)}m
                       </span>
                       <button
                         type="button"
                         onClick={() => handleAdjustTargetDimension(selectedTarget.id, dim.axis, dim.step)}
-                        className="rounded px-1 text-[10px] font-medium text-slate-400 hover:bg-slate-800 hover:text-white"
+                        className="flex h-8 min-w-[32px] items-center justify-center rounded-md bg-slate-900/90 text-xs font-semibold text-slate-300 hover:bg-slate-800 hover:text-white"
                         title={`Increase ${dim.axis} by ${dim.step}m`}
                       >
                         +
@@ -1265,7 +1298,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => handleToggleRoadSidewalks(selectedTarget.id)}
-                  className="rounded bg-slate-900/90 px-2 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0"
+                  className="min-h-[36px] rounded-md bg-slate-900/90 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0"
                   title="Toggle attached sidewalks on this road segment"
                 >
                   {(selectedTarget.hiddenSidewalks?.length ?? 0) > 0
@@ -1275,25 +1308,25 @@ export default function App() {
               </div>
             )}
 
-            <div className="flex items-center gap-1 border-l border-slate-800/80 pl-2">
+            <div className="flex items-center gap-1.5 border-l border-slate-800/80 pl-2">
               {!selectedSidewalk && (
                 <>
                   <button
                     type="button"
                     onClick={() => handleRotateSelected(-Math.PI / 4)}
-                    className="flex items-center gap-1 rounded bg-slate-900/90 px-2 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0"
+                    className="flex min-h-[36px] items-center gap-1.5 rounded-md bg-slate-900/90 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0"
                     title="Rotate -45° (Shift+R)"
                   >
-                    <RotateCcw className="h-3 w-3 text-cyan-400" />
+                    <RotateCcw className="h-3.5 w-3.5 text-cyan-400" />
                     <span>−45°</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => handleRotateSelected(Math.PI / 4)}
-                    className="flex items-center gap-1 rounded bg-slate-900/90 px-2 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0"
+                    className="flex min-h-[36px] items-center gap-1.5 rounded-md bg-slate-900/90 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0"
                     title={`Rotate +45° (${formatKeyCode(controlsConfig.keybinds.rotate)})`}
                   >
-                    <RotateCw className="h-3 w-3 text-cyan-400" />
+                    <RotateCw className="h-3.5 w-3.5 text-cyan-400" />
                     <span>+45°</span>
                   </button>
                 </>
@@ -1302,24 +1335,24 @@ export default function App() {
                 type="button"
                 disabled={!selectedTarget && !selectedSidewalk && fixtures.length <= 1}
                 onClick={handleDeleteSelected}
-                className="flex items-center gap-1 rounded bg-slate-900/90 px-2 py-1 text-[11px] font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-35 whitespace-nowrap shrink-0"
+                className="flex min-h-[36px] items-center gap-1.5 rounded-md bg-slate-900/90 px-2.5 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-35 whitespace-nowrap shrink-0"
                 title={
                   !selectedTarget && !selectedSidewalk && fixtures.length <= 1
                     ? 'At least 1 light fixture is required'
                     : `Delete selected (${formatKeyCode(controlsConfig.keybinds.delete)})`
                 }
               >
-                <Trash2 className="h-3 w-3" />
+                <Trash2 className="h-3.5 w-3.5" />
                 <span>Delete</span>
               </button>
               <button
                 type="button"
                 aria-label="Deselect"
                 onClick={() => handleSelectTarget(null)}
-                className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100 shrink-0"
+                className="flex h-9 w-9 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-slate-100 shrink-0"
                 title="Deselect (Esc)"
               >
-                <X className="h-3.5 w-3.5" />
+                <X className="h-4 w-4" />
               </button>
             </div>
           </div>

@@ -284,9 +284,10 @@ export function updateLuxOverlayUniforms(
   enabled: boolean,
   luxThreshold = 2.0,
 ): void {
-  state.uLuxOverlayEnabled.value = enabled ? 1.0 : 0.0;
+  const active = enabled && luxThreshold > 0;
+  state.uLuxOverlayEnabled.value = active ? 1.0 : 0.0;
   state.uLuxThreshold.value = Math.max(0.1, luxThreshold);
-  if (!enabled) return;
+  if (!active) return;
 
   const activeFixtures = fixtures
     .filter((f) => f.enabled && f.lumens > 0)
