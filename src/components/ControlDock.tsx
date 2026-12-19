@@ -38,6 +38,8 @@ import {
   Lightbulb,
   Milestone,
   MousePointer2,
+  Pin,
+  Play,
   Plus,
   RotateCw,
   Route,
@@ -64,6 +66,7 @@ import {
   getRoadSidewalkPartKeys,
   InputControlsConfig,
   isBuildingKind,
+  isMovableKind,
   LightFixture,
   PhotometricStats,
   StreetTarget,
@@ -92,11 +95,14 @@ interface ControlDockProps {
   onSelectTarget: (id: string | null) => void;
   onAddTarget: (kind: TargetKind) => void;
   onRotateTarget: (id: string, deltaRad?: number) => void;
+  onToggleTargetMotion: (id: string) => void;
   onRemoveTarget: (id: string) => void;
   onClearTargets: () => void;
   onRemoveAllSidewalks: () => void;
   builderTool: BuilderTool;
   builderRotationY: number;
+  builderStaticMode: boolean;
+  onToggleBuilderStaticMode: () => void;
   onSelectBuilderTool: (tool: BuilderTool) => void;
   onRotateBuilderTool: () => void;
   onDragStartBuilderTool?: (tool: Exclude<BuilderTool, null>) => void;
@@ -609,11 +615,14 @@ export const ControlDock = memo(function ControlDock({
   onSelectTarget,
   onAddTarget,
   onRotateTarget,
+  onToggleTargetMotion,
   onRemoveTarget,
   onClearTargets,
   onRemoveAllSidewalks,
   builderTool,
   builderRotationY,
+  builderStaticMode,
+  onToggleBuilderStaticMode,
   onSelectBuilderTool,
   onRotateBuilderTool,
   onDragStartBuilderTool,
@@ -722,6 +731,29 @@ export const ControlDock = memo(function ControlDock({
           <span className="font-mono-tabular text-xs text-cyan-300/80 whitespace-nowrap">
             {builderAngleDeg}°
           </span>
+          {builderTool !== 'light' && isMovableKind(builderTool) && (
+            <button
+              type="button"
+              onClick={onToggleBuilderStaticMode}
+              className={`flex min-h-[36px] items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                builderStaticMode
+                  ? 'bg-amber-500/15 text-amber-200 ring-1 ring-inset ring-amber-500/45 hover:bg-amber-500/25'
+                  : 'bg-emerald-500/15 text-emerald-200 ring-1 ring-inset ring-emerald-500/45 hover:bg-emerald-500/25'
+              }`}
+              title={
+                builderStaticMode
+                  ? 'Placing as Static (click to switch to Moving)'
+                  : 'Placing as Moving (click to switch to Static)'
+              }
+            >
+              {builderStaticMode ? (
+                <Pin className="h-3.5 w-3.5" />
+              ) : (
+                <Play className="h-3.5 w-3.5" />
+              )}
+              <span>{builderStaticMode ? 'Static' : 'Moving'}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onRotateBuilderTool}
@@ -1495,6 +1527,24 @@ export const ControlDock = memo(function ControlDock({
                     </button>
                     <button
                       type="button"
+                      onClick={onToggleBuilderStaticMode}
+                      aria-pressed={builderStaticMode}
+                      className={`flex min-h-[36px] items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        builderStaticMode
+                          ? 'bg-amber-500/15 text-amber-200 ring-1 ring-inset ring-amber-500/50 hover:bg-amber-500/25'
+                          : 'bg-emerald-500/15 text-emerald-200 ring-1 ring-inset ring-emerald-500/50 hover:bg-emerald-500/25'
+                      }`}
+                      title="Toggle whether placed people and vehicles stay static or move around"
+                    >
+                      {builderStaticMode ? (
+                        <Pin className="h-3.5 w-3.5" />
+                      ) : (
+                        <Play className="h-3.5 w-3.5" />
+                      )}
+                      <span>{builderStaticMode ? 'Static' : 'Moving'}</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={onRotateBuilderTool}
                       className="flex min-h-[36px] items-center gap-1.5 rounded-md bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0"
                       title="Rotate placement heading 45° (R)"
@@ -1792,12 +1842,38 @@ export const ControlDock = memo(function ControlDock({
                               {t.label}
                             </span>
                             <span className="font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap">
+                              {isMovableKind(t.kind) && !t.motion ? 'Static · ' : ''}
                               {t.routeId === 'Crossing' ? 'Crossing · ' : ''}
                               {bldgH ? `${bldgH.toFixed(1)}m · ` : ''}{deg}°
                             </span>
                           </button>
 
                           <div className="flex items-center gap-1 shrink-0">
+                            {isMovableKind(t.kind) && (
+                              <button
+                                type="button"
+                                title={
+                                  t.motion
+                                    ? 'Switch to Static (stop moving)'
+                                    : 'Switch to Moving (walk/drive around)'
+                                }
+                                aria-label={
+                                  t.motion ? 'Set object static' : 'Set object moving'
+                                }
+                                onClick={() => onToggleTargetMotion(t.id)}
+                                className={`flex h-9 w-9 items-center justify-center rounded-md transition-colors ${
+                                  t.motion
+                                    ? 'text-emerald-400 hover:bg-emerald-500/15'
+                                    : 'text-amber-300 hover:bg-amber-500/15'
+                                }`}
+                              >
+                                {t.motion ? (
+                                  <Play className="h-4 w-4" />
+                                ) : (
+                                  <Pin className="h-4 w-4" />
+                                )}
+                              </button>
+                            )}
                             <button
                               type="button"
                               title="Rotate 45° (R)"

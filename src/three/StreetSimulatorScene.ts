@@ -2071,6 +2071,9 @@ export class StreetSimulatorScene {
   private sidewalkMeshes: THREE.Mesh[] = [];
   private gasStationConnectorMesh: THREE.Mesh | null = null;
   private gasStationConnectorCurbMesh: THREE.Mesh | null = null;
+  private gasStationSidewalkMesh: THREE.Mesh | null = null;
+  private gasStationSidewalkIds = new Set<string>();
+  private hiddenGasStationSideCurbs = new Map<string, Set<number>>();
   private roadConnectorEntries: RoadConnectorEntry[] = [];
   private doorConnectorMesh: THREE.Mesh | null = null;
   private doorConnectorBoxes: Array<{
@@ -3283,6 +3286,13 @@ export class StreetSimulatorScene {
       this.gasStationConnectorCurbMesh.geometry.dispose();
       this.gasStationConnectorCurbMesh = null;
     }
+    if (this.gasStationSidewalkMesh) {
+      this.scene.remove(this.gasStationSidewalkMesh);
+      this.gasStationSidewalkMesh.geometry.dispose();
+      this.gasStationSidewalkMesh = null;
+    }
+    this.gasStationSidewalkIds.clear();
+    this.hiddenGasStationSideCurbs.clear();
 
     const nextConnectors: RoadConnectorEntry[] = [];
 
@@ -3316,6 +3326,40 @@ export class StreetSimulatorScene {
 
     const gasStations = targets.filter((t) => t.kind === 'building-gas-station');
     if (gasStations.length > 0 && roadEntries.length > 0) {
+      const pathSidewalks = targets
+        .filter((t) => t.kind === 'path-sidewalk')
+        .map((t) => ({
+          x: t.position.x,
+          z: t.position.z,
+          cos: Math.cos(t.rotationY),
+          sin: Math.sin(t.rotationY),
+        }));
+      const probeSidewalkDist = (
+        ox: number,
+        oz: number,
+        dx: number,
+        dz: number,
+        maxDist: number,
+      ): number => {
+        for (let d = 0.04; d <= maxDist; d += 0.08) {
+          if (classifySidewalkAtPoint(ox + dx * d, oz + dz * d, roadEntries, pathSidewalks)) {
+            let lo = Math.max(0, d - 0.08);
+            let hi = d;
+            for (let it = 0; it < 7; it++) {
+              const mid = (lo + hi) * 0.5;
+              if (
+                classifySidewalkAtPoint(ox + dx * mid, oz + dz * mid, roadEntries, pathSidewalks)
+              ) {
+                hi = mid;
+              } else {
+                lo = mid;
+              }
+            }
+            return hi;
+          }
+        }
+        return -1;
+      };
       const solidObstacles: Array<{
         id: string;
         x: number;
@@ -3370,6 +3414,13 @@ export class StreetSimulatorScene {
       const curbPositions: number[] = [];
       const curbNormals: number[] = [];
       const curbIndices: number[] = [];
+
+      const swPositions: number[] = [];
+      const swNormals: number[] = [];
+      const swUvs: number[] = [];
+      const swIndices: number[] = [];
+      const swUScale = 36 / (MAP_HALF_X * 2);
+      const swVScale = 3 / 6.2;
 
       const pushQuad = (
         posArr: number[],
@@ -3676,27 +3727,268 @@ export class StreetSimulatorScene {
           roadUvs,
         );
 
-        const curbStart = 0.0;
-        const curbEnd = Math.max(0.25, hitDist - 0.14);
-        const curbLen = curbEnd - curbStart;
-        if (curbLen > 0.2) {
-          const curbMidDist = (curbStart + curbEnd) * 0.5;
-          const curbCenterX = edge.ox + edge.dirX * curbMidDist;
-          const curbCenterZ = edge.oz + edge.dirZ * curbMidDist;
+        const hasFrontDriveway = edge === candidateEdges[0];
+        if (hasFrontDriveway) {
+          const lScale = clamp(l / 7.8, 0.45, 2.8);
+          const forecourtDepth = 4.8 * lScale;
+          const scWidth = clamp(w / 11.4, 0.45, 2.8) * 0.28;
+          const scHalfW = scWidth * 0.5;
+
           for (const side of [-1, 1]) {
-            const lat = side * (hw + 0.14);
-            pushBox(
-              curbCenterX + edge.perpX * lat,
-              0.061,
-              curbCenterZ + edge.perpZ * lat,
+            const sideDirX = side * edge.perpX;
+            const sideDirZ = side * edge.perpZ;
+            const sideBaseX = edge.ox + sideDirX * halfW;
+            const sideBaseZ = edge.oz + sideDirZ * halfW;
+
+            let sideExtend = 0;
+            const sideMidHit = probeSidewalkDist(
+              sideBaseX - edge.dirX * (forecourtDepth * 0.5),
+              sideBaseZ - edge.dirZ * (forecourtDepth * 0.5),
+              sideDirX,
+              sideDirZ,
+              1.4,
+            );
+            if (sideMidHit > 0.02 && sideMidHit <= 1.4) {
+              const probeLat = sideMidHit + 0.12;
+              const backOk = classifySidewalkAtPoint(
+                sideBaseX - edge.dirX * Math.max(0.35, forecourtDepth - 0.35) + sideDirX * probeLat,
+                sideBaseZ - edge.dirZ * Math.max(0.35, forecourtDepth - 0.35) + sideDirZ * probeLat,
+                roadEntries,
+                pathSidewalks,
+              );
+              const frontOk = classifySidewalkAtPoint(
+                sideBaseX - edge.dirX * 0.35 + sideDirX * probeLat,
+                sideBaseZ - edge.dirZ * 0.35 + sideDirZ * probeLat,
+                roadEntries,
+                pathSidewalks,
+              );
+              if (backOk && frontOk) {
+                sideExtend = sideMidHit;
+                let hiddenSet = this.hiddenGasStationSideCurbs.get(station.id);
+                if (!hiddenSet) {
+                  hiddenSet = new Set<number>();
+                  this.hiddenGasStationSideCurbs.set(station.id, hiddenSet);
+                }
+                hiddenSet.add(side);
+              }
+            }
+
+            const wingStartLat = hw + 0.25;
+            const wingEndLat = Math.max(wingStartLat, halfW + sideExtend - 0.15);
+            const dInner = probeSidewalkDist(
+              edge.ox + sideDirX * wingStartLat,
+              edge.oz + sideDirZ * wingStartLat,
               edge.dirX,
               edge.dirZ,
-              edge.perpX,
-              edge.perpZ,
-              0.16,
-              0.061,
-              curbLen * 0.5,
+              1.65,
             );
+            const dOuter = probeSidewalkDist(
+              edge.ox + sideDirX * wingEndLat,
+              edge.oz + sideDirZ * wingEndLat,
+              edge.dirX,
+              edge.dirZ,
+              1.65,
+            );
+            let frontExtend = 0;
+            if (
+              dInner > 0.02 &&
+              dInner <= 1.65 &&
+              dOuter > 0.02 &&
+              dOuter <= 1.65 &&
+              Math.abs(dInner - dOuter) <= 0.15
+            ) {
+              frontExtend = Math.min(dInner, dOuter);
+            } else if (dInner > 0.02 && dInner <= 1.65) {
+              frontExtend = dInner;
+            }
+            if (frontExtend >= hitDist - 0.28) {
+              frontExtend = 0;
+            }
+
+            // Extend forecourt asphalt seamlessly to the sidewalk curb edges
+            if (sideExtend > 0.02) {
+              const aMinLat = halfW - 0.06;
+              const aMaxLat = halfW + sideExtend + 0.02;
+              const d0 = -forecourtDepth;
+              const d1 = 0.02;
+              pushQuad(
+                roadPositions, roadNormals, roadIndices,
+                edge.ox + edge.dirX * d0 + sideDirX * aMinLat, 0.0145, edge.oz + edge.dirZ * d0 + sideDirZ * aMinLat,
+                edge.ox + edge.dirX * d0 + sideDirX * aMaxLat, 0.0145, edge.oz + edge.dirZ * d0 + sideDirZ * aMaxLat,
+                edge.ox + edge.dirX * d1 + sideDirX * aMaxLat, 0.0145, edge.oz + edge.dirZ * d1 + sideDirZ * aMaxLat,
+                edge.ox + edge.dirX * d1 + sideDirX * aMinLat, 0.0145, edge.oz + edge.dirZ * d1 + sideDirZ * aMinLat,
+                0, 1, 0,
+                roadUvs,
+              );
+            }
+            if (frontExtend > 0.02) {
+              const aMinLat = hw + 0.08;
+              const aMaxLat = halfW + sideExtend + 0.02;
+              const d0 = -0.04;
+              const d1 = frontExtend + 0.02;
+              pushQuad(
+                roadPositions, roadNormals, roadIndices,
+                edge.ox + edge.dirX * d0 + sideDirX * aMinLat, 0.0145, edge.oz + edge.dirZ * d0 + sideDirZ * aMinLat,
+                edge.ox + edge.dirX * d0 + sideDirX * aMaxLat, 0.0145, edge.oz + edge.dirZ * d0 + sideDirZ * aMaxLat,
+                edge.ox + edge.dirX * d1 + sideDirX * aMaxLat, 0.0145, edge.oz + edge.dirZ * d1 + sideDirZ * aMaxLat,
+                edge.ox + edge.dirX * d1 + sideDirX * aMinLat, 0.0145, edge.oz + edge.dirZ * d1 + sideDirZ * aMinLat,
+                0, 1, 0,
+                roadUvs,
+              );
+            }
+
+            // Driveway edge curb (from front wing curb out to road curb)
+            const sCurbStart = frontExtend - 0.24;
+            const sCurbEnd = Math.max(sCurbStart + 0.25, hitDist - 0.14);
+            const sCurbLen = sCurbEnd - sCurbStart;
+            if (sCurbLen > 0.2) {
+              const sCurbMid = (sCurbStart + sCurbEnd) * 0.5;
+              const lat = side * (hw + 0.12);
+              pushBox(
+                edge.ox + edge.dirX * sCurbMid + edge.perpX * lat,
+                0.061,
+                edge.oz + edge.dirZ * sCurbMid + edge.perpZ * lat,
+                edge.dirX,
+                edge.dirZ,
+                edge.perpX,
+                edge.perpZ,
+                0.12,
+                0.061,
+                sCurbLen * 0.5,
+              );
+            }
+
+            // Front wing curb following the street sidewalk edge
+            const totalHalfW = halfW + sideExtend;
+            if (totalHalfW > hw + 0.28) {
+              const innerLat = hw + 0.02;
+              const wingHalfW = (totalHalfW - innerLat) * 0.5;
+              const wingLatCenter = side * (innerLat + wingHalfW);
+              const wingDir = frontExtend - 0.12;
+              pushBox(
+                edge.ox + edge.dirX * wingDir + edge.perpX * wingLatCenter,
+                0.061,
+                edge.oz + edge.dirZ * wingDir + edge.perpZ * wingLatCenter,
+                edge.dirX,
+                edge.dirZ,
+                edge.perpX,
+                edge.perpZ,
+                wingHalfW,
+                0.061,
+                0.12,
+              );
+            }
+
+            // Tiled pedestrian sidewalk along the +X side of the forecourt
+            if (side === 1) {
+              const swOuterLat = totalHalfW - (sideExtend > 0.02 ? 0.24 : scWidth);
+              const swInnerLat = (4.54 / 11.4) * w;
+              if (swOuterLat > swInnerLat + 0.2) {
+                const swEndDir = frontExtend - 0.24;
+                const swStartDir = -forecourtDepth;
+                const x00 = edge.ox + edge.dirX * swStartDir + sideDirX * swInnerLat;
+                const z00 = edge.oz + edge.dirZ * swStartDir + sideDirZ * swInnerLat;
+                const x10 = edge.ox + edge.dirX * swStartDir + sideDirX * swOuterLat;
+                const z10 = edge.oz + edge.dirZ * swStartDir + sideDirZ * swOuterLat;
+                const x11 = edge.ox + edge.dirX * swEndDir + sideDirX * swOuterLat;
+                const z11 = edge.oz + edge.dirZ * swEndDir + sideDirZ * swOuterLat;
+                const x01 = edge.ox + edge.dirX * swEndDir + sideDirX * swInnerLat;
+                const z01 = edge.oz + edge.dirZ * swEndDir + sideDirZ * swInnerLat;
+                const swBase = swPositions.length / 3;
+                for (const [wx, wz] of [
+                  [x00, z00],
+                  [x10, z10],
+                  [x11, z11],
+                  [x01, z01],
+                ]) {
+                  swPositions.push(wx, 0.12, wz);
+                  swNormals.push(0, 1, 0);
+                  swUvs.push((wx + MAP_HALF_X) * swUScale, (wz - 4.76) * swVScale);
+                }
+                const crossY = (z10 - z00) * (x11 - x00) - (x10 - x00) * (z11 - z00);
+                if (crossY >= 0) {
+                  swIndices.push(swBase, swBase + 1, swBase + 2, swBase, swBase + 2, swBase + 3);
+                } else {
+                  swIndices.push(swBase, swBase + 2, swBase + 1, swBase, swBase + 3, swBase + 2);
+                }
+
+                // Inner curb lip separating the side sidewalk from the asphalt forecourt
+                const innerCurbLen = swEndDir - swStartDir;
+                const innerCurbMid = (swStartDir + swEndDir) * 0.5;
+                const innerCurbLat = swInnerLat - 0.055;
+                pushBox(
+                  edge.ox + edge.dirX * innerCurbMid + sideDirX * innerCurbLat,
+                  0.061,
+                  edge.oz + edge.dirZ * innerCurbMid + sideDirZ * innerCurbLat,
+                  edge.dirX,
+                  edge.dirZ,
+                  edge.perpX,
+                  edge.perpZ,
+                  0.055,
+                  0.061,
+                  innerCurbLen * 0.5,
+                );
+                this.gasStationSidewalkIds.add(station.id);
+              }
+            }
+
+            // Side curb following side sidewalk (or returning built-in sideCurb forward to front wing)
+            if (sideExtend > 0.02) {
+              const sideLen = forecourtDepth + frontExtend;
+              const sideMidDir = (frontExtend - forecourtDepth) * 0.5;
+              const sideLat = side * (totalHalfW - 0.12);
+              pushBox(
+                edge.ox + edge.dirX * sideMidDir + edge.perpX * sideLat,
+                0.061,
+                edge.oz + edge.dirZ * sideMidDir + edge.perpZ * sideLat,
+                edge.dirX,
+                edge.dirZ,
+                edge.perpX,
+                edge.perpZ,
+                0.12,
+                0.061,
+                sideLen * 0.5,
+              );
+            } else if (frontExtend > 0.02) {
+              const retMidDir = frontExtend * 0.5;
+              const retLat = side * (halfW - scHalfW);
+              pushBox(
+                edge.ox + edge.dirX * retMidDir + edge.perpX * retLat,
+                0.061,
+                edge.oz + edge.dirZ * retMidDir + edge.perpZ * retLat,
+                edge.dirX,
+                edge.dirZ,
+                edge.perpX,
+                edge.perpZ,
+                scHalfW,
+                0.061,
+                frontExtend * 0.5,
+              );
+            }
+          }
+        } else {
+          const curbStart = 0.0;
+          const curbEnd = Math.max(0.25, hitDist - 0.14);
+          const curbLen = curbEnd - curbStart;
+          if (curbLen > 0.2) {
+            const curbMidDist = (curbStart + curbEnd) * 0.5;
+            const curbCenterX = edge.ox + edge.dirX * curbMidDist;
+            const curbCenterZ = edge.oz + edge.dirZ * curbMidDist;
+            for (const side of [-1, 1]) {
+              const lat = side * (hw + 0.12);
+              pushBox(
+                curbCenterX + edge.perpX * lat,
+                0.061,
+                curbCenterZ + edge.perpZ * lat,
+                edge.dirX,
+                edge.dirZ,
+                edge.perpX,
+                edge.perpZ,
+                0.12,
+                0.061,
+                curbLen * 0.5,
+              );
+            }
           }
         }
       }
@@ -3726,6 +4018,19 @@ export class StreetSimulatorScene {
         this.scene.add(mesh);
         this.gasStationConnectorCurbMesh = mesh;
       }
+
+      if (swIndices.length > 0) {
+        const swGeo = new THREE.BufferGeometry();
+        swGeo.setAttribute('position', new THREE.Float32BufferAttribute(swPositions, 3));
+        swGeo.setAttribute('normal', new THREE.Float32BufferAttribute(swNormals, 3));
+        swGeo.setAttribute('uv', new THREE.Float32BufferAttribute(swUvs, 2));
+        swGeo.setIndex(swIndices);
+        swGeo.computeBoundingSphere();
+        const mesh = new THREE.Mesh(swGeo, this.sidewalkMat);
+        mesh.receiveShadow = true;
+        this.scene.add(mesh);
+        this.gasStationSidewalkMesh = mesh;
+      }
     }
 
     this.roadConnectorEntries = nextConnectors;
@@ -3745,6 +4050,9 @@ export class StreetSimulatorScene {
     const next: THREE.Object3D[] = [...this.baseGroundMeshes, ...this.sidewalkMeshes];
     if (this.gasStationConnectorMesh) {
       next.push(this.gasStationConnectorMesh);
+    }
+    if (this.gasStationSidewalkMesh) {
+      next.push(this.gasStationSidewalkMesh);
     }
     if (this.doorConnectorMesh) {
       next.push(this.doorConnectorMesh);
@@ -4035,20 +4343,12 @@ export class StreetSimulatorScene {
         }
 
         anchors = [];
-        if (driveway && driveLZ > 0.7) {
-          const curbOuter = driveway.halfWidth + 0.3;
-          const shoulderW = halfW - curbOuter;
-          if (shoulderW >= 0.55) {
-            const shoulderMidX = (curbOuter + halfW) * 0.5;
-            anchors.push(toAnchor(shoulderMidX, halfL, 0, 1, shoulderW, false));
-            anchors.push(toAnchor(-shoulderMidX, halfL, 0, 1, shoulderW, false));
-          }
-        } else {
+        if (!(driveway && driveLZ > 0.7)) {
           anchors.push(toAnchor(0, halfL, 0, 1, clamp(w * 0.26, 1.2, 2.4), false));
         }
 
-        const sideWalkW = clamp(2.6 * lScale, 1.1, 2.8);
-        const shopMidZ = -2.35 * lScale;
+        const sideWalkW = clamp(3.0 * lScale, 1.1, 4.0);
+        const shopMidZ = -2.4 * lScale;
         if (!(driveway && driveLX > 0.7)) {
           anchors.push(toAnchor(halfW, shopMidZ, 1, 0, sideWalkW, false));
         }
@@ -4587,6 +4887,24 @@ export class StreetSimulatorScene {
       this.renderer.domElement.style.cursor = 'crosshair';
     }
     this.requestRender();
+  }
+
+  public getLiveTargetPose(
+    id: string,
+  ): { x: number; z: number; rotationY: number } | null {
+    const actor = this.animatedActors.get(id);
+    if (actor) {
+      return { x: actor.x, z: actor.z, rotationY: actor.rotationY };
+    }
+    const group = this.targetGroups.get(id);
+    if (group) {
+      return {
+        x: group.position.x,
+        z: group.position.z,
+        rotationY: group.rotation.y,
+      };
+    }
+    return null;
   }
 
   public setBuilderState(tool: BuilderTool, rotationY: number): void {
@@ -6771,8 +7089,34 @@ export class StreetSimulatorScene {
           liveZ = actor.z;
           liveRotY = actor.rotationY;
           syncedActor = actor;
-        } else {
-          this.animatedActors.delete(t.id);
+        } else if (this.animatedActors.delete(t.id)) {
+          const pedRefs = group.userData.pedestrianRefs as PedestrianRigRefs | undefined;
+          if (pedRefs) {
+            pedRefs.legL.rotation.x = 0;
+            pedRefs.legR.rotation.x = 0;
+            pedRefs.kneeL.rotation.x = 0;
+            pedRefs.kneeR.rotation.x = 0;
+            pedRefs.armL.rotation.x = 0;
+            pedRefs.armR.rotation.x = 0;
+            pedRefs.elbowL.rotation.x = -0.16;
+            pedRefs.elbowR.rotation.x = -0.16;
+            pedRefs.upperBody.position.y = 0;
+            pedRefs.upperBody.rotation.set(0, 0, 0);
+            pedRefs.head.rotation.set(0, 0, 0);
+          }
+          const tailMat = group.userData.tailMat as THREE.MeshStandardMaterial | undefined;
+          if (tailMat) {
+            tailMat.emissiveIntensity = 0.52;
+          }
+          const bikeRiderRefs = group.userData.bikeRiderRefs as BikeRiderRefs | undefined;
+          if (bikeRiderRefs) {
+            bikeRiderRefs.upperBody.rotation.x = 0;
+            bikeRiderRefs.head.rotation.y = 0;
+          }
+          const motoRiderRefs = group.userData.motoRiderRefs as MotoRiderRefs | undefined;
+          if (motoRiderRefs) {
+            motoRiderRefs.head.rotation.y = 0;
+          }
         }
 
         const groundY = this.getGroundPlacementHeight(liveX, liveZ, t.kind);
@@ -6805,6 +7149,18 @@ export class StreetSimulatorScene {
             group.getObjectByName('buildingBody');
           if (bodyGroup) {
             bodyGroup.scale.set(wScale, hScale, lScale);
+            if (t.kind === 'building-gas-station') {
+              const hiddenSides = this.hiddenGasStationSideCurbs.get(t.id);
+              const hasExtSidewalk = this.gasStationSidewalkIds.has(t.id);
+              for (const child of bodyGroup.children) {
+                const sideIdx = child.userData.gasStationSide as number | undefined;
+                if (sideIdx !== undefined) {
+                  child.visible = !(hiddenSides?.has(sideIdx) ?? false);
+                } else if (child.userData.isGasSidewalkFallback) {
+                  child.visible = !hasExtSidewalk;
+                }
+              }
+            }
           }
           const clockAssembly = group.userData.clockAssembly as THREE.Group | undefined;
           if (clockAssembly) {
@@ -8231,7 +8587,8 @@ export class StreetSimulatorScene {
     const sl = station.length ?? 7.8;
     const lScale = sl / 7.8;
     const halfL = sl * 0.5;
-    const bayZ = Math.max(-0.92 * lScale + actor.halfLen + 0.25, 1.35 * lScale);
+    const bayZ = 1.35 * lScale;
+    const aisleX = (1.32 / 11.4) * sw * (Math.random() < 0.5 ? -1 : 1);
 
     const entryWaypoints: Array<{ x: number; z: number }> = [
       this.toGasStationWorld(
@@ -8239,7 +8596,8 @@ export class StreetSimulatorScene {
         0,
         halfL + Math.min(1.6, Math.max(0.65, conn.connector.length * 0.5)),
       ),
-      this.toGasStationWorld(station, 0, halfL - 0.15),
+      this.toGasStationWorld(station, aisleX, halfL - 0.15),
+      this.toGasStationWorld(station, aisleX, bayZ),
       this.toGasStationWorld(station, 0, bayZ),
     ];
 
@@ -12100,16 +12458,21 @@ export class StreetSimulatorScene {
                   actor.gasTripTimer = this.sampleGasTripInterval();
                   this.assignInitialGraphRoute(actor);
                 } else {
-                  const halfL = (station.length ?? 7.8) * 0.5;
-                  const wp0 = this.toGasStationWorld(station, 0, halfL + 0.55);
+                  const sw = station.width ?? 11.4;
+                  const sl = station.length ?? 7.8;
+                  const halfL = sl * 0.5;
+                  const bayZ = 1.35 * (sl / 7.8);
+                  const exitAisleX = (1.32 / 11.4) * sw;
+                  const wpAisle = this.toGasStationWorld(station, exitAisleX, bayZ);
+                  const wp0 = this.toGasStationWorld(station, exitAisleX, halfL + 0.55);
                   const wp1 = exitConn.point;
                   actor.gasPhase = 'reversing-out';
                   actor.gasExitLaneYaw = Math.atan2(-exitConn.laneDirZ, exitConn.laneDirX);
-                  actor.gasReverseWaypoints = [wp0, wp1];
+                  actor.gasReverseWaypoints = [wpAisle, wp0, wp1];
                   actor.gasReverseIdx = 0;
                   actor.gasReverseSegDist = Math.max(
                     0.5,
-                    Math.hypot(wp0.x - actor.x, wp0.z - actor.z),
+                    Math.hypot(wpAisle.x - actor.x, wpAisle.z - actor.z),
                   );
                   actor.gasReverseStartYaw = actor.rotationY;
                 }

@@ -43,6 +43,7 @@ interface TopTelemetryBarProps {
   onExportPhotometricCsv: () => void;
   onExportSnapshotPng: () => void;
   onImportSceneFile: (file: File) => void;
+  onOpenMenu?: () => void;
 }
 
 export const TopTelemetryBar = memo(function TopTelemetryBar({
@@ -59,6 +60,7 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
   onExportPhotometricCsv,
   onExportSnapshotPng,
   onImportSceneFile,
+  onOpenMenu,
 }: TopTelemetryBarProps) {
   const [exportOpen, setExportOpen] = useState(false);
   const [atmosphereOpen, setAtmosphereOpen] = useState(false);
@@ -147,16 +149,39 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
 
   return (
     <header className="pointer-events-auto relative z-20 flex h-12 w-full items-center justify-between gap-2.5 border-b border-slate-800/80 bg-[#0b0e17]/95 px-3 sm:gap-3 sm:px-5">
-      {/* Zone 1: Brand Lockup */}
+      {/* Zone 1: Brand Lockup (returns to main menu at /) */}
       <div className="flex items-center gap-2.5 min-w-0">
-        <img
-          src="/assets/app-icon.png"
-          alt="LuminaStreet 3D"
-          className="h-6 w-6 rounded-md object-cover shadow-sm shrink-0"
-        />
-        <span className="text-sm font-semibold tracking-tight text-slate-100 whitespace-nowrap shrink-0">
-          LuminaStreet 3D
-        </span>
+        {onOpenMenu ? (
+          <a
+            href="/"
+            onClick={(e) => {
+              e.preventDefault();
+              onOpenMenu();
+            }}
+            className="flex min-h-[34px] items-center gap-2 rounded-md pr-2 text-slate-100 transition-colors hover:text-amber-300 shrink-0"
+            title="Return to main menu"
+          >
+            <img
+              src="/assets/app-icon.png"
+              alt="LuminaStreet 3D"
+              className="h-6 w-6 rounded-md object-cover shadow-sm shrink-0"
+            />
+            <span className="text-sm font-semibold tracking-tight whitespace-nowrap shrink-0">
+              LuminaStreet 3D
+            </span>
+          </a>
+        ) : (
+          <>
+            <img
+              src="/assets/app-icon.png"
+              alt="LuminaStreet 3D"
+              className="h-6 w-6 rounded-md object-cover shadow-sm shrink-0"
+            />
+            <span className="text-sm font-semibold tracking-tight text-slate-100 whitespace-nowrap shrink-0">
+              LuminaStreet 3D
+            </span>
+          </>
+        )}
         {activeFixture && (
           <div className="hidden 2xl:flex items-center gap-1.5 text-xs text-slate-400 whitespace-nowrap min-w-0 pl-1">
             <span

@@ -159,6 +159,10 @@ export function isVehicleKind(kind: TargetKind): boolean {
   );
 }
 
+export function isMovableKind(kind: TargetKind): boolean {
+  return kind === 'pedestrian' || isVehicleKind(kind);
+}
+
 export function getRoadSidewalkPartKeys(kind: TargetKind): string[] {
   switch (kind) {
     case 'road-2lane':

@@ -5,12 +5,15 @@
 
 import { type DragEvent, useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Pin,
+  Play,
   RotateCcw,
   RotateCw,
   Trash2,
   X,
 } from 'lucide-react';
 import { ControlDock } from './components/ControlDock';
+import { MainMenuPage, type ImportedSceneData } from './components/MainMenuPage';
 import { TopTelemetryBar } from './components/TopTelemetryBar';
 import { TouchMoveControls } from './components/TouchMoveControls';
 import { StreetSimulatorScene } from './three/StreetSimulatorScene';
@@ -28,6 +31,7 @@ import {
   getTimeOfDayFromAmbientMode,
   InputControlsConfig,
   isBuildingKind,
+  isMovableKind,
   isRoadOrPathKind,
   isVehicleKind,
   LightFixture,
@@ -192,37 +196,52 @@ function clonePresetData(presetId: string) {
   };
 }
 
-export default function App() {
+function SimulatorApp({
+  initialPresetId,
+  initialSceneData,
+  onOpenMenu,
+}: {
+  initialPresetId?: string;
+  initialSceneData?: ImportedSceneData;
+  onOpenMenu: () => void;
+}) {
+  const startData = useRef(clonePresetData(initialPresetId ?? INITIAL_PRESET.id)).current;
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<StreetSimulatorScene | null>(null);
   const draggedToolRef = useRef<Exclude<BuilderTool, null> | null>(null);
 
   const [fixtures, setFixtures] = useState<LightFixture[]>(() =>
-    INITIAL_PRESET.fixtures.map((f) => ({ ...f, position: { ...f.position } })),
+    (initialSceneData?.fixtures ?? startData.fixtures).map((f) => ({
+      ...f,
+      position: { ...f.position },
+    })),
   );
   const [targets, setTargets] = useState<StreetTarget[]>(() =>
-    INITIAL_PRESET.targets.map((t) => ({
+    (initialSceneData?.targets ?? startData.targets).map((t) => ({
       ...t,
       position: { ...t.position },
       hiddenSidewalks: t.hiddenSidewalks ? [...t.hiddenSidewalks] : undefined,
     })),
   );
   const [activeFixtureId, setActiveFixtureId] = useState<string>(
-    INITIAL_PRESET.fixtures[0].id,
+    (initialSceneData?.fixtures ?? startData.fixtures)[0].id,
   );
   const [selectedTargetId, setSelectedTargetId] = useState<string | null>(null);
   const [selectedSidewalk, setSelectedSidewalk] = useState<SelectedSidewalkInfo | null>(null);
   const [canvasSelectedFixtureId, setCanvasSelectedFixtureId] = useState<string | null>(null);
-  const [activePresetId, setActivePresetId] = useState<string>(INITIAL_PRESET.id);
+  const [activePresetId, setActivePresetId] = useState<string>(
+    initialSceneData?.activePresetId ?? startData.preset.id,
+  );
   const [dockCollapsed, setDockCollapsed] = useState<boolean>(false);
   const [builderTool, setBuilderTool] = useState<BuilderTool>(null);
   const [builderRotationY, setBuilderRotationY] = useState<number>(0);
+  const [builderStaticMode, setBuilderStaticMode] = useState<boolean>(false);
   const [contextLost, setContextLost] = useState<boolean>(false);
   const [touchDetected, setTouchDetected] = useState<boolean>(false);
   const [touchDismissed, setTouchDismissed] = useState<boolean>(false);
   const [fileError, setFileError] = useState<string | null>(null);
 
-  const [settings, setSettings] = useState<ViewportSettings>({
+  const [settings, setSettings] = useState<ViewportSettings>(() => ({
     showBeamEnvelope: true,
     showLuxHeatmap: false,
     showGrid: true,
@@ -230,7 +249,8 @@ export default function App() {
     timeOfDay: 23.0,
     weather: 'clear',
     luxThreshold: 2.0,
-  });
+    ...(initialSceneData?.settings ?? {}),
+  }));
 
   const [controlsConfig, setControlsConfig] = useState<InputControlsConfig>(() => {
     try {
@@ -312,7 +332,7 @@ export default function App() {
         );
         const moved = nextTargets.find((t) => t.id === id);
         if (!moved) return nextTargets;
-        if (moved.kind === 'pedestrian') {
+        if (moved.kind === 'pedestrian' && moved.motion === 'walk') {
           const crossingPath = generatePedestrianCrossingPath(nextPos, nextTargets);
           return nextTargets.map((t) =>
             t.id === id
@@ -326,7 +346,7 @@ export default function App() {
         }
         if (moved.kind === 'road-crosswalk' || moved.kind === 'path-sidewalk') {
           return nextTargets.map((t) => {
-            if (t.kind !== 'pedestrian') return t;
+            if (t.kind !== 'pedestrian' || t.motion !== 'walk') return t;
             const crossingPath = generatePedestrianCrossingPath(
               t.position,
               nextTargets,
@@ -408,8 +428,9 @@ export default function App() {
         return;
       }
 
-      const motion =
-        tool === 'pedestrian'
+      const motion = builderStaticMode
+        ? undefined
+        : tool === 'pedestrian'
           ? 'walk'
           : isVehicleKind(tool)
             ? 'drive'
@@ -430,7 +451,7 @@ export default function App() {
       const newId = `tgt-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
       setTargets((prev) => {
         const crossingPath =
-          tool === 'pedestrian'
+          tool === 'pedestrian' && motion === 'walk'
             ? generatePedestrianCrossingPath(newPos, prev)
             : null;
         const newTarget: StreetTarget = {
@@ -450,7 +471,7 @@ export default function App() {
         const updated = [...prev, newTarget];
         if (tool === 'road-crosswalk' || tool === 'path-sidewalk') {
           return updated.map((t) => {
-            if (t.kind !== 'pedestrian') return t;
+            if (t.kind !== 'pedestrian' || t.motion !== 'walk') return t;
             const cp = generatePedestrianCrossingPath(t.position, updated);
             return cp
               ? { ...t, routeId: 'Crossing', crossingPath: cp }
@@ -462,7 +483,7 @@ export default function App() {
       setSelectedTargetId(newId);
       setSelectedSidewalk(null);
     },
-    [],
+    [builderStaticMode],
   );
 
   const handleAdjustTargetDimension = useCallback(
@@ -489,6 +510,42 @@ export default function App() {
       prev.map((t) =>
         t.id === id ? { ...t, rotationY: t.rotationY + deltaRad } : t,
       ),
+    );
+  }, []);
+
+  const handleToggleTargetMotion = useCallback((id: string) => {
+    const livePose = sceneRef.current?.getLiveTargetPose(id);
+    setTargets((prev) =>
+      prev.map((t) => {
+        if (t.id !== id || !isMovableKind(t.kind)) return t;
+        if (t.motion) {
+          return {
+            ...t,
+            position: livePose
+              ? {
+                  x: clamp(livePose.x, -MAP_HALF_X, MAP_HALF_X),
+                  z: clamp(livePose.z, -MAP_HALF_Z, MAP_HALF_Z),
+                }
+              : t.position,
+            rotationY: livePose ? livePose.rotationY : t.rotationY,
+            motion: undefined,
+            routeId: undefined,
+            crossingPath: undefined,
+          };
+        }
+        const nextMotion: 'walk' | 'drive' =
+          t.kind === 'pedestrian' ? 'walk' : 'drive';
+        const crossingPath =
+          t.kind === 'pedestrian'
+            ? generatePedestrianCrossingPath(t.position, prev)
+            : null;
+        return {
+          ...t,
+          motion: nextMotion,
+          routeId: crossingPath ? 'Crossing' : undefined,
+          crossingPath: crossingPath ?? undefined,
+        };
+      }),
     );
   }, []);
 
@@ -1198,6 +1255,7 @@ export default function App() {
         onExportPhotometricCsv={handleExportPhotometricCsv}
         onExportSnapshotPng={handleExportSnapshotPng}
         onImportSceneFile={handleImportSceneFile}
+        onOpenMenu={onOpenMenu}
       />
 
       {/* Dedicated Isolated WebGL Viewport Container */}
@@ -1308,6 +1366,32 @@ export default function App() {
               </div>
             )}
 
+            {selectedTarget && isMovableKind(selectedTarget.kind) && (
+              <div className="flex items-center border-l border-slate-800/80 pl-2">
+                <button
+                  type="button"
+                  onClick={() => handleToggleTargetMotion(selectedTarget.id)}
+                  className={`flex min-h-[36px] items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    selectedTarget.motion
+                      ? 'bg-emerald-500/15 text-emerald-200 ring-1 ring-inset ring-emerald-500/45 hover:bg-emerald-500/25'
+                      : 'bg-amber-500/15 text-amber-200 ring-1 ring-inset ring-amber-500/45 hover:bg-amber-500/25'
+                  }`}
+                  title={
+                    selectedTarget.motion
+                      ? 'Set object to Static (stops moving in place)'
+                      : 'Set object to Moving (walks or drives around)'
+                  }
+                >
+                  {selectedTarget.motion ? (
+                    <Play className="h-3.5 w-3.5" />
+                  ) : (
+                    <Pin className="h-3.5 w-3.5" />
+                  )}
+                  <span>{selectedTarget.motion ? 'Moving' : 'Static'}</span>
+                </button>
+              </div>
+            )}
+
             <div className="flex items-center gap-1.5 border-l border-slate-800/80 pl-2">
               {!selectedSidewalk && (
                 <>
@@ -1396,11 +1480,14 @@ export default function App() {
         onSelectTarget={handleSelectTarget}
         onAddTarget={handleAddTarget}
         onRotateTarget={handleRotateTarget}
+        onToggleTargetMotion={handleToggleTargetMotion}
         onRemoveTarget={handleRemoveTarget}
         onClearTargets={handleClearTargets}
         onRemoveAllSidewalks={handleRemoveAllSidewalks}
         builderTool={builderTool}
         builderRotationY={builderRotationY}
+        builderStaticMode={builderStaticMode}
+        onToggleBuilderStaticMode={() => setBuilderStaticMode((prev) => !prev)}
         onSelectBuilderTool={setBuilderTool}
         onRotateBuilderTool={handleRotateBuilderTool}
         onDragStartBuilderTool={handleDragStartBuilderTool}
@@ -1422,3 +1509,65 @@ export default function App() {
     </div>
   );
 }
+
+function getNormalizedRoute(): { isGame: boolean; presetId?: string } {
+  if (typeof window === 'undefined') {
+    return { isGame: false };
+  }
+  const path = window.location.pathname.replace(/\/+$/, '') || '/';
+  const params = new URLSearchParams(window.location.search);
+  const rawPreset = params.get('preset') ?? undefined;
+  return {
+    isGame: path === '/game',
+    presetId: rawPreset,
+  };
+}
+
+export default function App() {
+  const [route, setRoute] = useState<{ isGame: boolean; presetId?: string }>(() =>
+    getNormalizedRoute(),
+  );
+  const [loadedScene, setLoadedScene] = useState<{
+    key: number;
+    data: ImportedSceneData;
+  } | null>(null);
+
+  useEffect(() => {
+    const handlePopState = () => setRoute(getNormalizedRoute());
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const navigate = useCallback((url: string) => {
+    window.history.pushState(null, '', url);
+    setRoute(getNormalizedRoute());
+  }, []);
+
+  if (route.isGame) {
+    return (
+      <SimulatorApp
+        key={loadedScene ? `loaded-${loadedScene.key}` : (route.presetId ?? 'default')}
+        initialPresetId={route.presetId}
+        initialSceneData={loadedScene?.data}
+        onOpenMenu={() => {
+          setLoadedScene(null);
+          navigate('/');
+        }}
+      />
+    );
+  }
+
+  return (
+    <MainMenuPage
+      onLaunchGame={() => {
+        setLoadedScene(null);
+        navigate('/game');
+      }}
+      onLoadGame={(scene) => {
+        setLoadedScene({ key: Date.now(), data: scene });
+        navigate('/game');
+      }}
+    />
+  );
+}
+

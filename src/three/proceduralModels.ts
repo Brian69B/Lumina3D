@@ -4480,30 +4480,49 @@ export function createStreetTargetGroup(
         metalness: 0.1,
       });
 
+      const roadCurbMat = getSharedStdMat('road:curb', { color: 0x475569, roughness: 0.78, metalness: 0.06 });
+
       // Front pump forecourt asphalt deck (flush at y = 0.015 with street road & connector)
       const forecourtAsphalt = new THREE.Mesh(getSharedBoxGeo(11.4, 0.02, 4.8), asphaltMat);
       forecourtAsphalt.position.set(0, 0.005, 1.5);
       forecourtAsphalt.receiveShadow = true;
       bodyGroup.add(forecourtAsphalt);
 
-      // Raised concrete pedestrian walkways flanking both sides of the asphalt forecourt (y = 0.12 flush with street sidewalks)
-      for (const sideX of [-5.01, 5.01]) {
-        const sideWalkway = new THREE.Mesh(getSharedBoxGeo(1.38, 0.12, 4.8), curbMat);
-        sideWalkway.position.set(sideX, 0.06, 1.5);
-        sideWalkway.castShadow = true;
-        sideWalkway.receiveShadow = true;
-        bodyGroup.add(sideWalkway);
+      // Thin perimeter curbs flanking both sides of the asphalt forecourt (matches road & driveway curbs)
+      for (const sideX of [-5.56, 5.56]) {
+        const sideCurb = new THREE.Mesh(getSharedBoxGeo(0.28, 0.122, 4.8), roadCurbMat);
+        sideCurb.position.set(sideX, 0.061, 1.5);
+        sideCurb.castShadow = true;
+        sideCurb.receiveShadow = true;
+        sideCurb.userData.gasStationSide = sideX < 0 ? -1 : 1;
+        bodyGroup.add(sideCurb);
       }
 
-      // Asphalt drive-through bay stripes around pump lanes
-      for (const laneX of [-4.05, 0, 4.05]) {
-        for (const dashZ of [0.15, 1.35, 2.55]) {
-          const dash = new THREE.Mesh(getSharedBoxGeo(0.12, 0.006, 0.65), stripeMat);
+      // Asphalt drive-through entry aisle markings between 3x2 pump columns
+      for (const laneX of [-1.32, 1.32]) {
+        for (const dashZ of [0.85, 1.85]) {
+          const dash = new THREE.Mesh(getSharedBoxGeo(0.11, 0.006, 0.55), stripeMat);
           dash.position.set(laneX, 0.017, dashZ);
           dash.receiveShadow = true;
           bodyGroup.add(dash);
         }
       }
+
+      // Fallback tiled pedestrian sidewalk along +X side of forecourt (replaced seamlessly by world-UV mesh when road connectors build)
+      const sideWalkMat = getSharedRoadSurfaceMat('path-sidewalk', maxAnisotropy, 0.86, 0.02);
+      const sideWalkPad = new THREE.Mesh(getSharedBoxGeo(0.92, 0.12, 4.8), sideWalkMat);
+      sideWalkPad.position.set(4.98, 0.06, 1.5);
+      sideWalkPad.castShadow = true;
+      sideWalkPad.receiveShadow = true;
+      sideWalkPad.userData.isGasSidewalkFallback = true;
+      bodyGroup.add(sideWalkPad);
+
+      const sideWalkInnerCurb = new THREE.Mesh(getSharedBoxGeo(0.12, 0.122, 4.8), roadCurbMat);
+      sideWalkInnerCurb.position.set(4.46, 0.061, 1.5);
+      sideWalkInnerCurb.castShadow = true;
+      sideWalkInnerCurb.receiveShadow = true;
+      sideWalkInnerCurb.userData.isGasSidewalkFallback = true;
+      bodyGroup.add(sideWalkInnerCurb);
 
       // Rear convenience shop raised sidewalk plinth (z: -3.9 .. -0.9)
       const shopPad = new THREE.Mesh(getSharedBoxGeo(11.4, 0.18, 3.0), padMat);
@@ -4541,7 +4560,7 @@ export function createStreetTargetGroup(
         hasStep: true,
       });
 
-      // Illuminated cantilevered pump canopy over asphalt forecourt
+      // Illuminated cantilevered pump canopy over 3x2 pump forecourt
       const canopyRoof = new THREE.Mesh(getSharedBoxGeo(10.2, 0.42, 4.0), canopyMat);
       canopyRoof.position.set(0, 4.46, 1.35);
       canopyRoof.castShadow = true;
@@ -4551,56 +4570,60 @@ export function createStreetTargetGroup(
       canopyStripe.position.set(0, 4.81, 1.35);
       bodyGroup.add(canopyStripe);
 
-      for (const px of [-2.6, 2.6]) {
-        const lightPanel = new THREE.Mesh(getSharedBoxGeo(3.6, 0.06, 0.55), canopyLightMat);
-        lightPanel.position.set(px, 4.24, 1.35);
-        bodyGroup.add(lightPanel);
+      for (const px of [-2.65, 0, 2.65]) {
+        for (const pz of [0.05, 2.65]) {
+          const lightPanel = new THREE.Mesh(getSharedBoxGeo(1.75, 0.06, 0.42), canopyLightMat);
+          lightPanel.position.set(px, 4.24, pz);
+          bodyGroup.add(lightPanel);
 
-        // Raised concrete pump island curb resting directly on the asphalt floor
-        const islandCurb = new THREE.Mesh(getSharedBoxGeo(1.6, 0.14, 1.15), curbMat);
-        islandCurb.position.set(px, 0.085, 1.35);
-        islandCurb.castShadow = true;
-        islandCurb.receiveShadow = true;
-        bodyGroup.add(islandCurb);
+          // Raised concrete pump island curb resting directly on the asphalt floor
+          const islandCurb = new THREE.Mesh(getSharedBoxGeo(0.84, 0.14, 0.76), curbMat);
+          islandCurb.position.set(px, 0.085, pz);
+          islandCurb.castShadow = true;
+          islandCurb.receiveShadow = true;
+          bodyGroup.add(islandCurb);
 
-        // Canopy steel column rising through island from asphalt floor
-        const pillar = new THREE.Mesh(getSharedBoxGeo(0.36, 4.26, 0.36), steelMat);
-        pillar.position.set(px, 2.145, 1.35);
-        pillar.castShadow = true;
-        bodyGroup.add(pillar);
+          // Canopy steel column rising through island from asphalt floor
+          const pillarX = px + (px < 0 ? -0.22 : 0.22);
+          const pillar = new THREE.Mesh(getSharedBoxGeo(0.22, 4.26, 0.22), steelMat);
+          pillar.position.set(pillarX, 2.145, pz);
+          pillar.castShadow = true;
+          bodyGroup.add(pillar);
 
-        // Dual fuel dispenser pump
-        const pumpX = px + (px < 0 ? 0.48 : -0.48);
-        const pump = new THREE.Mesh(getSharedBoxGeo(0.95, 1.62, 0.54), canopyMat);
-        pump.position.set(pumpX, 0.96, 1.35);
-        pump.castShadow = true;
-        bodyGroup.add(pump);
+          // Dual fuel dispenser pump
+          const pumpX = px + (px < 0 ? 0.16 : -0.16);
+          const pump = new THREE.Mesh(getSharedBoxGeo(0.46, 1.52, 0.42), canopyMat);
+          pump.position.set(pumpX, 0.91, pz);
+          pump.castShadow = true;
+          bodyGroup.add(pump);
 
-        const pumpHeader = new THREE.Mesh(getSharedBoxGeo(0.97, 0.22, 0.56), fasciaMat);
-        pumpHeader.position.set(pumpX, 1.72, 1.35);
-        bodyGroup.add(pumpHeader);
+          const pumpHeader = new THREE.Mesh(getSharedBoxGeo(0.48, 0.2, 0.44), fasciaMat);
+          pumpHeader.position.set(pumpX, 1.64, pz);
+          bodyGroup.add(pumpHeader);
 
-        const pumpScreen = new THREE.Mesh(getSharedBoxGeo(0.76, 0.56, 0.58), steelMat);
-        pumpScreen.position.set(pumpX, 1.18, 1.35);
-        bodyGroup.add(pumpScreen);
+          const pumpScreen = new THREE.Mesh(getSharedBoxGeo(0.36, 0.5, 0.46), steelMat);
+          pumpScreen.position.set(pumpX, 1.12, pz);
+          bodyGroup.add(pumpScreen);
 
-        // Protective safety bollards on pump island ends
-        for (const bz of [0.92, 1.78]) {
-          const bollard = new THREE.Mesh(getSharedBoxGeo(0.14, 0.72, 0.14), safetyYellowMat);
-          bollard.position.set(px + (px < 0 ? -0.66 : 0.66), 0.51, bz);
-          bollard.castShadow = true;
-          bodyGroup.add(bollard);
+          // Protective safety bollards on pump island outer end
+          const bollardX = px + (px < 0 ? -0.34 : 0.34);
+          for (const bz of [pz - 0.23, pz + 0.23]) {
+            const bollard = new THREE.Mesh(getSharedBoxGeo(0.09, 0.62, 0.09), safetyYellowMat);
+            bollard.position.set(bollardX, 0.46, bz);
+            bollard.castShadow = true;
+            bodyGroup.add(bollard);
+          }
         }
       }
 
-      // Price pylon totem at front right corner grounded on asphalt
-      const pylon = new THREE.Mesh(getSharedBoxGeo(0.88, 3.85, 0.44), steelMat);
-      pylon.position.set(4.85, 1.94, 3.25);
+      // Price pylon totem grounded cleanly on the side sidewalk
+      const pylon = new THREE.Mesh(getSharedBoxGeo(0.72, 3.85, 0.4), steelMat);
+      pylon.position.set(4.98, 2.045, 3.25);
       pylon.castShadow = true;
       bodyGroup.add(pylon);
 
-      const pylonSign = new THREE.Mesh(getSharedBoxGeo(0.72, 1.25, 0.48), glassMat);
-      pylonSign.position.set(4.85, 2.95, 3.25);
+      const pylonSign = new THREE.Mesh(getSharedBoxGeo(0.58, 1.2, 0.44), glassMat);
+      pylonSign.position.set(4.98, 3.05, 3.25);
       bodyGroup.add(pylonSign);
     } else if (kind === 'building-library') {
       // Modern Public Library (9.2m W x 5.8m D x 7.4m H)
