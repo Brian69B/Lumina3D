@@ -1,4 +1,4 @@
-import { memo, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
   Armchair,
   Bike,
@@ -57,20 +57,26 @@ import {
 } from 'lucide-react';
 import {
   BUILDING_DEFAULT_HEIGHTS,
+  BuilderLimits,
   BuilderTool,
   CameraPresetId,
+  canPlaceBuilderItem,
   FIXTURE_MAX_X,
   FIXTURE_MAX_Z,
   formatKeyCode,
   formatMouseButton,
+  getBuilderItemRemaining,
   getRoadSidewalkPartKeys,
   InputControlsConfig,
   isBuildingKind,
+  isBuilderItemAllowed,
   isMovableKind,
+  isUiDisabled,
   LightFixture,
   PhotometricStats,
   StreetTarget,
   TargetKind,
+  UiElementId,
   ViewportSettings,
 } from '../types/lighting';
 import { getFixtureHex, kelvinToRgb, rgbToHex, SCENE_PRESETS } from '../utils/photometrics';
@@ -101,6 +107,7 @@ interface ControlDockProps {
   onRemoveAllSidewalks: () => void;
   builderTool: BuilderTool;
   builderRotationY: number;
+  builderLimits?: BuilderLimits;
   builderStaticMode: boolean;
   onToggleBuilderStaticMode: () => void;
   onSelectBuilderTool: (tool: BuilderTool) => void;
@@ -120,6 +127,7 @@ interface ControlDockProps {
   onExportPhotometricCsv: () => void;
   onExportSnapshotPng: () => void;
   onImportSceneFile: (file: File) => void;
+  disabledUi?: UiElementId[];
 }
 
 const ANGLE_QUICK_STOPS = [
@@ -621,6 +629,7 @@ export const ControlDock = memo(function ControlDock({
   onRemoveAllSidewalks,
   builderTool,
   builderRotationY,
+  builderLimits,
   builderStaticMode,
   onToggleBuilderStaticMode,
   onSelectBuilderTool,
@@ -640,12 +649,56 @@ export const ControlDock = memo(function ControlDock({
   onExportPhotometricCsv,
   onExportSnapshotPng,
   onImportSceneFile,
+  disabledUi,
 }: ControlDockProps) {
   const [activeTab, setActiveTab] = useState<DockTab>('lighting');
   const [builderFilter, setBuilderFilter] = useState<'All' | BuilderCategory>('All');
   const [buildingSubFilter, setBuildingSubFilter] = useState<BuildingSubFilter>('All');
   const [builderSearch, setBuilderSearch] = useState('');
   const dockImportRef = useRef<HTMLInputElement | null>(null);
+
+  const hideDockToggle = isUiDisabled(disabledUi, 'dockToggle');
+  const hideTabBeam = isUiDisabled(disabledUi, 'tabBeam');
+  const hideTabBuilder = isUiDisabled(disabledUi, 'tabBuilder');
+  const hideTabScene = isUiDisabled(disabledUi, 'tabScene');
+  const hideTabPresets = isUiDisabled(disabledUi, 'tabPresets');
+  const hideTabControls = isUiDisabled(disabledUi, 'tabControls');
+  const hideFixtureSwitcher = isUiDisabled(disabledUi, 'fixtureSwitcher');
+  const hideAllOverlays = isUiDisabled(disabledUi, 'overlays');
+  const hideBeamShell = hideAllOverlays || isUiDisabled(disabledUi, 'overlayBeamShell');
+  const hideLuxIsolines = hideAllOverlays || isUiDisabled(disabledUi, 'overlayLuxIsolines');
+  const hideGrid = hideAllOverlays || isUiDisabled(disabledUi, 'overlayGrid');
+  const hasVisibleOverlay = !hideBeamShell || !hideLuxIsolines || !hideGrid;
+  const hideBuilderStaticToggle = isUiDisabled(disabledUi, 'builderStaticToggle');
+  const hidePresetsList = isUiDisabled(disabledUi, 'presetsList');
+  const hideCameraViews = isUiDisabled(disabledUi, 'cameraViews');
+  const hideExportImportPanel = isUiDisabled(disabledUi, 'exportImportPanel');
+  const hideImportScene = isUiDisabled(disabledUi, 'importScene');
+
+  const visibleTabs: ReadonlyArray<{
+    id: DockTab;
+    label: string;
+    icon: typeof Sliders;
+  }> = [
+    ...(!hideTabBeam ? [{ id: 'lighting' as const, label: 'Beam', icon: Sliders }] : []),
+    ...(!hideTabBuilder ? [{ id: 'builder' as const, label: 'Builder', icon: Hammer }] : []),
+    ...(!hideTabScene ? [{ id: 'fixtures' as const, label: 'Scene', icon: Lightbulb }] : []),
+    ...(!hideTabPresets ? [{ id: 'presets' as const, label: 'Presets', icon: Camera }] : []),
+    ...(!hideTabControls ? [{ id: 'controls' as const, label: 'Controls', icon: Keyboard }] : []),
+  ];
+
+  useEffect(() => {
+    if (visibleTabs.length > 0 && !visibleTabs.some((t) => t.id === activeTab)) {
+      setActiveTab(visibleTabs[0].id);
+    }
+  }, [activeTab, visibleTabs]);
+
+  const effectiveTab: DockTab | null =
+    visibleTabs.length === 0
+      ? null
+      : visibleTabs.some((t) => t.id === activeTab)
+        ? activeTab
+        : visibleTabs[0].id;
   const lastLuxThresholdRef = useRef<number>(2.0);
   if (settings.luxThreshold > 0) {
     lastLuxThresholdRef.current = settings.luxThreshold;
@@ -658,14 +711,15 @@ export const ControlDock = memo(function ControlDock({
         (t.hiddenSidewalks?.length ?? 0) < getRoadSidewalkPartKeys(t.kind).length),
   );
 
-  const activeFixture =
+  const activeFixture: LightFixture | undefined =
     fixtures.find((f) => f.id === activeFixtureId) ?? fixtures[0];
 
   const builderAngleDeg =
     ((Math.round((builderRotationY * 180) / Math.PI) % 360) + 360) % 360;
 
-  const spreadDescription =
-    activeFixture.angleRange <= 2
+  const spreadDescription = !activeFixture
+    ? 'No streetlight selected'
+    : activeFixture.angleRange <= 2
       ? 'Straight collimated beam'
       : activeFixture.angleRange < 88
         ? `Conical beam (${activeFixture.angleRange * 2}° total)`
@@ -698,7 +752,9 @@ export const ControlDock = memo(function ControlDock({
   )
     .filter((cat) => builderFilter === 'All' || builderFilter === cat)
     .map((category) => {
-      const rawItems = BUILDER_CATALOG.filter((i) => i.category === category);
+      const rawItems = BUILDER_CATALOG.filter(
+        (i) => i.category === category && isBuilderItemAllowed(builderLimits, i.id),
+      );
       const subFiltered =
         category === 'Buildings & Scenery' &&
         buildingSubFilter !== 'All' &&
@@ -718,6 +774,8 @@ export const ControlDock = memo(function ControlDock({
     (sum, group) => sum + group.items.length,
     0,
   );
+  const canAddLight = canPlaceBuilderItem(builderLimits, 'light');
+  const lightRemaining = getBuilderItemRemaining(builderLimits, 'light');
 
   return (
     <div className="pointer-events-none fixed inset-x-0 bottom-2 z-20 flex flex-col items-center px-2.5 sm:px-3">
@@ -728,10 +786,19 @@ export const ControlDock = memo(function ControlDock({
           <span className="font-medium text-cyan-100 whitespace-nowrap">
             Placing: <strong className="text-white">{getBuilderLabel(builderTool)}</strong>
           </span>
+          {builderLimits && (() => {
+            const rem = getBuilderItemRemaining(builderLimits, builderTool);
+            if (rem === null) return null;
+            return (
+              <span className="font-mono-tabular text-xs text-amber-300 whitespace-nowrap">
+                · {rem} left
+              </span>
+            );
+          })()}
           <span className="font-mono-tabular text-xs text-cyan-300/80 whitespace-nowrap">
             {builderAngleDeg}°
           </span>
-          {builderTool !== 'light' && isMovableKind(builderTool) && (
+          {!hideBuilderStaticToggle && builderTool !== 'light' && isMovableKind(builderTool) && (
             <button
               type="button"
               onClick={onToggleBuilderStaticMode}
@@ -776,8 +843,9 @@ export const ControlDock = memo(function ControlDock({
       )}
 
       {/* Dock Handle (Quick Builder button only when controls are hidden) */}
+      {(!hideDockToggle || (collapsed && !hideTabBuilder)) && (
       <div className="pointer-events-auto mb-1 flex items-center gap-2">
-        {collapsed && (
+        {collapsed && !hideTabBuilder && (
           <button
             type="button"
             onClick={handleOpenBuilder}
@@ -793,6 +861,7 @@ export const ControlDock = memo(function ControlDock({
           </button>
         )}
 
+        {!hideDockToggle && (
         <button
           type="button"
           onClick={onToggleCollapse}
@@ -811,28 +880,23 @@ export const ControlDock = memo(function ControlDock({
             </>
           )}
         </button>
+        )}
       </div>
+      )}
 
       {/* Main Dock Panel */}
-      {!collapsed && (
+      {!collapsed && (visibleTabs.length > 0 || hasVisibleOverlay || !hideFixtureSwitcher) && (
         <section
           aria-label="Photometric lighting controls"
           className="pointer-events-auto flex max-h-[min(430px,54vh)] w-full max-w-[1080px] flex-col overflow-hidden rounded-xl border border-white/10 bg-[#0b0e17]/95 shadow-2xl"
         >
           {/* Tab Bar + Active Fixture Switcher + Overlays */}
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 px-3 py-2">
+            {visibleTabs.length > 0 && (
             <div className="dock-scroll flex max-w-full items-center gap-1 overflow-x-auto rounded-lg bg-slate-900/80 p-1">
-              {(
-                [
-                  { id: 'lighting', label: 'Beam', icon: Sliders },
-                  { id: 'builder', label: 'Builder', icon: Hammer },
-                  { id: 'fixtures', label: 'Scene', icon: Lightbulb },
-                  { id: 'presets', label: 'Presets', icon: Camera },
-                  { id: 'controls', label: 'Controls', icon: Keyboard },
-                ] as const
-              ).map((tab) => {
+              {visibleTabs.map((tab) => {
                 const Icon = tab.icon;
-                const isActive = activeTab === tab.id;
+                const isActive = effectiveTab === tab.id;
                 return (
                   <button
                     key={tab.id}
@@ -852,10 +916,13 @@ export const ControlDock = memo(function ControlDock({
                 );
               })}
             </div>
+            )}
 
             <div className="dock-scroll flex max-w-full flex-wrap items-center gap-2">
-              {fixtures.length > 1 &&
-                (activeTab === 'lighting' || activeTab === 'fixtures') &&
+              {!hideFixtureSwitcher &&
+                fixtures.length > 1 &&
+                activeFixture &&
+                (effectiveTab === 'lighting' || effectiveTab === 'fixtures') &&
                 (() => {
                   const activeIdx = Math.max(
                     0,
@@ -911,7 +978,9 @@ export const ControlDock = memo(function ControlDock({
                 })()}
 
               {/* Segmented Viewport Overlay Toggles */}
+              {hasVisibleOverlay && (
               <div className="dock-scroll flex max-w-full items-center gap-1 overflow-x-auto rounded-lg bg-slate-900/80 p-1">
+                {!hideBeamShell && (
                 <button
                   type="button"
                   aria-pressed={settings.showBeamEnvelope}
@@ -926,6 +995,8 @@ export const ControlDock = memo(function ControlDock({
                 >
                   Beam Shell
                 </button>
+                )}
+                {!hideLuxIsolines && (
                 <button
                   type="button"
                   aria-pressed={settings.showLuxHeatmap && settings.luxThreshold > 0}
@@ -950,6 +1021,8 @@ export const ControlDock = memo(function ControlDock({
                 >
                   Lux Isolines
                 </button>
+                )}
+                {!hideGrid && (
                 <button
                   type="button"
                   aria-pressed={settings.showGrid}
@@ -964,13 +1037,35 @@ export const ControlDock = memo(function ControlDock({
                 >
                   1m Grid
                 </button>
+                )}
               </div>
+              )}
             </div>
           </div>
 
           {/* Tab Content */}
+          {effectiveTab !== null && (
           <div className="dock-scroll min-h-0 flex-1 overflow-y-auto p-3">
-            {activeTab === 'lighting' && (
+            {effectiveTab === 'lighting' && !activeFixture && (
+              <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
+                <p className="text-xs text-slate-400">
+                  No streetlights in the scene.
+                </p>
+                <button
+                  type="button"
+                  disabled={!canAddLight}
+                  onClick={onAddFixture}
+                  className="flex min-h-[38px] items-center gap-1.5 rounded-md bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-40 whitespace-nowrap shrink-0"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>
+                    Add Light{lightRemaining !== null ? ` (${lightRemaining})` : ''}
+                  </span>
+                </button>
+              </div>
+            )}
+
+            {effectiveTab === 'lighting' && activeFixture && (
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:divide-x lg:divide-slate-800/75">
                 {/* Column 1: Geometry & Aim */}
                 <div className="flex flex-col gap-2.5 lg:col-span-4 lg:pr-1">
@@ -1453,7 +1548,7 @@ export const ControlDock = memo(function ControlDock({
               </div>
             )}
 
-            {activeTab === 'builder' && (
+            {effectiveTab === 'builder' && (
               <div className="space-y-3">
                 {/* Search + Category Filters + Tool Actions */}
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2.5">
@@ -1525,6 +1620,7 @@ export const ControlDock = memo(function ControlDock({
                       <MousePointer2 className="h-3.5 w-3.5" />
                       <span>Select</span>
                     </button>
+                    {!hideBuilderStaticToggle && (
                     <button
                       type="button"
                       onClick={onToggleBuilderStaticMode}
@@ -1543,6 +1639,7 @@ export const ControlDock = memo(function ControlDock({
                       )}
                       <span>{builderStaticMode ? 'Static' : 'Moving'}</span>
                     </button>
+                    )}
                     <button
                       type="button"
                       onClick={onRotateBuilderTool}
@@ -1578,19 +1675,25 @@ export const ControlDock = memo(function ControlDock({
                 {totalBuilderMatches === 0 ? (
                   <div className="flex flex-col items-center justify-center gap-2 py-8 text-center">
                     <p className="text-xs text-slate-400">
-                      No builder items match &ldquo;{builderSearch.trim()}&rdquo;
+                      {builderSearch.trim()
+                        ? <>No builder items match &ldquo;{builderSearch.trim()}&rdquo;</>
+                        : builderLimits
+                          ? 'No builder items are allowed in this category for this map.'
+                          : 'No builder items available.'}
                     </p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setBuilderSearch('');
-                        setBuilderFilter('All');
-                        setBuildingSubFilter('All');
-                      }}
-                      className="min-h-[38px] rounded-md bg-slate-800 px-3.5 py-1.5 text-xs font-medium text-cyan-200 hover:bg-slate-700"
-                    >
-                      Clear Search
-                    </button>
+                    {(builderSearch.trim() || builderFilter !== 'All' || buildingSubFilter !== 'All') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBuilderSearch('');
+                          setBuilderFilter('All');
+                          setBuildingSubFilter('All');
+                        }}
+                        className="min-h-[38px] rounded-md bg-slate-800 px-3.5 py-1.5 text-xs font-medium text-cyan-200 hover:bg-slate-700"
+                      >
+                        Clear Filters
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-3">
@@ -1637,12 +1740,19 @@ export const ControlDock = memo(function ControlDock({
                             {items.map((item) => {
                               const Icon = item.icon;
                               const isArmed = builderTool === item.id;
+                              const remaining = getBuilderItemRemaining(builderLimits, item.id);
+                              const isDepleted = remaining === 0;
                               return (
                                 <button
                                   key={item.id}
                                   type="button"
-                                  draggable
+                                  disabled={isDepleted}
+                                  draggable={!isDepleted}
                                   onDragStart={(e) => {
+                                    if (isDepleted) {
+                                      e.preventDefault();
+                                      return;
+                                    }
                                     e.dataTransfer.setData(
                                       'application/x-luminastreet-builder',
                                       item.id,
@@ -1652,35 +1762,54 @@ export const ControlDock = memo(function ControlDock({
                                     onDragStartBuilderTool?.(item.id);
                                   }}
                                   onDragEnd={() => onDragEndBuilderTool?.()}
-                                  onClick={() =>
-                                    onSelectBuilderTool(isArmed ? null : item.id)
-                                  }
-                                  className={`flex min-h-[54px] items-start gap-2.5 rounded-lg border p-2.5 text-left transition-colors cursor-grab active:cursor-grabbing ${
-                                    isArmed
-                                      ? 'border-cyan-400 bg-cyan-500/15 text-white'
-                                      : 'border-slate-800/70 bg-slate-900/55 text-slate-200 hover:border-slate-700 hover:bg-slate-900'
+                                  onClick={() => {
+                                    if (isDepleted) return;
+                                    onSelectBuilderTool(isArmed ? null : item.id);
+                                  }}
+                                  className={`flex min-h-[54px] items-start gap-2.5 rounded-lg border p-2.5 text-left transition-colors ${
+                                    isDepleted
+                                      ? 'border-slate-800/50 bg-slate-900/30 text-slate-500 opacity-55 cursor-not-allowed'
+                                      : isArmed
+                                        ? 'border-cyan-400 bg-cyan-500/15 text-white cursor-grab active:cursor-grabbing'
+                                        : 'border-slate-800/70 bg-slate-900/55 text-slate-200 hover:border-slate-700 hover:bg-slate-900 cursor-grab active:cursor-grabbing'
                                   }`}
-                                  title={`Drag onto 3D street or click to place ${item.label}`}
+                                  title={
+                                    isDepleted
+                                      ? `No ${item.label} placements remaining`
+                                      : `Drag onto 3D street or click to place ${item.label}`
+                                  }
                                 >
                                   <Icon
                                     className={`mt-0.5 h-4 w-4 shrink-0 ${
-                                      isArmed
-                                        ? 'text-cyan-300'
-                                        : item.id === 'light'
-                                          ? 'text-amber-400'
-                                          : item.id === 'traffic-light'
-                                            ? 'text-emerald-400'
-                                            : 'text-slate-400'
+                                      isDepleted
+                                        ? 'text-slate-600'
+                                        : isArmed
+                                          ? 'text-cyan-300'
+                                          : item.id === 'light'
+                                            ? 'text-amber-400'
+                                            : item.id === 'traffic-light'
+                                              ? 'text-emerald-400'
+                                              : 'text-slate-400'
                                     }`}
                                   />
                                   <div className="min-w-0">
                                     <div className="text-xs font-semibold truncate">
                                       {item.label}
                                     </div>
-                                    <div className="text-[11px] text-slate-400 truncate">
-                                      {item.id === 'light'
-                                        ? `${fixtures.length} placed`
-                                        : item.detail}
+                                    <div
+                                      className={`text-[11px] truncate ${
+                                        remaining !== null
+                                          ? isDepleted
+                                            ? 'font-mono-tabular text-rose-400/80'
+                                            : 'font-mono-tabular text-amber-300/90'
+                                          : 'text-slate-400'
+                                      }`}
+                                    >
+                                      {remaining !== null
+                                        ? `${remaining} left`
+                                        : item.id === 'light'
+                                          ? `${fixtures.length} placed`
+                                          : item.detail}
                                     </div>
                                   </div>
                                 </button>
@@ -1694,7 +1823,7 @@ export const ControlDock = memo(function ControlDock({
               </div>
             )}
 
-            {activeTab === 'fixtures' && (
+            {effectiveTab === 'fixtures' && (
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2 md:divide-x md:divide-slate-800/75">
                 {/* Light Fixtures Column */}
                 <div className="flex flex-col gap-2 md:pr-1">
@@ -1705,26 +1834,30 @@ export const ControlDock = memo(function ControlDock({
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => onDuplicateFixture(activeFixture.id)}
-                        className="flex min-h-[36px] items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
+                        disabled={!activeFixture || !canAddLight}
+                        onClick={() => activeFixture && onDuplicateFixture(activeFixture.id)}
+                        className="flex min-h-[36px] items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-35 whitespace-nowrap shrink-0"
                       >
                         <Copy className="h-3.5 w-3.5" />
                         <span>Duplicate</span>
                       </button>
                       <button
                         type="button"
+                        disabled={!canAddLight}
                         onClick={onAddFixture}
-                        className="flex min-h-[36px] items-center gap-1.5 rounded-md bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400 whitespace-nowrap shrink-0"
+                        className="flex min-h-[36px] items-center gap-1.5 rounded-md bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-35 whitespace-nowrap shrink-0"
                       >
                         <Plus className="h-3.5 w-3.5" />
-                        <span>Add Light</span>
+                        <span>
+                          Add Light{lightRemaining !== null ? ` (${lightRemaining})` : ''}
+                        </span>
                       </button>
                     </div>
                   </div>
 
                   <div className="dock-scroll divide-y divide-slate-800/50 max-h-56 overflow-y-auto pr-1">
                     {fixtures.map((f) => {
-                      const isSel = f.id === activeFixture.id;
+                      const isSel = activeFixture ? f.id === activeFixture.id : false;
                       return (
                         <div
                           key={f.id}
@@ -1776,9 +1909,8 @@ export const ControlDock = memo(function ControlDock({
                             <button
                               type="button"
                               aria-label="Remove light"
-                              disabled={fixtures.length <= 1}
                               onClick={() => onRemoveFixture(f.id)}
-                              className="flex h-9 w-9 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-rose-400 disabled:opacity-30"
+                              className="flex h-9 w-9 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-rose-400"
                             >
                               <Trash2 className="h-4 w-4" />
                             </button>
@@ -1786,6 +1918,11 @@ export const ControlDock = memo(function ControlDock({
                         </div>
                       );
                     })}
+                    {fixtures.length === 0 && (
+                      <div className="py-6 text-center text-xs text-slate-500">
+                        No streetlights placed. Click Add Light to place one.
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1796,18 +1933,24 @@ export const ControlDock = memo(function ControlDock({
                       Scene Objects ({targets.length})
                     </span>
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {(['pedestrian', 'sedan', 'traffic-light', 'building-small'] as TargetKind[]).map(
-                        (kind) => (
-                          <button
-                            key={kind}
-                            type="button"
-                            onClick={() => onAddTarget(kind)}
-                            className="min-h-[36px] rounded-md bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
-                          >
-                            + {kind === 'building-small' ? 'Building' : kind === 'pedestrian' ? 'Person' : kind === 'sedan' ? 'Sedan' : 'Signal'}
-                          </button>
-                        ),
-                      )}
+                      {(['pedestrian', 'sedan', 'traffic-light', 'building-small'] as TargetKind[])
+                        .filter((kind) => isBuilderItemAllowed(builderLimits, kind))
+                        .map((kind) => {
+                          const rem = getBuilderItemRemaining(builderLimits, kind);
+                          const disabled = rem === 0;
+                          return (
+                            <button
+                              key={kind}
+                              type="button"
+                              disabled={disabled}
+                              onClick={() => onAddTarget(kind)}
+                              className="min-h-[36px] rounded-md bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-35 whitespace-nowrap shrink-0"
+                            >
+                              + {kind === 'building-small' ? 'Building' : kind === 'pedestrian' ? 'Person' : kind === 'sedan' ? 'Sedan' : 'Signal'}
+                              {rem !== null ? ` (${rem})` : ''}
+                            </button>
+                          );
+                        })}
                       <button
                         type="button"
                         onClick={() => setActiveTab('builder')}
@@ -1906,9 +2049,10 @@ export const ControlDock = memo(function ControlDock({
               </div>
             )}
 
-            {activeTab === 'presets' && (
+            {effectiveTab === 'presets' && (
               <div className="space-y-3">
                 {/* Lighting Presets */}
+                {!hidePresetsList && (
                 <div className="space-y-1.5">
                   <div className="text-xs font-semibold text-slate-200">
                     Street Presets
@@ -1938,10 +2082,21 @@ export const ControlDock = memo(function ControlDock({
                     })}
                   </div>
                 </div>
+                )}
 
                 {/* Camera Views & File Export */}
-                <div className="grid grid-cols-1 gap-4 border-t border-slate-800/80 pt-3 lg:grid-cols-12 lg:divide-x lg:divide-slate-800/75">
-                  <div className="flex flex-col gap-2.5 lg:col-span-6 lg:pr-1">
+                {(!hideCameraViews || !hideExportImportPanel) && (
+                <div
+                  className={`grid grid-cols-1 gap-4 ${
+                    !hidePresetsList ? 'border-t border-slate-800/80 pt-3' : ''
+                  } ${
+                    !hideCameraViews && !hideExportImportPanel
+                      ? 'lg:grid-cols-12 lg:divide-x lg:divide-slate-800/75'
+                      : ''
+                  }`}
+                >
+                  {!hideCameraViews && (
+                  <div className={`flex flex-col gap-2.5 ${!hideExportImportPanel ? 'lg:col-span-6 lg:pr-1' : ''}`}>
                     <div className="text-xs font-semibold text-slate-200">
                       Camera Views
                     </div>
@@ -1969,13 +2124,21 @@ export const ControlDock = memo(function ControlDock({
                       {formatMouseButton(controlsConfig.panMouseButton)} pan · Scroll zoom
                     </p>
                   </div>
+                  )}
 
                   {/* Export / Import Scene Files */}
-                  <div className="flex flex-col gap-2.5 border-t border-slate-800/75 pt-3 lg:col-span-6 lg:border-t-0 lg:pt-0 lg:pl-4">
+                  {!hideExportImportPanel && (
+                  <div
+                    className={`flex flex-col gap-2.5 ${
+                      !hideCameraViews
+                        ? 'border-t border-slate-800/75 pt-3 lg:col-span-6 lg:border-t-0 lg:pt-0 lg:pl-4'
+                        : ''
+                    }`}
+                  >
                     <div className="flex items-center gap-2">
                       <Download className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
                       <span className="text-xs font-semibold text-slate-200">
-                        Export &amp; Import Scene
+                        Export{!hideImportScene ? ' & Import' : ''} Scene
                       </span>
                     </div>
                     <div className="grid grid-cols-2 gap-2">
@@ -2014,6 +2177,7 @@ export const ControlDock = memo(function ControlDock({
                         <Camera className="h-4 w-4 text-cyan-400" />
                         <span>Snapshot (.png)</span>
                       </button>
+                      {!hideImportScene && (
                       <button
                         type="button"
                         onClick={() => dockImportRef.current?.click()}
@@ -2022,13 +2186,16 @@ export const ControlDock = memo(function ControlDock({
                         <Upload className="h-4 w-4 text-slate-300" />
                         <span>Import (.json)</span>
                       </button>
+                      )}
                     </div>
                   </div>
+                  )}
                 </div>
+                )}
               </div>
             )}
 
-            {activeTab === 'controls' && (
+            {effectiveTab === 'controls' && (
               <ControlsTabPanel
                 controlsConfig={controlsConfig}
                 onUpdateControlsConfig={onUpdateControlsConfig}
@@ -2036,6 +2203,7 @@ export const ControlDock = memo(function ControlDock({
               />
             )}
           </div>
+          )}
         </section>
       )}
     </div>

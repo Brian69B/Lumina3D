@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { ArrowRight, Play, Rotate3D, Upload, X } from 'lucide-react';
+import { ArrowRight, ExternalLink, Play, Rotate3D, Trophy, Upload, X } from 'lucide-react';
 import { parseImportedSceneJson } from '../utils/sceneExport';
 import { StreetPanoramaCanvas } from './StreetPanoramaCanvas';
 
@@ -8,9 +8,16 @@ export type ImportedSceneData = ReturnType<typeof parseImportedSceneJson>;
 interface MainMenuPageProps {
   onLaunchGame: () => void;
   onLoadGame: (scene: ImportedSceneData) => void;
+  onOpenChallenges: () => void;
+  onOpenDev: () => void;
 }
 
-export function MainMenuPage({ onLaunchGame, onLoadGame }: MainMenuPageProps) {
+export function MainMenuPage({
+  onLaunchGame,
+  onLoadGame,
+  onOpenChallenges,
+  onOpenDev,
+}: MainMenuPageProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -120,6 +127,28 @@ export function MainMenuPage({ onLaunchGame, onLoadGame }: MainMenuPageProps) {
               <ArrowRight className="h-4 w-4" />
             </button>
 
+            <button
+              type="button"
+              onClick={onOpenChallenges}
+              className="flex min-h-[50px] w-full max-w-xs items-center justify-between gap-4 rounded-md bg-amber-500 px-5 py-3 text-sm font-semibold text-slate-950 shadow-lg shadow-amber-950/30 transition-colors hover:bg-amber-400 active:bg-amber-600 cursor-pointer whitespace-nowrap"
+            >
+              <span className="flex items-center gap-2.5">
+                <Trophy className="h-4 w-4" />
+                <span>Challenges</span>
+              </span>
+              <ArrowRight className="h-4 w-4" />
+            </button>
+
+            <a
+              href="https://sites.google.com/view/bioglowlightpollution/home"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex min-h-[50px] w-full max-w-xs items-center justify-between gap-4 rounded-md bg-amber-500 px-5 py-3 text-sm font-semibold text-slate-950 shadow-lg shadow-amber-950/30 transition-colors hover:bg-amber-400 active:bg-amber-600 whitespace-nowrap"
+            >
+              <span>Take Our Survey</span>
+              <ExternalLink className="h-4 w-4 shrink-0" />
+            </a>
+
             {loadError && (
               <div
                 role="alert"
@@ -140,20 +169,19 @@ export function MainMenuPage({ onLaunchGame, onLoadGame }: MainMenuPageProps) {
         </div>
       </main>
 
-      {/* Bottom-right survey button & quiet panorama cue */}
+      {/* Bottom-right developer button & quiet panorama cue */}
       <div className="pointer-events-none absolute right-5 bottom-5 z-10 flex flex-col items-end gap-2 sm:right-10 sm:bottom-6">
         <div className="hidden items-center gap-2 text-xs text-slate-300/85 sm:flex">
           <Rotate3D className="h-4 w-4 text-amber-400" />
           <span>Drag to orbit 360°</span>
         </div>
-        <a
-          href="https://sites.google.com/view/bioglowlightpollution/home"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="pointer-events-auto inline-flex min-h-[34px] items-center gap-1.5 rounded-md bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 shadow-md shadow-amber-950/30 transition-colors hover:bg-amber-400 active:bg-amber-600 whitespace-nowrap shrink-0"
+        <button
+          type="button"
+          onClick={onOpenDev}
+          className="pointer-events-auto inline-flex min-h-[34px] items-center gap-1.5 rounded-md bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 shadow-md shadow-amber-950/30 transition-colors hover:bg-amber-400 active:bg-amber-600 whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <span>Take Our Survey</span>
-        </a>
+          <span>Developer</span>
+        </button>
       </div>
     </div>
   );

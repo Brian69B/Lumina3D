@@ -12,7 +12,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { ChallengesPage } from './components/ChallengesPage';
 import { ControlDock } from './components/ControlDock';
+import { DevDocsPage } from './components/DevDocsPage';
 import { MainMenuPage, type ImportedSceneData } from './components/MainMenuPage';
 import { TopTelemetryBar } from './components/TopTelemetryBar';
 import { TouchMoveControls } from './components/TouchMoveControls';
@@ -20,19 +22,24 @@ import { StreetSimulatorScene } from './three/StreetSimulatorScene';
 import {
   BUILDING_DEFAULT_DIMENSIONS,
   BUILDING_DEFAULT_HEIGHTS,
+  BuilderItemId,
+  BuilderLimits,
   BuilderTool,
   CameraPresetId,
+  canPlaceBuilderItem,
   DEFAULT_INPUT_CONTROLS,
   FIXTURE_MAX_X,
   FIXTURE_MAX_Z,
   formatKeyCode,
   getAmbientModeFromTimeOfDay,
+  getBuilderItemRemaining,
   getRoadSidewalkPartKeys,
   getTimeOfDayFromAmbientMode,
   InputControlsConfig,
   isBuildingKind,
   isMovableKind,
   isRoadOrPathKind,
+  isUiDisabled,
   isVehicleKind,
   LightFixture,
   MAP_HALF_X,
@@ -44,6 +51,8 @@ import {
   SelectedSidewalkInfo,
   StreetTarget,
   TargetKind,
+  UiElementId,
+  VALID_BUILDER_TOOLS,
   ViewportSettings,
 } from './types/lighting';
 import {
@@ -127,61 +136,9 @@ const PEDESTRIAN_JACKET_PALETTE = [
   '#059669',
 ];
 
-const VALID_DROP_TOOLS: ReadonlySet<string> = new Set([
-  'bike',
-  'motorcycle',
-  'sedan',
-  'van',
-  'truck',
-  'bus',
-  'pedestrian',
-  'bollard',
-  'traffic-light',
-  'crate',
-  'building-kiosk',
-  'building-small',
-  'building-tall',
-  'building-highrise',
-  'building-rowhouse',
-  'building-commercial',
-  'building-warehouse',
-  'building-civic',
-  'building-apartments',
-  'building-skyscraper',
-  'building-hospital',
-  'building-fire-station',
-  'building-school',
-  'building-hotel',
-  'building-theater',
-  'building-bank',
-  'building-office',
-  'building-garage',
-  'building-cafe',
-  'building-gas-station',
-  'building-library',
-  'building-townhouse',
-  'building-curtain-tower',
-  'building-supertall',
-  'building-mixed-use',
-  'tree',
-  'hedge',
-  'bench',
-  'road-2lane',
-  'road-intersection',
-  'road-t-junction',
-  'road-turn-90',
-  'road-curve-45',
-  'road-crosswalk',
-  'road-roundabout',
-  'road-culdesac',
-  'road-deadend',
-  'path-sidewalk',
-  'path-bike',
-  'path-cobble',
-  'path-gravel',
-  'parking-lot',
-  'light',
-]);
+function cloneBuilderLimits(limits?: BuilderLimits): BuilderLimits | undefined {
+  return limits ? { ...limits } : undefined;
+}
 
 function clonePresetData(presetId: string) {
   const preset = SCENE_PRESETS.find((p) => p.id === presetId) ?? SCENE_PRESETS[0];
@@ -224,7 +181,7 @@ function SimulatorApp({
     })),
   );
   const [activeFixtureId, setActiveFixtureId] = useState<string>(
-    (initialSceneData?.fixtures ?? startData.fixtures)[0].id,
+    (initialSceneData?.fixtures ?? startData.fixtures)[0]?.id ?? '',
   );
   const [selectedTargetId, setSelectedTargetId] = useState<string | null>(null);
   const [selectedSidewalk, setSelectedSidewalk] = useState<SelectedSidewalkInfo | null>(null);
@@ -236,6 +193,17 @@ function SimulatorApp({
   const [builderTool, setBuilderTool] = useState<BuilderTool>(null);
   const [builderRotationY, setBuilderRotationY] = useState<number>(0);
   const [builderStaticMode, setBuilderStaticMode] = useState<boolean>(false);
+  const [builderLimits, setBuilderLimits] = useState<BuilderLimits | undefined>(() =>
+    cloneBuilderLimits(initialSceneData?.builderLimits),
+  );
+  const builderLimitsRef = useRef<BuilderLimits | undefined>(builderLimits);
+  builderLimitsRef.current = builderLimits;
+  const [disabledUi, setDisabledUi] = useState<UiElementId[] | undefined>(() =>
+    initialSceneData?.disabledUi ? [...initialSceneData.disabledUi] : undefined,
+  );
+  const disabledUiRef = useRef<UiElementId[] | undefined>(disabledUi);
+  disabledUiRef.current = disabledUi;
+  const playerPlacedIdsRef = useRef<Map<string, BuilderItemId>>(new Map());
   const [contextLost, setContextLost] = useState<boolean>(false);
   const [touchDetected, setTouchDetected] = useState<boolean>(false);
   const [touchDismissed, setTouchDismissed] = useState<boolean>(false);
@@ -391,6 +359,38 @@ function SimulatorApp({
     setBuilderTool(null);
   }, []);
 
+  const consumeBuilderItem = useCallback((itemId: BuilderItemId, placedId: string): boolean => {
+    const cur = builderLimitsRef.current;
+    if (!cur) return true;
+    if (!canPlaceBuilderItem(cur, itemId)) return false;
+    playerPlacedIdsRef.current.set(placedId, itemId);
+    const remaining = getBuilderItemRemaining(cur, itemId);
+    if (remaining !== null) {
+      const nextRemaining = Math.max(0, remaining - 1);
+      const nextLimits: BuilderLimits = { ...cur, [itemId]: nextRemaining };
+      builderLimitsRef.current = nextLimits;
+      setBuilderLimits(nextLimits);
+      if (nextRemaining === 0) {
+        setBuilderTool((active) => (active === itemId ? null : active));
+      }
+    }
+    return true;
+  }, []);
+
+  const refundPlacedItem = useCallback((placedId: string) => {
+    const itemId = playerPlacedIdsRef.current.get(placedId);
+    if (!itemId) return;
+    playerPlacedIdsRef.current.delete(placedId);
+    const cur = builderLimitsRef.current;
+    if (!cur) return;
+    if (!Object.prototype.hasOwnProperty.call(cur, itemId)) return;
+    const val = cur[itemId];
+    if (val === null || val === undefined) return;
+    const nextLimits: BuilderLimits = { ...cur, [itemId]: Math.max(0, val) + 1 };
+    builderLimitsRef.current = nextLimits;
+    setBuilderLimits(nextLimits);
+  }, []);
+
   const handlePlaceBuilderItem = useCallback(
     (
       tool: Exclude<BuilderTool, null>,
@@ -398,6 +398,8 @@ function SimulatorApp({
       rotationY: number,
     ) => {
       if (tool === 'light') {
+        const newLightId = `fix-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+        if (!consumeBuilderItem('light', newLightId)) return;
         const rawDeg = Math.round((rotationY * 180) / Math.PI) % 360;
         const normalizedDeg =
           rawDeg > 180 ? rawDeg - 360 : rawDeg <= -180 ? rawDeg + 360 : rawDeg;
@@ -405,7 +407,7 @@ function SimulatorApp({
         setFixtures((prev) => {
           const idx = prev.length + 1;
           const newFixture: LightFixture = {
-            id: `fix-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            id: newLightId,
             name: `Pole ${idx}`,
             enabled: true,
             position: {
@@ -428,6 +430,9 @@ function SimulatorApp({
         return;
       }
 
+      const newId = `tgt-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+      if (!consumeBuilderItem(tool, newId)) return;
+
       const motion = builderStaticMode
         ? undefined
         : tool === 'pedestrian'
@@ -448,7 +453,6 @@ function SimulatorApp({
         x: clamp(pos.x, -MAP_HALF_X, MAP_HALF_X),
         z: clamp(pos.z, -MAP_HALF_Z, MAP_HALF_Z),
       };
-      const newId = `tgt-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
       setTargets((prev) => {
         const crossingPath =
           tool === 'pedestrian' && motion === 'walk'
@@ -483,7 +487,7 @@ function SimulatorApp({
       setSelectedTargetId(newId);
       setSelectedSidewalk(null);
     },
-    [builderStaticMode],
+    [builderStaticMode, consumeBuilderItem],
   );
 
   const handleAdjustTargetDimension = useCallback(
@@ -551,11 +555,12 @@ function SimulatorApp({
 
   const handleRemoveTarget = useCallback(
     (id: string) => {
+      refundPlacedItem(id);
       setTargets((prev) => prev.filter((t) => t.id !== id));
       if (selectedTargetId === id) setSelectedTargetId(null);
       setSelectedSidewalk((cur) => (cur?.targetId === id ? null : cur));
     },
-    [selectedTargetId],
+    [refundPlacedItem, selectedTargetId],
   );
 
   const handleRemoveSelectedSidewalk = useCallback((info: SelectedSidewalkInfo) => {
@@ -642,11 +647,11 @@ function SimulatorApp({
 
   const handleRemoveFixture = useCallback(
     (id: string) => {
+      refundPlacedItem(id);
       setFixtures((prev) => {
-        if (prev.length <= 1) return prev;
         const filtered = prev.filter((f) => f.id !== id);
-        if (activeFixtureId === id && filtered[0]) {
-          setActiveFixtureId(filtered[0].id);
+        if (activeFixtureId === id) {
+          setActiveFixtureId(filtered[0]?.id ?? '');
         }
         return filtered;
       });
@@ -654,7 +659,7 @@ function SimulatorApp({
         setCanvasSelectedFixtureId(null);
       }
     },
-    [activeFixtureId, canvasSelectedFixtureId],
+    [activeFixtureId, canvasSelectedFixtureId, refundPlacedItem],
   );
 
   const handleRotateSelected = useCallback(
@@ -785,6 +790,12 @@ function SimulatorApp({
       if (document.querySelector('[data-keybind-capture="true"]')) return;
 
       if (e.code === controlsConfig.keybinds.toggleDock) {
+        if (
+          isUiDisabled(disabledUiRef.current, 'dock') ||
+          isUiDisabled(disabledUiRef.current, 'dockToggle')
+        ) {
+          return;
+        }
         e.preventDefault();
         setDockCollapsed((c) => !c);
         return;
@@ -911,6 +922,8 @@ function SimulatorApp({
   );
 
   const handleAddFixture = useCallback(() => {
+    const newId = `fix-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    if (!consumeBuilderItem('light', newId)) return;
     setFixtures((prev) => {
       const idx = prev.length + 1;
       const offsetX =
@@ -925,7 +938,7 @@ function SimulatorApp({
       const zMag = 3.2 + (laneRow % 3) * 16.0;
       const offsetZ = clamp(idx % 2 === 0 ? zMag : -zMag, -FIXTURE_MAX_Z, FIXTURE_MAX_Z);
       const newFixture: LightFixture = {
-        id: `fix-${Date.now()}`,
+        id: newId,
         name: `Pole ${idx}`,
         enabled: true,
         position: { x: offsetX, z: offsetZ },
@@ -942,15 +955,18 @@ function SimulatorApp({
       setActiveFixtureId(newFixture.id);
       return [...prev, newFixture];
     });
-  }, []);
+  }, [consumeBuilderItem]);
 
   const handleDuplicateFixture = useCallback((id: string) => {
+    if (!fixtures.some((f) => f.id === id)) return;
+    const newId = `fix-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    if (!consumeBuilderItem('light', newId)) return;
     setFixtures((prev) => {
       const src = prev.find((f) => f.id === id);
       if (!src) return prev;
       const copy: LightFixture = {
         ...src,
-        id: `fix-${Date.now()}`,
+        id: newId,
         name: `${src.name} Copy`,
         position: {
           x: clamp(src.position.x + 4.5, -FIXTURE_MAX_X, FIXTURE_MAX_X),
@@ -961,9 +977,11 @@ function SimulatorApp({
       setActiveFixtureId(copy.id);
       return [...prev, copy];
     });
-  }, []);
+  }, [consumeBuilderItem, fixtures]);
 
   const handleAddTarget = useCallback((kind: TargetKind) => {
+    const newId = `tgt-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    if (!consumeBuilderItem(kind, newId)) return;
     const isEdgeKind =
       isBuildingKind(kind) ||
       kind === 'tree' ||
@@ -1042,7 +1060,6 @@ function SimulatorApp({
         }
       }
     }
-    const newId = `tgt-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     setTargets((prev) => {
       const crossingPath =
         kind === 'pedestrian'
@@ -1067,9 +1084,33 @@ function SimulatorApp({
     setSelectedTargetId(newId);
     setSelectedSidewalk(null);
     setCanvasSelectedFixtureId(null);
-  }, []);
+  }, [consumeBuilderItem]);
 
   const handleClearTargets = useCallback(() => {
+    const cur = builderLimitsRef.current;
+    if (cur) {
+      const nextLimits: BuilderLimits = { ...cur };
+      let changed = false;
+      for (const [placedId, itemId] of Array.from(playerPlacedIdsRef.current.entries())) {
+        if (itemId === 'light') continue;
+        playerPlacedIdsRef.current.delete(placedId);
+        if (
+          Object.prototype.hasOwnProperty.call(nextLimits, itemId) &&
+          typeof nextLimits[itemId] === 'number'
+        ) {
+          nextLimits[itemId] = Math.max(0, nextLimits[itemId]!) + 1;
+          changed = true;
+        }
+      }
+      if (changed) {
+        builderLimitsRef.current = nextLimits;
+        setBuilderLimits(nextLimits);
+      }
+    } else {
+      for (const [placedId, itemId] of Array.from(playerPlacedIdsRef.current.entries())) {
+        if (itemId !== 'light') playerPlacedIdsRef.current.delete(placedId);
+      }
+    }
     setTargets([]);
     setSelectedTargetId(null);
     setSelectedSidewalk(null);
@@ -1077,6 +1118,11 @@ function SimulatorApp({
 
   const handleApplyPreset = useCallback((presetId: string) => {
     const data = clonePresetData(presetId);
+    playerPlacedIdsRef.current.clear();
+    builderLimitsRef.current = undefined;
+    setBuilderLimits(undefined);
+    disabledUiRef.current = undefined;
+    setDisabledUi(undefined);
     setFixtures(data.fixtures);
     setTargets(data.targets);
     setActiveFixtureId(data.fixtures[0].id);
@@ -1133,8 +1179,16 @@ function SimulatorApp({
 
   const handleExportSceneJson = useCallback(() => {
     setFileError(null);
-    exportSceneAsJsonFile(fixtures, targets, settings, stats, activePresetId);
-  }, [fixtures, targets, settings, stats, activePresetId]);
+    exportSceneAsJsonFile(
+      fixtures,
+      targets,
+      settings,
+      stats,
+      activePresetId,
+      builderLimits,
+      disabledUi,
+    );
+  }, [fixtures, targets, settings, stats, activePresetId, builderLimits, disabledUi]);
 
   const handleExportPhotometricCsv = useCallback(() => {
     setFileError(null);
@@ -1158,9 +1212,30 @@ function SimulatorApp({
       try {
         const text = typeof reader.result === 'string' ? reader.result : '';
         const imported = parseImportedSceneJson(text);
+        const nextLimits = cloneBuilderLimits(imported.builderLimits);
+        const nextDisabledUi = imported.disabledUi
+          ? [...imported.disabledUi]
+          : undefined;
+        playerPlacedIdsRef.current.clear();
+        builderLimitsRef.current = nextLimits;
+        setBuilderLimits(nextLimits);
+        disabledUiRef.current = nextDisabledUi;
+        setDisabledUi(nextDisabledUi);
+        const builderBlocked =
+          isUiDisabled(nextDisabledUi, 'dock') ||
+          isUiDisabled(nextDisabledUi, 'tabBuilder');
+        setBuilderTool((active) =>
+          active && (builderBlocked || !canPlaceBuilderItem(nextLimits, active))
+            ? null
+            : active,
+        );
         setFixtures(imported.fixtures);
         setTargets(imported.targets);
-        setActiveFixtureId(imported.fixtures[0].id);
+        if (imported.fixtures.length > 0) {
+          setActiveFixtureId(imported.fixtures[0].id);
+        } else {
+          setActiveFixtureId('');
+        }
         setSelectedTargetId(null);
         setSelectedSidewalk(null);
         setCanvasSelectedFixtureId(null);
@@ -1225,10 +1300,10 @@ function SimulatorApp({
     const raw =
       e.dataTransfer.getData('application/x-luminastreet-builder') ||
       e.dataTransfer.getData('text/plain');
-    const tool = VALID_DROP_TOOLS.has(raw)
+    const tool = VALID_BUILDER_TOOLS.has(raw)
       ? (raw as Exclude<BuilderTool, null>)
       : draggedToolRef.current;
-    if (!tool) return;
+    if (!tool || !canPlaceBuilderItem(builderLimitsRef.current, tool)) return;
     e.preventDefault();
     sceneRef.current?.dropBuilderAt(
       tool,
@@ -1241,22 +1316,25 @@ function SimulatorApp({
 
   return (
     <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-[#07090e]">
-      <TopTelemetryBar
-        activeFixture={activeFixture}
-        fixtureCount={fixtures.length}
-        stats={stats}
-        settings={settings}
-        onUpdateSettings={handleUpdateSettings}
-        showLuxHeatmap={settings.showLuxHeatmap}
-        luxThreshold={settings.luxThreshold}
-        moveSpeed={controlsConfig.moveSpeed}
-        speedHighlighted={speedHighlighted}
-        onExportSceneJson={handleExportSceneJson}
-        onExportPhotometricCsv={handleExportPhotometricCsv}
-        onExportSnapshotPng={handleExportSnapshotPng}
-        onImportSceneFile={handleImportSceneFile}
-        onOpenMenu={onOpenMenu}
-      />
+      {!isUiDisabled(disabledUi, 'topBar') && (
+        <TopTelemetryBar
+          activeFixture={activeFixture}
+          fixtureCount={fixtures.length}
+          stats={stats}
+          settings={settings}
+          onUpdateSettings={handleUpdateSettings}
+          showLuxHeatmap={settings.showLuxHeatmap}
+          luxThreshold={settings.luxThreshold}
+          moveSpeed={controlsConfig.moveSpeed}
+          speedHighlighted={speedHighlighted}
+          onExportSceneJson={handleExportSceneJson}
+          onExportPhotometricCsv={handleExportPhotometricCsv}
+          onExportSnapshotPng={handleExportSnapshotPng}
+          onImportSceneFile={handleImportSceneFile}
+          onOpenMenu={onOpenMenu}
+          disabledUi={disabledUi}
+        />
+      )}
 
       {/* Dedicated Isolated WebGL Viewport Container */}
       <main
@@ -1285,7 +1363,9 @@ function SimulatorApp({
             </button>
           </div>
         )}
-        {builderTool === null && (selectedTarget || selectedSidewalk || canvasSelectedFixture) && (
+        {!isUiDisabled(disabledUi, 'selectionInspector') &&
+          builderTool === null &&
+          (selectedTarget || selectedSidewalk || canvasSelectedFixture) && (
           <div className="pointer-events-auto absolute top-3 left-1/2 z-20 flex max-w-[calc(100vw-24px)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-xl border border-white/10 bg-[#0b0e17]/92 px-3 py-2 text-xs shadow-2xl">
             <div className="flex items-center gap-2 min-w-0">
               <span className="font-semibold text-slate-100 whitespace-nowrap">
@@ -1417,14 +1497,9 @@ function SimulatorApp({
               )}
               <button
                 type="button"
-                disabled={!selectedTarget && !selectedSidewalk && fixtures.length <= 1}
                 onClick={handleDeleteSelected}
                 className="flex min-h-[36px] items-center gap-1.5 rounded-md bg-slate-900/90 px-2.5 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-35 whitespace-nowrap shrink-0"
-                title={
-                  !selectedTarget && !selectedSidewalk && fixtures.length <= 1
-                    ? 'At least 1 light fixture is required'
-                    : `Delete selected (${formatKeyCode(controlsConfig.keybinds.delete)})`
-                }
+                title={`Delete selected (${formatKeyCode(controlsConfig.keybinds.delete)})`}
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 <span>Delete</span>
@@ -1442,13 +1517,15 @@ function SimulatorApp({
           </div>
         )}
 
-        {touchDetected && !touchDismissed && (
-          <TouchMoveControls
-            dockCollapsed={dockCollapsed}
-            onMoveChange={handleTouchMoveChange}
-            onDismiss={() => setTouchDismissed(true)}
-          />
-        )}
+        {!isUiDisabled(disabledUi, 'touchControls') &&
+          touchDetected &&
+          !touchDismissed && (
+            <TouchMoveControls
+              dockCollapsed={dockCollapsed}
+              onMoveChange={handleTouchMoveChange}
+              onDismiss={() => setTouchDismissed(true)}
+            />
+          )}
 
         {contextLost && (
           <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#07090e]/90 p-6 text-center">
@@ -1464,67 +1541,81 @@ function SimulatorApp({
         )}
       </main>
 
-      <ControlDock
-        collapsed={dockCollapsed}
-        onToggleCollapse={handleToggleDock}
-        fixtures={fixtures}
-        activeFixtureId={activeFixture.id}
-        onSelectFixture={handleSelectFixtureFromDock}
-        onUpdateFixture={handleUpdateFixture}
-        onRotateFixture={handleRotateFixtureYaw}
-        onAddFixture={handleAddFixture}
-        onDuplicateFixture={handleDuplicateFixture}
-        onRemoveFixture={handleRemoveFixture}
-        targets={targets}
-        selectedTargetId={selectedTargetId}
-        onSelectTarget={handleSelectTarget}
-        onAddTarget={handleAddTarget}
-        onRotateTarget={handleRotateTarget}
-        onToggleTargetMotion={handleToggleTargetMotion}
-        onRemoveTarget={handleRemoveTarget}
-        onClearTargets={handleClearTargets}
-        onRemoveAllSidewalks={handleRemoveAllSidewalks}
-        builderTool={builderTool}
-        builderRotationY={builderRotationY}
-        builderStaticMode={builderStaticMode}
-        onToggleBuilderStaticMode={() => setBuilderStaticMode((prev) => !prev)}
-        onSelectBuilderTool={setBuilderTool}
-        onRotateBuilderTool={handleRotateBuilderTool}
-        onDragStartBuilderTool={handleDragStartBuilderTool}
-        onDragEndBuilderTool={handleDragEndBuilderTool}
-        settings={settings}
-        onUpdateSettings={handleUpdateSettings}
-        stats={stats}
-        activePresetId={activePresetId}
-        onApplyPreset={handleApplyPreset}
-        onCameraPreset={handleCameraPreset}
-        controlsConfig={controlsConfig}
-        onUpdateControlsConfig={setControlsConfig}
-        onResetControlsConfig={handleResetControlsConfig}
-        onExportSceneJson={handleExportSceneJson}
-        onExportPhotometricCsv={handleExportPhotometricCsv}
-        onExportSnapshotPng={handleExportSnapshotPng}
-        onImportSceneFile={handleImportSceneFile}
-      />
+      {!isUiDisabled(disabledUi, 'dock') && (
+        <ControlDock
+          collapsed={dockCollapsed}
+          onToggleCollapse={handleToggleDock}
+          fixtures={fixtures}
+          activeFixtureId={activeFixture?.id ?? ''}
+          onSelectFixture={handleSelectFixtureFromDock}
+          onUpdateFixture={handleUpdateFixture}
+          onRotateFixture={handleRotateFixtureYaw}
+          onAddFixture={handleAddFixture}
+          onDuplicateFixture={handleDuplicateFixture}
+          onRemoveFixture={handleRemoveFixture}
+          targets={targets}
+          selectedTargetId={selectedTargetId}
+          onSelectTarget={handleSelectTarget}
+          onAddTarget={handleAddTarget}
+          onRotateTarget={handleRotateTarget}
+          onToggleTargetMotion={handleToggleTargetMotion}
+          onRemoveTarget={handleRemoveTarget}
+          onClearTargets={handleClearTargets}
+          onRemoveAllSidewalks={handleRemoveAllSidewalks}
+          builderTool={builderTool}
+          builderRotationY={builderRotationY}
+          builderLimits={builderLimits}
+          builderStaticMode={builderStaticMode}
+          onToggleBuilderStaticMode={() => setBuilderStaticMode((prev) => !prev)}
+          onSelectBuilderTool={setBuilderTool}
+          onRotateBuilderTool={handleRotateBuilderTool}
+          onDragStartBuilderTool={handleDragStartBuilderTool}
+          onDragEndBuilderTool={handleDragEndBuilderTool}
+          settings={settings}
+          onUpdateSettings={handleUpdateSettings}
+          stats={stats}
+          activePresetId={activePresetId}
+          onApplyPreset={handleApplyPreset}
+          onCameraPreset={handleCameraPreset}
+          controlsConfig={controlsConfig}
+          onUpdateControlsConfig={setControlsConfig}
+          onResetControlsConfig={handleResetControlsConfig}
+          onExportSceneJson={handleExportSceneJson}
+          onExportPhotometricCsv={handleExportPhotometricCsv}
+          onExportSnapshotPng={handleExportSnapshotPng}
+          onImportSceneFile={handleImportSceneFile}
+          disabledUi={disabledUi}
+        />
+      )}
     </div>
   );
 }
 
-function getNormalizedRoute(): { isGame: boolean; presetId?: string } {
+type AppPage = 'menu' | 'game' | 'challenges' | 'dev';
+
+function getNormalizedRoute(): { page: AppPage; presetId?: string } {
   if (typeof window === 'undefined') {
-    return { isGame: false };
+    return { page: 'menu' };
   }
   const path = window.location.pathname.replace(/\/+$/, '') || '/';
   const params = new URLSearchParams(window.location.search);
   const rawPreset = params.get('preset') ?? undefined;
+  const page: AppPage =
+    path === '/game'
+      ? 'game'
+      : path === '/challenges'
+        ? 'challenges'
+        : path === '/dev'
+          ? 'dev'
+          : 'menu';
   return {
-    isGame: path === '/game',
+    page,
     presetId: rawPreset,
   };
 }
 
 export default function App() {
-  const [route, setRoute] = useState<{ isGame: boolean; presetId?: string }>(() =>
+  const [route, setRoute] = useState<{ page: AppPage; presetId?: string }>(() =>
     getNormalizedRoute(),
   );
   const [loadedScene, setLoadedScene] = useState<{
@@ -1543,7 +1634,7 @@ export default function App() {
     setRoute(getNormalizedRoute());
   }, []);
 
-  if (route.isGame) {
+  if (route.page === 'game') {
     return (
       <SimulatorApp
         key={loadedScene ? `loaded-${loadedScene.key}` : (route.presetId ?? 'default')}
@@ -1552,6 +1643,22 @@ export default function App() {
         onOpenMenu={() => {
           setLoadedScene(null);
           navigate('/');
+        }}
+      />
+    );
+  }
+
+  if (route.page === 'challenges') {
+    return <ChallengesPage onBackToMenu={() => navigate('/')} />;
+  }
+
+  if (route.page === 'dev') {
+    return (
+      <DevDocsPage
+        onBackToMenu={() => navigate('/')}
+        onLaunchGame={() => {
+          setLoadedScene(null);
+          navigate('/game');
         }}
       />
     );
@@ -1567,6 +1674,8 @@ export default function App() {
         setLoadedScene({ key: Date.now(), data: scene });
         navigate('/game');
       }}
+      onOpenChallenges={() => navigate('/challenges')}
+      onOpenDev={() => navigate('/dev')}
     />
   );
 }

@@ -19,11 +19,13 @@ import {
   formatTimeOfDay,
   getTimeOfDayKelvin,
   getTimeOfDayPhaseLabel,
+  isUiDisabled,
   LightFixture,
   MAX_TIME_OF_DAY,
   MIN_TIME_OF_DAY,
   PhotometricStats,
   TIME_OF_DAY_OPTIONS,
+  UiElementId,
   ViewportSettings,
   WEATHER_OPTIONS,
 } from '../types/lighting';
@@ -44,6 +46,7 @@ interface TopTelemetryBarProps {
   onExportSnapshotPng: () => void;
   onImportSceneFile: (file: File) => void;
   onOpenMenu?: () => void;
+  disabledUi?: UiElementId[];
 }
 
 export const TopTelemetryBar = memo(function TopTelemetryBar({
@@ -61,7 +64,12 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
   onExportSnapshotPng,
   onImportSceneFile,
   onOpenMenu,
+  disabledUi,
 }: TopTelemetryBarProps) {
+  const hideTelemetry = isUiDisabled(disabledUi, 'telemetry');
+  const hideTimeWeather = isUiDisabled(disabledUi, 'timeWeather');
+  const hideExportMenu = isUiDisabled(disabledUi, 'exportMenu');
+  const hideImportScene = isUiDisabled(disabledUi, 'importScene');
   const [exportOpen, setExportOpen] = useState(false);
   const [atmosphereOpen, setAtmosphereOpen] = useState(false);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
@@ -203,53 +211,72 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
 
       {/* Zone 2: Time & Weather Top Tab + Photometric Readouts + File Menu */}
       <div className="flex items-center gap-2.5 sm:gap-4 shrink-0">
-        <div className="flex items-baseline gap-1.5 whitespace-nowrap">
-          <span className="text-[11px] text-slate-400">Probe</span>
-          {stats.cursorLux !== null && stats.cursorWorld ? (
-            <span
-              className={`font-mono-tabular text-xs sm:text-sm font-semibold ${
-                meetsThreshold ? 'text-cyan-400' : 'text-slate-200'
-              }`}
-              title={`Ground coordinates (${stats.cursorWorld.x.toFixed(1)}, ${stats.cursorWorld.z.toFixed(1)}m)`}
-            >
-              {stats.cursorLux >= 100
-                ? stats.cursorLux.toFixed(0)
-                : stats.cursorLux.toFixed(1)}{' '}
-              <span className="text-[11px] font-normal text-slate-400">lx</span>
-            </span>
-          ) : (
-            <span className="font-mono-tabular text-xs text-slate-500">— lx</span>
-          )}
-        </div>
+        {!hideTelemetry && (
+          <>
+            <div className="flex items-baseline gap-1.5 whitespace-nowrap">
+              <span className="text-[11px] text-slate-400">Probe</span>
+              {stats.cursorLux !== null && stats.cursorWorld ? (
+                <span
+                  className={`font-mono-tabular text-xs sm:text-sm font-semibold ${
+                    meetsThreshold ? 'text-cyan-400' : 'text-slate-200'
+                  }`}
+                  title={`Ground coordinates (${stats.cursorWorld.x.toFixed(1)}, ${stats.cursorWorld.z.toFixed(1)}m)`}
+                >
+                  {stats.cursorLux >= 100
+                    ? stats.cursorLux.toFixed(0)
+                    : stats.cursorLux.toFixed(1)}{' '}
+                  <span className="text-[11px] font-normal text-slate-400">lx</span>
+                </span>
+              ) : (
+                <span className="font-mono-tabular text-xs text-slate-500">— lx</span>
+              )}
+            </div>
 
-        <div className="hidden sm:flex items-baseline gap-1.5 whitespace-nowrap">
-          <span className="text-[11px] text-slate-400">Peak</span>
-          <span className="font-mono-tabular text-xs sm:text-sm font-semibold text-amber-400">
-            {stats.peakGroundLux >= 100
-              ? stats.peakGroundLux.toFixed(0)
-              : stats.peakGroundLux.toFixed(1)}{' '}
-            <span className="text-[11px] font-normal text-slate-400">lx</span>
-          </span>
-        </div>
+            <div className="hidden sm:flex items-baseline gap-1.5 whitespace-nowrap">
+              <span className="text-[11px] text-slate-400">Peak</span>
+              <span className="font-mono-tabular text-xs sm:text-sm font-semibold text-amber-400">
+                {stats.peakGroundLux >= 100
+                  ? stats.peakGroundLux.toFixed(0)
+                  : stats.peakGroundLux.toFixed(1)}{' '}
+                <span className="text-[11px] font-normal text-slate-400">lx</span>
+              </span>
+            </div>
 
-        <div className="hidden lg:flex items-baseline gap-1.5 whitespace-nowrap">
-          {isThresholdOff ? (
-            <>
-              <span className="text-[11px] text-slate-400">Thresh</span>
-              <span className="font-mono-tabular text-xs sm:text-sm font-semibold text-slate-500">
-                Off
-              </span>
-            </>
-          ) : (
-            <>
-              <span className="text-[11px] text-slate-400">≥{thresholdLabel} lx</span>
-              <span className="font-mono-tabular text-xs sm:text-sm font-semibold text-slate-200">
-                {stats.footprintAreaSqM.toLocaleString()}{' '}
-                <span className="text-[11px] font-normal text-slate-400">m²</span>
-              </span>
-            </>
-          )}
-        </div>
+            <div className="hidden lg:flex items-baseline gap-1.5 whitespace-nowrap">
+              {isThresholdOff ? (
+                <>
+                  <span className="text-[11px] text-slate-400">Thresh</span>
+                  <span className="font-mono-tabular text-xs sm:text-sm font-semibold text-slate-500">
+                    Off
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="text-[11px] text-slate-400">≥{thresholdLabel} lx</span>
+                  <span className="font-mono-tabular text-xs sm:text-sm font-semibold text-slate-200">
+                    {stats.footprintAreaSqM.toLocaleString()}{' '}
+                    <span className="text-[11px] font-normal text-slate-400">m²</span>
+                  </span>
+                </>
+              )}
+            </div>
+
+            {showLuxHeatmap && !isThresholdOff && (
+              <div className="hidden 2xl:flex items-center gap-1.5 text-[10px] font-mono-tabular text-slate-400 whitespace-nowrap">
+                <span>{thresholdLabel}</span>
+                <div
+                  className="h-1.5 w-14 rounded-sm"
+                  style={{
+                    background:
+                      'linear-gradient(90deg, #0f6be0 0%, #0ac7e6 25%, #24d67a 50%, #faa814 75%, #fff2c7 100%)',
+                  }}
+                  aria-label={`Lux isoline scale from ${thresholdLabel} to ${scaleMax.toLocaleString()}+ lux`}
+                />
+                <span>{scaleMax.toLocaleString()}+ lx</span>
+              </div>
+            )}
+          </>
+        )}
 
         {speedHighlighted && (
           <div
@@ -263,22 +290,8 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
           </div>
         )}
 
-        {showLuxHeatmap && !isThresholdOff && (
-          <div className="hidden 2xl:flex items-center gap-1.5 text-[10px] font-mono-tabular text-slate-400 whitespace-nowrap">
-            <span>{thresholdLabel}</span>
-            <div
-              className="h-1.5 w-14 rounded-sm"
-              style={{
-                background:
-                  'linear-gradient(90deg, #0f6be0 0%, #0ac7e6 25%, #24d67a 50%, #faa814 75%, #fff2c7 100%)',
-              }}
-              aria-label={`Lux isoline scale from ${thresholdLabel} to ${scaleMax.toLocaleString()}+ lux`}
-            />
-            <span>{scaleMax.toLocaleString()}+ lx</span>
-          </div>
-        )}
-
         {/* Time & Weather Top Tab */}
+        {!hideTimeWeather && (
         <div ref={atmosphereMenuRef} className="relative">
           <button
             type="button"
@@ -435,8 +448,10 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
             </div>
           )}
         </div>
+        )}
 
         {/* Export / Import File Menu */}
+        {!hideExportMenu && (
         <div ref={exportMenuRef} className="relative">
           <input
             ref={importInputRef}
@@ -537,30 +552,35 @@ export const TopTelemetryBar = memo(function TopTelemetryBar({
                 </div>
               </button>
 
-              <div className="my-1.5 border-t border-slate-800/90" />
+              {!hideImportScene && (
+                <>
+                  <div className="my-1.5 border-t border-slate-800/90" />
 
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setExportOpen(false);
-                  importInputRef.current?.click();
-                }}
-                className="flex min-h-[48px] w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-slate-800/85 active:bg-slate-800"
-              >
-                <Upload className="h-4 w-4 text-slate-300 shrink-0" />
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-slate-100">
-                    Import Scene (.json)
-                  </div>
-                  <div className="text-[11px] text-slate-400">
-                    Load a saved scene file
-                  </div>
-                </div>
-              </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setExportOpen(false);
+                      importInputRef.current?.click();
+                    }}
+                    className="flex min-h-[48px] w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-slate-800/85 active:bg-slate-800"
+                  >
+                    <Upload className="h-4 w-4 text-slate-300 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-slate-100">
+                        Import Scene (.json)
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        Load a saved scene file
+                      </div>
+                    </div>
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>
+        )}
       </div>
     </header>
   );

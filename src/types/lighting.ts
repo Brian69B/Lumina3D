@@ -76,7 +76,156 @@ export type TargetKind =
   | 'path-gravel'
   | 'parking-lot';
 
-export type BuilderTool = TargetKind | 'light' | null;
+export type BuilderItemId = TargetKind | 'light';
+export type BuilderTool = BuilderItemId | null;
+
+/**
+ * Optional per-map inventory defining which builder items are allowed and how many
+ * placements remain. When omitted, all items are unlimited.
+ * A non-negative integer limits remaining placements; `null` means unlimited.
+ */
+export type BuilderLimits = Partial<Record<BuilderItemId, number | null>>;
+
+export const VALID_BUILDER_TOOLS: ReadonlySet<string> = new Set<BuilderItemId>([
+  'bike',
+  'motorcycle',
+  'sedan',
+  'van',
+  'truck',
+  'bus',
+  'pedestrian',
+  'bollard',
+  'traffic-light',
+  'crate',
+  'building-kiosk',
+  'building-small',
+  'building-tall',
+  'building-highrise',
+  'building-rowhouse',
+  'building-commercial',
+  'building-warehouse',
+  'building-civic',
+  'building-apartments',
+  'building-skyscraper',
+  'building-hospital',
+  'building-fire-station',
+  'building-school',
+  'building-hotel',
+  'building-theater',
+  'building-bank',
+  'building-office',
+  'building-garage',
+  'building-cafe',
+  'building-gas-station',
+  'building-library',
+  'building-townhouse',
+  'building-curtain-tower',
+  'building-supertall',
+  'building-mixed-use',
+  'tree',
+  'hedge',
+  'bench',
+  'road-2lane',
+  'road-intersection',
+  'road-t-junction',
+  'road-turn-90',
+  'road-curve-45',
+  'road-crosswalk',
+  'road-roundabout',
+  'road-culdesac',
+  'road-deadend',
+  'path-sidewalk',
+  'path-bike',
+  'path-cobble',
+  'path-gravel',
+  'parking-lot',
+  'light',
+]);
+
+export function isBuilderItemAllowed(
+  limits: BuilderLimits | undefined,
+  itemId: BuilderItemId,
+): boolean {
+  if (!limits) return true;
+  return Object.prototype.hasOwnProperty.call(limits, itemId);
+}
+
+/** Returns remaining count, `null` for unlimited, or `0` if disallowed/exhausted. */
+export function getBuilderItemRemaining(
+  limits: BuilderLimits | undefined,
+  itemId: BuilderItemId,
+): number | null {
+  if (!limits) return null;
+  if (!Object.prototype.hasOwnProperty.call(limits, itemId)) return 0;
+  const val = limits[itemId];
+  return val === null || val === undefined ? null : Math.max(0, Math.floor(val));
+}
+
+export function canPlaceBuilderItem(
+  limits: BuilderLimits | undefined,
+  itemId: BuilderItemId,
+): boolean {
+  const remaining = getBuilderItemRemaining(limits, itemId);
+  return remaining === null || remaining > 0;
+}
+
+export type UiElementId =
+  | 'topBar'
+  | 'telemetry'
+  | 'timeWeather'
+  | 'exportMenu'
+  | 'importScene'
+  | 'dock'
+  | 'dockToggle'
+  | 'tabBeam'
+  | 'tabBuilder'
+  | 'tabScene'
+  | 'tabPresets'
+  | 'tabControls'
+  | 'fixtureSwitcher'
+  | 'overlays'
+  | 'overlayBeamShell'
+  | 'overlayLuxIsolines'
+  | 'overlayGrid'
+  | 'builderStaticToggle'
+  | 'presetsList'
+  | 'cameraViews'
+  | 'exportImportPanel'
+  | 'selectionInspector'
+  | 'touchControls';
+
+export const VALID_UI_ELEMENTS: ReadonlySet<string> = new Set<UiElementId>([
+  'topBar',
+  'telemetry',
+  'timeWeather',
+  'exportMenu',
+  'importScene',
+  'dock',
+  'dockToggle',
+  'tabBeam',
+  'tabBuilder',
+  'tabScene',
+  'tabPresets',
+  'tabControls',
+  'fixtureSwitcher',
+  'overlays',
+  'overlayBeamShell',
+  'overlayLuxIsolines',
+  'overlayGrid',
+  'builderStaticToggle',
+  'presetsList',
+  'cameraViews',
+  'exportImportPanel',
+  'selectionInspector',
+  'touchControls',
+]);
+
+export function isUiDisabled(
+  disabledUi: ReadonlyArray<UiElementId> | undefined,
+  id: UiElementId,
+): boolean {
+  return !!disabledUi && disabledUi.includes(id);
+}
 
 export interface BuildingDimensions {
   width: number;

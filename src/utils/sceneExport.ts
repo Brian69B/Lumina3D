@@ -1,5 +1,7 @@
 import {
   AmbientMode,
+  BuilderItemId,
+  BuilderLimits,
   FIXTURE_MAX_X,
   FIXTURE_MAX_Z,
   LightFixture,
@@ -10,6 +12,9 @@ import {
   PhotometricStats,
   StreetTarget,
   TargetKind,
+  UiElementId,
+  VALID_BUILDER_TOOLS,
+  VALID_UI_ELEMENTS,
   ViewportSettings,
   WeatherMode,
 } from '../types/lighting';
@@ -29,6 +34,10 @@ export interface ExportedSceneFile {
   };
   fixtures: LightFixture[];
   targets: StreetTarget[];
+  /** Optional custom builder inventory mapping item id -> remaining count (`null` = unlimited). */
+  builderLimits?: BuilderLimits;
+  /** Optional list of UI element IDs to hide/disable for this map. */
+  disabledUi?: UiElementId[];
 }
 
 const VALID_AMBIENTS = new Set<AmbientMode>([
@@ -86,6 +95,8 @@ export function exportSceneAsJsonFile(
   settings: ViewportSettings,
   stats: PhotometricStats,
   activePresetId: string,
+  builderLimits?: BuilderLimits,
+  disabledUi?: UiElementId[],
 ): string {
   const payload: ExportedSceneFile = {
     format: 'luminastreet-scene',
@@ -104,6 +115,8 @@ export function exportSceneAsJsonFile(
     },
     fixtures,
     targets,
+    ...(builderLimits ? { builderLimits } : {}),
+    ...(disabledUi && disabledUi.length > 0 ? { disabledUi } : {}),
   };
 
   const filename = `luminastreet-scene_${getTimestampSlug()}.json`;
@@ -208,18 +221,88 @@ function sanitizeHexColor(raw: unknown, fallback = '#ffaa44'): string {
   return fallback;
 }
 
+function parseBuilderLimitAmount(value: unknown): number | null | undefined {
+  if (value === null || value === 'unlimited') {
+    return null;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value < 0 ? null : Math.min(9999, Math.floor(value));
+  }
+  return undefined;
+}
+
+function parseBuilderLimits(raw: unknown): BuilderLimits | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined;
+  }
+  const result: BuilderLimits = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!VALID_BUILDER_TOOLS.has(key)) continue;
+    const itemId = key as BuilderItemId;
+
+    if (typeof value === 'boolean') {
+      if (value) {
+        result[itemId] = null;
+      }
+      continue;
+    }
+
+    const shorthand = parseBuilderLimitAmount(value);
+    if (shorthand !== undefined) {
+      result[itemId] = shorthand;
+      continue;
+    }
+
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const entry = value as Record<string, unknown>;
+      if (entry.enabled === false) {
+        continue;
+      }
+      if (entry.amount === undefined) {
+        result[itemId] = null;
+        continue;
+      }
+      const parsedAmount = parseBuilderLimitAmount(entry.amount);
+      if (parsedAmount !== undefined) {
+        result[itemId] = parsedAmount;
+      }
+    }
+  }
+  return result;
+}
+
+function parseDisabledUi(raw: unknown): UiElementId[] | undefined {
+  if (!raw) return undefined;
+  const set = new Set<UiElementId>();
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === 'string' && VALID_UI_ELEMENTS.has(item)) {
+        set.add(item as UiElementId);
+      }
+    }
+  } else if (typeof raw === 'object') {
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+      if (value === true && VALID_UI_ELEMENTS.has(key)) {
+        set.add(key as UiElementId);
+      }
+    }
+  } else {
+    return undefined;
+  }
+  return set.size > 0 ? Array.from(set) : undefined;
+}
+
 export function parseImportedSceneJson(rawText: string): {
   fixtures: LightFixture[];
   targets: StreetTarget[];
   settings?: Partial<ViewportSettings>;
   activePresetId?: string;
+  builderLimits?: BuilderLimits;
+  disabledUi?: UiElementId[];
 } {
   const parsed = JSON.parse(rawText) as Partial<ExportedSceneFile>;
   if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.fixtures)) {
     throw new Error('Invalid scene file: missing fixtures array.');
-  }
-  if (parsed.fixtures.length === 0) {
-    throw new Error('Invalid scene file: at least one light fixture is required.');
   }
 
   const fixtures: LightFixture[] = parsed.fixtures.slice(0, 120).map((raw, idx) => {
@@ -353,11 +436,18 @@ export function parseImportedSceneJson(rawText: string): {
     }
   }
 
+  const builderLimits = parseBuilderLimits(parsed.builderLimits);
+  const rawDisabledUi =
+    parsed.disabledUi ?? (parsed as Record<string, unknown>).disabledui;
+  const disabledUi = parseDisabledUi(rawDisabledUi);
+
   return {
     fixtures,
     targets,
     settings: Object.keys(nextSettings).length > 0 ? nextSettings : undefined,
     activePresetId:
       typeof parsed.activePresetId === 'string' ? parsed.activePresetId : undefined,
+    ...(builderLimits ? { builderLimits } : {}),
+    ...(disabledUi ? { disabledUi } : {}),
   };
 }
