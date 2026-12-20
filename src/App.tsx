@@ -3,10 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { type DragEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Eye,
   EyeOff,
+  Pencil,
   Pin,
   Play,
   RotateCcw,
@@ -21,6 +22,10 @@ import { DevModeOverlay } from './components/DevModeOverlay';
 import { MainMenuPage, type ImportedSceneData } from './components/MainMenuPage';
 import { TopTelemetryBar } from './components/TopTelemetryBar';
 import { TouchMoveControls } from './components/TouchMoveControls';
+import {
+  evaluateVictoryCondition,
+  VictoryOverlay,
+} from './components/VictoryOverlay';
 import { StreetSimulatorScene } from './three/StreetSimulatorScene';
 import {
   BUILDING_DEFAULT_DIMENSIONS,
@@ -41,6 +46,7 @@ import {
   InputControlsConfig,
   isBuildingKind,
   isMovableKind,
+  isMultiLaneRoadKind,
   isRoadOrPathKind,
   isUiDisabled,
   isVehicleKind,
@@ -49,14 +55,18 @@ import {
   MAP_HALF_X,
   MAP_HALF_Z,
   MAX_MOVE_SPEED,
+  MAX_ROAD_LANES_PER_DIRECTION,
   MIN_MOVE_SPEED,
+  MIN_ROAD_LANES_PER_DIRECTION,
   MOVE_SPEED_PRESETS,
+  normalizeRoadLanesPerDirection,
   PhotometricStats,
   SelectedSidewalkInfo,
   StreetTarget,
   TargetKind,
   UiElementId,
   VALID_BUILDER_TOOLS,
+  VictoryCondition,
   ViewportSettings,
 } from './types/lighting';
 import {
@@ -197,6 +207,8 @@ function SimulatorApp({
   const [selectedTargetId, setSelectedTargetId] = useState<string | null>(null);
   const [selectedSidewalk, setSelectedSidewalk] = useState<SelectedSidewalkInfo | null>(null);
   const [canvasSelectedFixtureId, setCanvasSelectedFixtureId] = useState<string | null>(null);
+  const [inspectorRenaming, setInspectorRenaming] = useState(false);
+  const [inspectorRenameDraft, setInspectorRenameDraft] = useState('');
   const [activePresetId, setActivePresetId] = useState<string>(
     initialSceneData?.activePresetId ?? startData.preset.id,
   );
@@ -215,6 +227,34 @@ function SimulatorApp({
   const [devMode, setDevMode] = useState<boolean>(() => isLuminaDevEnabled());
   const disabledUiRef = useRef<UiElementId[] | undefined>(disabledUi);
   disabledUiRef.current = disabledUi;
+  const [victoryCondition, setVictoryCondition] = useState<VictoryCondition | undefined>(
+    () => initialSceneData?.victoryCondition,
+  );
+  const [victoryVisible, setVictoryVisible] = useState(false);
+  const victoryDismissedRef = useRef(false);
+
+  const victoryEvaluation = useMemo(
+    () => evaluateVictoryCondition(victoryCondition, targets, fixtures),
+    [victoryCondition, targets, fixtures],
+  );
+
+  useEffect(() => {
+    if (!victoryEvaluation.active || !victoryEvaluation.met) {
+      victoryDismissedRef.current = false;
+      setVictoryVisible(false);
+      return;
+    }
+    if (victoryDismissedRef.current) return;
+    const delayMs = Math.max(0, Math.round((victoryCondition?.holdSeconds ?? 0.4) * 1000));
+    const timer = window.setTimeout(() => {
+      if (!victoryDismissedRef.current) {
+        setVictoryVisible(true);
+      }
+    }, delayMs);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [victoryEvaluation.active, victoryEvaluation.met, victoryCondition?.holdSeconds]);
   const playerPlacedIdsRef = useRef<Map<string, BuilderItemId>>(new Map());
 
   useEffect(() => {
@@ -584,6 +624,14 @@ function SimulatorApp({
     );
   }, []);
 
+  const handleRenameTarget = useCallback((id: string, nextLabel: string) => {
+    const trimmed = nextLabel.trim().slice(0, 80);
+    if (!trimmed) return;
+    setTargets((prev) =>
+      prev.map((t) => (t.id === id ? { ...t, label: trimmed } : t)),
+    );
+  }, []);
+
   const handleRemoveTarget = useCallback(
     (id: string) => {
       refundPlacedItem(id);
@@ -620,6 +668,22 @@ function SimulatorApp({
       }),
     );
     setSelectedSidewalk((cur) => (cur?.targetId === id ? null : cur));
+  }, []);
+
+  const handleSetRoadLanes = useCallback((id: string, nextLanes: number) => {
+    const clamped = normalizeRoadLanesPerDirection(nextLanes);
+    setTargets((prev) =>
+      prev.map((t) => {
+        if (t.id !== id || !isMultiLaneRoadKind(t.kind)) return t;
+        const current = normalizeRoadLanesPerDirection(t.lanesPerDirection);
+        if (current === clamped) return t;
+        if (clamped === 1) {
+          const { lanesPerDirection: _omit, ...rest } = t;
+          return rest;
+        }
+        return { ...t, lanesPerDirection: clamped };
+      }),
+    );
   }, []);
 
   const handleRemoveAllSidewalks = useCallback(() => {
@@ -1156,6 +1220,9 @@ function SimulatorApp({
     setBuilderLimits(undefined);
     disabledUiRef.current = undefined;
     setDisabledUi(undefined);
+    victoryDismissedRef.current = false;
+    setVictoryVisible(false);
+    setVictoryCondition(undefined);
     setFixtures(data.fixtures);
     setTargets(data.targets);
     setActiveFixtureId(data.fixtures[0].id);
@@ -1220,8 +1287,9 @@ function SimulatorApp({
       activePresetId,
       builderLimits,
       disabledUi,
+      victoryCondition,
     );
-  }, [fixtures, targets, settings, stats, activePresetId, builderLimits, disabledUi]);
+  }, [fixtures, targets, settings, stats, activePresetId, builderLimits, disabledUi, victoryCondition]);
 
   const handleExportPhotometricCsv = useCallback(() => {
     setFileError(null);
@@ -1254,6 +1322,9 @@ function SimulatorApp({
         setBuilderLimits(nextLimits);
         disabledUiRef.current = nextDisabledUi;
         setDisabledUi(nextDisabledUi);
+        victoryDismissedRef.current = false;
+        setVictoryVisible(false);
+        setVictoryCondition(imported.victoryCondition);
         const builderBlocked =
           isUiDisabled(nextDisabledUi, 'dock') ||
           isUiDisabled(nextDisabledUi, 'tabBuilder');
@@ -1400,14 +1471,74 @@ function SimulatorApp({
           builderTool === null &&
           (selectedTarget || selectedSidewalk || canvasSelectedFixture) && (
           <div className="pointer-events-auto absolute top-3 left-1/2 z-20 flex max-w-[calc(100vw-24px)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-xl border border-white/10 bg-[#0b0e17]/92 px-3 py-2 text-xs shadow-2xl">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="font-semibold text-slate-100 whitespace-nowrap">
-                {selectedTarget
-                  ? selectedTarget.label
-                  : selectedSidewalk
-                    ? selectedSidewalk.label
-                    : canvasSelectedFixture?.name}
-              </span>
+            <div className="flex items-center gap-1.5 min-w-0">
+              {(selectedTarget || canvasSelectedFixture) && inspectorRenaming && !isUiDisabled(disabledUi, 'inspectorRename') ? (
+                <input
+                  type="text"
+                  autoFocus
+                  maxLength={80}
+                  value={inspectorRenameDraft}
+                  onChange={(e) => setInspectorRenameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      const trimmed = inspectorRenameDraft.trim().slice(0, 80);
+                      if (trimmed) {
+                        if (selectedTarget) {
+                          handleRenameTarget(selectedTarget.id, trimmed);
+                        } else if (canvasSelectedFixture) {
+                          handleUpdateFixture(canvasSelectedFixture.id, { name: trimmed });
+                        }
+                      }
+                      setInspectorRenaming(false);
+                    } else if (e.key === 'Escape') {
+                      e.stopPropagation();
+                      setInspectorRenaming(false);
+                    }
+                  }}
+                  onBlur={() => {
+                    const trimmed = inspectorRenameDraft.trim().slice(0, 80);
+                    if (trimmed) {
+                      if (selectedTarget) {
+                        handleRenameTarget(selectedTarget.id, trimmed);
+                      } else if (canvasSelectedFixture) {
+                        handleUpdateFixture(canvasSelectedFixture.id, { name: trimmed });
+                      }
+                    }
+                    setInspectorRenaming(false);
+                  }}
+                  aria-label="Object name"
+                  className="h-7 w-40 rounded-md border border-cyan-500/60 bg-slate-950/90 px-2 text-xs font-semibold text-white focus:border-cyan-400 focus:outline-none"
+                />
+              ) : (selectedTarget || canvasSelectedFixture) && !isUiDisabled(disabledUi, 'inspectorRename') ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInspectorRenameDraft(
+                      selectedTarget
+                        ? selectedTarget.label
+                        : canvasSelectedFixture!.name,
+                    );
+                    setInspectorRenaming(true);
+                  }}
+                  title="Rename object"
+                  className="group flex items-center gap-1.5 rounded-md px-1 py-0.5 text-left hover:bg-slate-800/80"
+                >
+                  <span className="font-semibold text-slate-100 whitespace-nowrap">
+                    {selectedTarget
+                      ? selectedTarget.label
+                      : canvasSelectedFixture!.name}
+                  </span>
+                  <Pencil className="h-3 w-3 text-slate-500 transition-colors group-hover:text-cyan-300" />
+                </button>
+              ) : (
+                <span className="font-semibold text-slate-100 whitespace-nowrap">
+                  {selectedTarget
+                    ? selectedTarget.label
+                    : selectedSidewalk
+                      ? selectedSidewalk.label
+                      : canvasSelectedFixture?.name}
+                </span>
+              )}
               <span className="font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap">
                 {selectedTarget
                   ? selectedTarget.kind === 'light-sensor'
@@ -1427,7 +1558,7 @@ function SimulatorApp({
               </span>
             </div>
 
-            {selectedTarget && isBuildingKind(selectedTarget.kind) && (() => {
+            {!isUiDisabled(disabledUi, 'inspectorDimensions') && selectedTarget && isBuildingKind(selectedTarget.kind) && (() => {
               const bDims = BUILDING_DEFAULT_DIMENSIONS[selectedTarget.kind] ?? {
                 width: 5,
                 length: 5,
@@ -1473,6 +1604,44 @@ function SimulatorApp({
                 </div>
               );
             })()}
+
+            {!isUiDisabled(disabledUi, 'inspectorLanes') &&
+              selectedTarget &&
+              isMultiLaneRoadKind(selectedTarget.kind) && (() => {
+                const lanes = normalizeRoadLanesPerDirection(selectedTarget.lanesPerDirection);
+                const totalLanes = lanes * 2;
+                return (
+                  <div
+                    className="flex items-center gap-1 border-l border-slate-800/80 pl-2"
+                    title="Lanes per direction (1 = 2 total lanes, 2 = 4 total lanes, 3 = 6 total lanes, 4 = 8 total lanes)"
+                  >
+                    <span className="text-[11px] font-medium text-slate-400 pr-0.5 whitespace-nowrap">
+                      Lanes
+                    </span>
+                    <button
+                      type="button"
+                      disabled={lanes <= MIN_ROAD_LANES_PER_DIRECTION}
+                      onClick={() => handleSetRoadLanes(selectedTarget.id, lanes - 1)}
+                      className="flex h-8 min-w-[30px] items-center justify-center rounded-md bg-slate-900/90 text-xs font-semibold text-slate-300 hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                      title="Decrease lanes per direction"
+                    >
+                      −
+                    </button>
+                    <span className="px-1 font-mono-tabular text-xs text-cyan-300 whitespace-nowrap">
+                      {lanes} · {totalLanes}L
+                    </span>
+                    <button
+                      type="button"
+                      disabled={lanes >= MAX_ROAD_LANES_PER_DIRECTION}
+                      onClick={() => handleSetRoadLanes(selectedTarget.id, lanes + 1)}
+                      className="flex h-8 min-w-[30px] items-center justify-center rounded-md bg-slate-900/90 text-xs font-semibold text-slate-300 hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                      title="Increase lanes per direction"
+                    >
+                      +
+                    </button>
+                  </div>
+                );
+              })()}
 
             {selectedTarget && getRoadSidewalkPartKeys(selectedTarget.kind).length > 0 && (
               <div className="flex items-center border-l border-slate-800/80 pl-2">
@@ -1543,7 +1712,7 @@ function SimulatorApp({
             )}
 
             <div className="flex items-center gap-1.5 border-l border-slate-800/80 pl-2">
-              {!selectedSidewalk && (
+              {!selectedSidewalk && !isUiDisabled(disabledUi, 'inspectorRotate') && (
                 <>
                   <button
                     type="button"
@@ -1565,6 +1734,7 @@ function SimulatorApp({
                   </button>
                 </>
               )}
+              {!isUiDisabled(disabledUi, 'inspectorDelete') && (
               <button
                 type="button"
                 onClick={handleDeleteSelected}
@@ -1574,6 +1744,7 @@ function SimulatorApp({
                 <Trash2 className="h-3.5 w-3.5" />
                 <span>Delete</span>
               </button>
+              )}
               <button
                 type="button"
                 aria-label="Deselect"
@@ -1630,6 +1801,7 @@ function SimulatorApp({
           onRotateTarget={handleRotateTarget}
           onToggleTargetMotion={handleToggleTargetMotion}
           onToggleTargetHidden={handleToggleTargetHidden}
+          onRenameTarget={handleRenameTarget}
           onRemoveTarget={handleRemoveTarget}
           onClearTargets={handleClearTargets}
           onRemoveAllSidewalks={handleRemoveAllSidewalks}
@@ -1657,6 +1829,18 @@ function SimulatorApp({
           onImportSceneFile={handleImportSceneFile}
           disabledUi={disabledUi}
           devMode={devMode}
+        />
+      )}
+
+      {victoryVisible && victoryCondition && victoryEvaluation.active && (
+        <VictoryOverlay
+          condition={victoryCondition}
+          evaluation={victoryEvaluation}
+          onContinue={() => {
+            victoryDismissedRef.current = true;
+            setVictoryVisible(false);
+          }}
+          onMainMenu={onOpenMenu}
         />
       )}
     </div>

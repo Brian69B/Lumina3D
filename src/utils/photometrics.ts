@@ -1,4 +1,4 @@
-import { CrossingWaypoint, LightFixture, MAP_HALF_X, MAP_HALF_Z, ScenePreset, SHIELD_SECTORS, StreetTarget } from '../types/lighting';
+import { CrossingWaypoint, getStraightRoadWidth, LightFixture, MAP_HALF_X, MAP_HALF_Z, ScenePreset, SHIELD_SECTORS, StreetTarget } from '../types/lighting';
 
 export interface RgbColor {
   r: number; // 0..1
@@ -1084,13 +1084,16 @@ function isPointInsideRoadAsphalt(
   switch (t.kind) {
     case 'road-2lane': {
       const halfL = t.length && t.length > 0 ? t.length * 0.5 : 4.0;
-      return Math.abs(lx) <= halfL + 0.04 && Math.abs(lz) <= 4.54;
+      const halfW = getStraightRoadWidth(t.lanesPerDirection) * 0.5;
+      return Math.abs(lx) <= halfL + 0.04 && Math.abs(lz) <= halfW + 0.04;
     }
     case 'road-intersection':
     case 'road-t-junction':
       return Math.abs(lx) <= 4.54 && Math.abs(lz) <= 4.54;
-    case 'road-crosswalk':
-      return Math.abs(lx) <= 3.04 && Math.abs(lz) <= 4.54;
+    case 'road-crosswalk': {
+      const halfW = getStraightRoadWidth(t.lanesPerDirection) * 0.5;
+      return Math.abs(lx) <= 3.04 && Math.abs(lz) <= halfW + 0.04;
+    }
     case 'road-turn-90': {
       if (lx < -6.04 || lz > 6.04) return false;
       const r = Math.hypot(lx + 6, lz - 6);
@@ -1151,12 +1154,14 @@ export function isPointOnSidewalkSegment(
 
     if (t.kind === 'road-2lane') {
       const halfL = t.length && t.length > 0 ? t.length * 0.5 : 4.0;
-      if (ax <= halfL + 0.35 && az >= 4.55 && az <= 7.55) {
+      const halfW = getStraightRoadWidth(t.lanesPerDirection) * 0.5;
+      if (ax <= halfL + 0.35 && az >= halfW + 0.05 && az <= halfW + 3.05) {
         const key = lz < 0 ? 'north' : 'south';
         if (!hidden?.includes(key)) return true;
       }
     } else if (t.kind === 'road-crosswalk') {
-      if (ax <= 3.35 && az >= 4.55 && az <= 7.55) {
+      const halfW = getStraightRoadWidth(t.lanesPerDirection) * 0.5;
+      if (ax <= 3.35 && az >= halfW + 0.05 && az <= halfW + 3.05) {
         const key = lz < 0 ? 'north' : 'south';
         if (!hidden?.includes(key)) return true;
       }

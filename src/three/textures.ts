@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getStraightRoadWidth, normalizeRoadLanesPerDirection } from '../types/lighting';
 
 function fillSpeckledBase(
   ctx: CanvasRenderingContext2D,
@@ -173,7 +174,7 @@ export type RoadPathTextureKind =
   | 'path-cobble'
   | 'path-gravel';
 
-const roadPathTextureCache = new Map<RoadPathTextureKind, THREE.CanvasTexture>();
+const roadPathTextureCache = new Map<string, THREE.CanvasTexture>();
 
 function paintAsphaltBase(ctx: CanvasRenderingContext2D, w: number, h: number, specks = 9000): void {
   fillSpeckledBase(ctx, w, h, 0x1b, 0x1f, 0x26, specks, 22, 26, 2, 5);
@@ -182,28 +183,74 @@ function paintAsphaltBase(ctx: CanvasRenderingContext2D, w: number, h: number, s
 export function getRoadPathTexture(
   kind: RoadPathTextureKind,
   maxAnisotropy: number,
+  lanesPerDirection = 1,
 ): THREE.CanvasTexture {
-  const existing = roadPathTextureCache.get(kind);
+  const lanes =
+    kind === 'road-2lane' || kind === 'road-crosswalk'
+      ? normalizeRoadLanesPerDirection(lanesPerDirection)
+      : 1;
+  const cacheKey = lanes > 1 ? `${kind}:l${lanes}` : kind;
+  const existing = roadPathTextureCache.get(cacheKey);
   if (existing) return existing;
 
   const canvas = document.createElement('canvas');
   canvas.width = 512;
-  canvas.height = kind === 'road-intersection-crosswalk' ? 256 : 512;
+  if (kind === 'road-intersection-crosswalk') {
+    canvas.height = 256;
+  } else if (lanes > 1) {
+    canvas.height = Math.min(1024, Math.round(512 * (lanes >= 3 ? 2 : 1.5)));
+  } else {
+    canvas.height = 512;
+  }
   const ctx = canvas.getContext('2d')!;
   const w = canvas.width;
   const h = canvas.height;
 
   if (kind === 'road-2lane') {
-    paintAsphaltBase(ctx, w, h);
-    // White edge lines
-    ctx.fillStyle = 'rgba(226, 232, 240, 0.85)';
-    ctx.fillRect(0, 18, w, 7);
-    ctx.fillRect(0, h - 25, w, 7);
-    // Double dashed amber center line
-    ctx.fillStyle = 'rgba(245, 158, 11, 0.88)';
-    for (let x = 18; x < w; x += 96) {
-      ctx.fillRect(x, h / 2 - 8, 56, 5);
-      ctx.fillRect(x, h / 2 + 3, 56, 5);
+    const roadWidth = getStraightRoadWidth(lanes);
+    const pxPerM = h / roadWidth;
+    const specks = Math.round(9000 * (roadWidth / 9.0));
+    paintAsphaltBase(ctx, w, h, specks);
+
+    if (lanes <= 1) {
+      // White edge lines
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.85)';
+      ctx.fillRect(0, 18, w, 7);
+      ctx.fillRect(0, h - 25, w, 7);
+      // Double dashed amber center line
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.88)';
+      for (let x = 18; x < w; x += 96) {
+        ctx.fillRect(x, h / 2 - 8, 56, 5);
+        ctx.fillRect(x, h / 2 + 3, 56, 5);
+      }
+    } else {
+      const edgeOffset = Math.round(0.32 * pxPerM);
+      const edgeThick = Math.max(4, Math.round(0.14 * pxPerM));
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.86)';
+      ctx.fillRect(0, edgeOffset, w, edgeThick);
+      ctx.fillRect(0, h - edgeOffset - edgeThick, w, edgeThick);
+
+      // Dashed white lane dividers between same-direction lanes
+      const halfSpanM = roadWidth * 0.5 - 0.39;
+      const laneSpanM = halfSpanM / lanes;
+      const dashThick = Math.max(3, Math.round(0.12 * pxPerM));
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.78)';
+      for (let k = 1; k < lanes; k++) {
+        const yOff = k * laneSpanM * pxPerM;
+        for (const dir of [-1, 1]) {
+          const ly = Math.round(h * 0.5 + dir * yOff - dashThick * 0.5);
+          for (let x = 18; x < w; x += 96) {
+            ctx.fillRect(x, ly, 46, dashThick);
+          }
+        }
+      }
+
+      // Double amber center divider separating opposing directions
+      const centerThick = Math.max(3, Math.round(0.1 * pxPerM));
+      const centerGap = Math.max(3, Math.round(0.12 * pxPerM));
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.9)';
+      ctx.fillRect(0, Math.round(h * 0.5 - centerGap * 0.5 - centerThick), w, centerThick);
+      ctx.fillRect(0, Math.round(h * 0.5 + centerGap * 0.5), w, centerThick);
     }
   } else if (kind === 'road-intersection') {
     paintAsphaltBase(ctx, w, h, 11000);
@@ -267,16 +314,39 @@ export function getRoadPathTexture(
     }
     ctx.fillRect(w / 2 + 12, h - 94, w / 2 - 44, 8);
   } else if (kind === 'road-crosswalk') {
-    paintAsphaltBase(ctx, w, h);
-    ctx.fillStyle = 'rgba(226, 232, 240, 0.82)';
-    ctx.fillRect(0, 18, w, 7);
-    ctx.fillRect(0, h - 25, w, 7);
-    // Bold zebra crosswalk bars + stop bars
-    ctx.fillStyle = 'rgba(241, 245, 249, 0.92)';
-    ctx.fillRect(72, 34, 10, h - 68);
-    ctx.fillRect(w - 82, 34, 10, h - 68);
-    for (let y = 44; y < h - 54; y += 36) {
-      ctx.fillRect(118, y, w - 236, 20);
+    const roadWidth = getStraightRoadWidth(lanes);
+    const pxPerM = h / roadWidth;
+    const specks = Math.round(9000 * (roadWidth / 9.0));
+    paintAsphaltBase(ctx, w, h, specks);
+
+    if (lanes <= 1) {
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.82)';
+      ctx.fillRect(0, 18, w, 7);
+      ctx.fillRect(0, h - 25, w, 7);
+      // Bold zebra crosswalk bars + stop bars
+      ctx.fillStyle = 'rgba(241, 245, 249, 0.92)';
+      ctx.fillRect(72, 34, 10, h - 68);
+      ctx.fillRect(w - 82, 34, 10, h - 68);
+      for (let y = 44; y < h - 54; y += 36) {
+        ctx.fillRect(118, y, w - 236, 20);
+      }
+    } else {
+      const edgeOffset = Math.round(0.32 * pxPerM);
+      const edgeThick = Math.max(4, Math.round(0.14 * pxPerM));
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.84)';
+      ctx.fillRect(0, edgeOffset, w, edgeThick);
+      ctx.fillRect(0, h - edgeOffset - edgeThick, w, edgeThick);
+
+      const padY = Math.round(0.62 * pxPerM);
+      ctx.fillStyle = 'rgba(241, 245, 249, 0.92)';
+      ctx.fillRect(72, padY, 10, h - padY * 2);
+      ctx.fillRect(w - 82, padY, 10, h - padY * 2);
+
+      const barH = Math.max(8, Math.round(0.36 * pxPerM));
+      const pitch = Math.max(14, Math.round(0.66 * pxPerM));
+      for (let y = padY + 6; y <= h - padY - barH - 4; y += pitch) {
+        ctx.fillRect(118, y, w - 236, barH);
+      }
     }
   } else if (kind === 'road-roundabout') {
     paintAsphaltBase(ctx, w, h, 12000);
@@ -430,7 +500,7 @@ export function getRoadPathTexture(
   tex.wrapT = kind === 'asphalt-plain' ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
   tex.anisotropy = maxAnisotropy;
   tex.needsUpdate = true;
-  roadPathTextureCache.set(kind, tex);
+  roadPathTextureCache.set(cacheKey, tex);
   return tex;
 }
 

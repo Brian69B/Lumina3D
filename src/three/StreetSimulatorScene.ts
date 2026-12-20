@@ -12,10 +12,12 @@ import {
   DEFAULT_INPUT_CONTROLS,
   FIXTURE_MAX_X,
   FIXTURE_MAX_Z,
+  getStraightRoadWidth,
   getTimeOfDayFromAmbientMode,
   getTimeOfDayKelvin,
   InputControlsConfig,
   isBuildingKind,
+  isMultiLaneRoadKind,
   isRoadOrPathKind,
   isVehicleKind,
   LIGHT_SENSOR_HEAD_HEIGHT,
@@ -25,6 +27,7 @@ import {
   MAX_TIME_OF_DAY,
   MIN_TIME_OF_DAY,
   MouseDragButton,
+  normalizeRoadLanesPerDirection,
   PhotometricStats,
   SelectedSidewalkInfo,
   StreetRouteId,
@@ -1145,17 +1148,19 @@ function buildWalkGraph(
           : kind === 'road-crosswalk'
             ? 3.0
             : 4.0;
-      const nMid = !hiddenSet.has('north') ? addLocal(0, -5.95) : -1;
-      const sMid = !hiddenSet.has('south') ? addLocal(0, 5.95) : -1;
+      const halfW = getStraightRoadWidth(target.lanesPerDirection) * 0.5;
+      const walkOff = halfW + 1.45;
+      const nMid = !hiddenSet.has('north') ? addLocal(0, -walkOff) : -1;
+      const sMid = !hiddenSet.has('south') ? addLocal(0, walkOff) : -1;
       if (nMid >= 0) {
-        const nW = addLocal(-halfL, -5.95, false, -1, 0);
-        const nE = addLocal(halfL, -5.95, false, 1, 0);
+        const nW = addLocal(-halfL, -walkOff, false, -1, 0);
+        const nE = addLocal(halfL, -walkOff, false, 1, 0);
         addEdge(nW, nMid, false);
         addEdge(nMid, nE, false);
       }
       if (sMid >= 0) {
-        const sW = addLocal(-halfL, 5.95, false, -1, 0);
-        const sE = addLocal(halfL, 5.95, false, 1, 0);
+        const sW = addLocal(-halfL, walkOff, false, -1, 0);
+        const sE = addLocal(halfL, walkOff, false, 1, 0);
         addEdge(sW, sMid, false);
         addEdge(sMid, sE, false);
       }
@@ -1580,10 +1585,20 @@ function getRoundaboutArmMask(rbTarget: StreetTarget, allTargets: StreetTarget[]
   return connectedCount >= 2 ? mask : 15;
 }
 
-function getRoadSpatialRadius(kind: TargetKind, length?: number): number {
+function getRoadSpatialRadius(
+  kind: TargetKind,
+  length?: number,
+  lanesPerDirection?: number,
+): number {
   switch (kind) {
-    case 'road-2lane':
-      return Math.hypot((length && length > 0 ? length * 0.5 : 4.0) + 1.0, 7.5) + 1.5;
+    case 'road-2lane': {
+      const halfW = getStraightRoadWidth(lanesPerDirection) * 0.5;
+      return Math.hypot((length && length > 0 ? length * 0.5 : 4.0) + 1.0, halfW + 3.0) + 1.5;
+    }
+    case 'road-crosswalk': {
+      const halfW = getStraightRoadWidth(lanesPerDirection) * 0.5;
+      return Math.hypot(4.0, halfW + 3.0) + 1.5;
+    }
     case 'road-roundabout':
       return 15.0;
     case 'road-curve-45':
@@ -1617,11 +1632,13 @@ function isPointInsideRoadTargetLocal(
   lz: number,
   armMask = 15,
   length?: number,
+  lanesPerDirection?: number,
 ): boolean {
   switch (kind) {
     case 'road-2lane': {
       const halfL = length && length > 0 ? length * 0.5 : 4.0;
-      return Math.abs(lx) <= halfL + 0.04 && Math.abs(lz) <= 4.54;
+      const halfW = getStraightRoadWidth(lanesPerDirection) * 0.5;
+      return Math.abs(lx) <= halfL + 0.04 && Math.abs(lz) <= halfW + 0.04;
     }
     case 'road-intersection':
       return (
@@ -1631,8 +1648,10 @@ function isPointInsideRoadTargetLocal(
       );
     case 'road-t-junction':
       return Math.abs(lx) <= 4.54 && Math.abs(lz) <= 4.54;
-    case 'road-crosswalk':
-      return Math.abs(lx) <= 3.04 && Math.abs(lz) <= 4.54;
+    case 'road-crosswalk': {
+      const halfW = getStraightRoadWidth(lanesPerDirection) * 0.5;
+      return Math.abs(lx) <= 3.04 && Math.abs(lz) <= halfW + 0.04;
+    }
     case 'road-turn-90': {
       if (lx < -6.04 || lz > 6.04) return false;
       const r = Math.hypot(lx + 6, lz - 6);
@@ -1671,18 +1690,22 @@ function getSidewalkPartKeyLocal(
   lz: number,
   armMask = 15,
   length?: number,
+  lanesPerDirection?: number,
 ): string | null {
   const ax = Math.abs(lx);
   const az = Math.abs(lz);
   switch (kind) {
     case 'road-2lane': {
       const halfL = length && length > 0 ? length * 0.5 : 4.0;
-      if (ax > halfL || az < 4.74 || az > 7.24) return null;
+      const halfW = getStraightRoadWidth(lanesPerDirection) * 0.5;
+      if (ax > halfL || az < halfW + 0.24 || az > halfW + 2.74) return null;
       return lz < 0 ? 'north' : 'south';
     }
-    case 'road-crosswalk':
-      if (ax > 3.0 || az < 4.74 || az > 7.24) return null;
+    case 'road-crosswalk': {
+      const halfW = getStraightRoadWidth(lanesPerDirection) * 0.5;
+      if (ax > 3.0 || az < halfW + 0.24 || az > halfW + 2.74) return null;
       return lz < 0 ? 'north' : 'south';
+    }
     case 'road-intersection':
       if (ax >= 4.5 && ax <= 7.24 && az >= 4.5 && az <= 7.24 && !(ax < 4.74 && az < 4.74)) {
         return `${lz < 0 ? 'n' : 's'}${lx < 0 ? 'w' : 'e'}`;
@@ -1756,8 +1779,9 @@ function isPointInsideTargetSidewalkLocal(
   armMask = 15,
   length?: number,
   hiddenSet?: Set<string>,
+  lanesPerDirection?: number,
 ): boolean {
-  const partKey = getSidewalkPartKeyLocal(kind, lx, lz, armMask, length);
+  const partKey = getSidewalkPartKeyLocal(kind, lx, lz, armMask, length, lanesPerDirection);
   if (!partKey) return false;
   return !hiddenSet || !hiddenSet.has(partKey);
 }
@@ -1796,6 +1820,7 @@ function isPointInsideModularRoadway(
         lz,
         entry.armMask,
         entry.target.length,
+        entry.target.lanesPerDirection,
       )
     ) {
       return true;
@@ -2000,6 +2025,7 @@ function classifySidewalkAtPoint(
         entry.armMask,
         entry.target.length,
         entry.hiddenSet,
+        entry.target.lanesPerDirection,
       )
     ) {
       return 'road';
@@ -2885,6 +2911,7 @@ export class StreetSimulatorScene {
             prev.armMask,
             prev.target.length,
             prev.hiddenSet,
+            prev.target.lanesPerDirection,
           )
         ) {
           return true;
@@ -2997,7 +3024,7 @@ export class StreetSimulatorScene {
     const roadEntries: RoadSpatialEntry[] = [];
     for (const t of targets) {
       if (!t.kind.startsWith('road-')) continue;
-      const r = getRoadSpatialRadius(t.kind, t.length);
+      const r = getRoadSpatialRadius(t.kind, t.length, t.lanesPerDirection);
       const armMask = t.kind === 'road-roundabout' ? getRoundaboutArmMask(t, targets) : undefined;
       roadEntries.push({
         target: t,
@@ -3048,7 +3075,7 @@ export class StreetSimulatorScene {
           cos: entry.cos,
           sin: entry.sin,
           halfL: 3.0,
-          halfW: 4.5,
+          halfW: getStraightRoadWidth(entry.target.lanesPerDirection) * 0.5,
         });
       }
     }
@@ -3159,19 +3186,25 @@ export class StreetSimulatorScene {
       if (kind === 'road-2lane') {
         const halfL =
           entry.target.length && entry.target.length > 0 ? entry.target.length * 0.5 : 4.0;
+        const halfW = getStraightRoadWidth(entry.target.lanesPerDirection) * 0.5;
+        const swIn = halfW + 0.24;
+        const swOut = halfW + 2.74;
         const uSegs = Math.max(8, Math.round(halfL * 4));
         emitSidewalkPart(entry, idx, 'north', [
-          { uVals: lin(-halfL, halfL, uSegs), vVals: lin(-7.24, -4.74, 4), localPoint: (lx, lz) => [lx, lz] },
+          { uVals: lin(-halfL, halfL, uSegs), vVals: lin(-swOut, -swIn, 4), localPoint: (lx, lz) => [lx, lz] },
         ]);
         emitSidewalkPart(entry, idx, 'south', [
-          { uVals: lin(-halfL, halfL, uSegs), vVals: lin(4.74, 7.24, 4), localPoint: (lx, lz) => [lx, lz] },
+          { uVals: lin(-halfL, halfL, uSegs), vVals: lin(swIn, swOut, 4), localPoint: (lx, lz) => [lx, lz] },
         ]);
       } else if (kind === 'road-crosswalk') {
+        const halfW = getStraightRoadWidth(entry.target.lanesPerDirection) * 0.5;
+        const swIn = halfW + 0.24;
+        const swOut = halfW + 2.74;
         emitSidewalkPart(entry, idx, 'north', [
-          { uVals: lin(-3, 3, 12), vVals: lin(-7.24, -4.74, 4), localPoint: (lx, lz) => [lx, lz] },
+          { uVals: lin(-3, 3, 12), vVals: lin(-swOut, -swIn, 4), localPoint: (lx, lz) => [lx, lz] },
         ]);
         emitSidewalkPart(entry, idx, 'south', [
-          { uVals: lin(-3, 3, 12), vVals: lin(4.74, 7.24, 4), localPoint: (lx, lz) => [lx, lz] },
+          { uVals: lin(-3, 3, 12), vVals: lin(swIn, swOut, 4), localPoint: (lx, lz) => [lx, lz] },
         ]);
       } else if (kind === 'road-intersection') {
         for (const sx of [-1, 1]) {
@@ -5040,10 +5073,11 @@ export class StreetSimulatorScene {
             : target.kind === 'road-crosswalk'
               ? 3.0
               : 4.0;
-        if (Math.abs(u) > halfL + 1.5 || Math.abs(v - 12.0) > 3.6) continue;
+        const targetDist = getStraightRoadWidth(target.lanesPerDirection) * 0.5 + 7.5;
+        if (Math.abs(u) > halfL + 1.5 || Math.abs(v - targetDist) > 3.6) continue;
         const uSnapped = clamp(Math.round(u * 2) / 2, -halfL, halfL);
-        const cx = target.position.x + uSnapped * tx + 12.0 * side * nx;
-        const cz = target.position.z + uSnapped * tz + 12.0 * side * nz;
+        const cx = target.position.x + uSnapped * tx + targetDist * side * nx;
+        const cz = target.position.z + uSnapped * tz + targetDist * side * nz;
         const d = Math.hypot(cx - rawX, cz - rawZ);
         if (d < bestDist) {
           bestDist = d;
@@ -5295,6 +5329,7 @@ export class StreetSimulatorScene {
           entry.armMask,
           entry.target.length,
           entry.hiddenSet,
+          entry.target.lanesPerDirection,
         )
       ) {
         return true;
@@ -6689,7 +6724,7 @@ export class StreetSimulatorScene {
         )
         .map(
           (t) =>
-            `${t.id}:${t.kind}:${t.position.x.toFixed(2)},${t.position.z.toFixed(2)},${t.rotationY.toFixed(3)},${t.width ?? 0},${t.length ?? 0},${(t.hiddenSidewalks ?? []).join(',')}`,
+            `${t.id}:${t.kind}:${t.position.x.toFixed(2)},${t.position.z.toFixed(2)},${t.rotationY.toFixed(3)},${t.width ?? 0},${t.length ?? 0},${t.lanesPerDirection ?? 1},${(t.hiddenSidewalks ?? []).join(',')}`,
         )
         .join('|');
       if (roadSig !== this.lastRoadSignature) {
@@ -6710,7 +6745,7 @@ export class StreetSimulatorScene {
         )
         .map(
           (t) =>
-            `${t.id}:${t.kind}:${t.position.x.toFixed(2)},${t.position.z.toFixed(2)},${t.rotationY.toFixed(3)},${t.width ?? 0},${t.length ?? 0},${(t.hiddenSidewalks ?? []).join(',')}`,
+            `${t.id}:${t.kind}:${t.position.x.toFixed(2)},${t.position.z.toFixed(2)},${t.rotationY.toFixed(3)},${t.width ?? 0},${t.length ?? 0},${t.lanesPerDirection ?? 1},${(t.hiddenSidewalks ?? []).join(',')}`,
         )
         .join('|');
       if (roadLayoutChanged || doorLayoutSig !== this.lastDoorLayoutSignature) {
@@ -6948,11 +6983,15 @@ export class StreetSimulatorScene {
         let group = this.targetGroups.get(t.id);
         const colorKey = t.color ?? '';
         const lenKey = isRoadOrPathKind(t.kind) ? (t.length ?? 0) : 0;
+        const lanesKey = isMultiLaneRoadKind(t.kind)
+          ? normalizeRoadLanesPerDirection(t.lanesPerDirection)
+          : 1;
         if (
           group &&
           (group.userData.targetKind !== t.kind ||
             group.userData.targetColor !== colorKey ||
-            group.userData.targetLength !== lenKey)
+            group.userData.targetLength !== lenKey ||
+            group.userData.targetLanes !== lanesKey)
         ) {
           this.disposeGhostGroup(group);
           this.targetGroups.delete(t.id);
@@ -6969,10 +7008,12 @@ export class StreetSimulatorScene {
             maxAniso,
             t.color,
             t.length,
+            t.lanesPerDirection,
           );
           group.userData.targetKind = t.kind;
           group.userData.targetColor = colorKey;
           group.userData.targetLength = lenKey;
+          group.userData.targetLanes = lanesKey;
           attachLuxOverlayToObject(group, this.luxOverlayState);
           this.scene.add(group);
           this.targetGroups.set(t.id, group);
@@ -8952,7 +8993,8 @@ export class StreetSimulatorScene {
 
       for (const curb of curbMeshes) {
         const side = curb.userData.roadCurbSide as number;
-        const curbLz = side * 4.62;
+        const halfW = (curb.userData.roadHalfW as number | undefined) ?? getStraightRoadWidth(road.lanesPerDirection) * 0.5;
+        const curbLz = side * (halfW + 0.12);
         const cuts: Array<[number, number]> = [];
 
         for (const conn of connectors) {

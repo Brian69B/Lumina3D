@@ -40,6 +40,7 @@ import {
   List,
   Milestone,
   MousePointer2,
+  Pencil,
   Pin,
   Play,
   Plus,
@@ -112,6 +113,7 @@ interface ControlDockProps {
   onRotateTarget: (id: string, deltaRad?: number) => void;
   onToggleTargetMotion: (id: string) => void;
   onToggleTargetHidden: (id: string) => void;
+  onRenameTarget: (id: string, nextLabel: string) => void;
   onRemoveTarget: (id: string) => void;
   onClearTargets: () => void;
   onRemoveAllSidewalks: () => void;
@@ -654,6 +656,7 @@ export const ControlDock = memo(function ControlDock({
   onRotateTarget,
   onToggleTargetMotion,
   onToggleTargetHidden,
+  onRenameTarget,
   onRemoveTarget,
   onClearTargets,
   onRemoveAllSidewalks,
@@ -687,6 +690,8 @@ export const ControlDock = memo(function ControlDock({
   const [buildingSubFilter, setBuildingSubFilter] = useState<BuildingSubFilter>('All');
   const [builderSearch, setBuilderSearch] = useState('');
   const [showBuilderObjects, setShowBuilderObjects] = useState(false);
+  const [editingTargetId, setEditingTargetId] = useState<string | null>(null);
+  const [editingTargetDraft, setEditingTargetDraft] = useState('');
   const dockImportRef = useRef<HTMLInputElement | null>(null);
 
   const hideDockToggle = isUiDisabled(disabledUi, 'dockToggle');
@@ -702,10 +707,43 @@ export const ControlDock = memo(function ControlDock({
   const hideGrid = hideAllOverlays || isUiDisabled(disabledUi, 'overlayGrid');
   const hasVisibleOverlay = !hideBeamShell || !hideLuxIsolines || !hideGrid;
   const hideBuilderStaticToggle = isUiDisabled(disabledUi, 'builderStaticToggle');
+  const hideBuilderObjectsButton = isUiDisabled(disabledUi, 'builderObjectsButton');
+  const hideBuilderSidewalksButton = isUiDisabled(disabledUi, 'builderSidewalksButton');
+  const hideBuilderClearButton = isUiDisabled(disabledUi, 'builderClearButton');
   const hidePresetsList = isUiDisabled(disabledUi, 'presetsList');
   const hideCameraViews = isUiDisabled(disabledUi, 'cameraViews');
   const hideExportImportPanel = isUiDisabled(disabledUi, 'exportImportPanel');
   const hideImportScene = isUiDisabled(disabledUi, 'importScene');
+
+  const hideHeight = isUiDisabled(disabledUi, 'height');
+  const hideTilt = isUiDisabled(disabledUi, 'tilt');
+  const hideBeamSpread = isUiDisabled(disabledUi, 'beamSpread');
+  const hideAimYaw = isUiDisabled(disabledUi, 'aimYaw');
+  const hidePosition = isUiDisabled(disabledUi, 'position');
+  const hideGeometryPanel =
+    isUiDisabled(disabledUi, 'geometryPanel') ||
+    (hideHeight && hideTilt && hideBeamSpread && hideAimYaw && hidePosition);
+
+  const hideColorMode = isUiDisabled(disabledUi, 'colorMode');
+  const hideLumens = isUiDisabled(disabledUi, 'lumens');
+  const hideColorTemp = isUiDisabled(disabledUi, 'colorTemp');
+  const hideCustomColor = isUiDisabled(disabledUi, 'customColor');
+  const hideLuxThreshold = isUiDisabled(disabledUi, 'luxThreshold');
+  const hideOutputPanel =
+    isUiDisabled(disabledUi, 'outputPanel') ||
+    (hideColorMode && hideLumens && hideColorTemp && hideCustomColor && hideLuxThreshold);
+
+  const hideShielding = isUiDisabled(disabledUi, 'shielding');
+  const visibleBeamColumnCount =
+    (hideGeometryPanel ? 0 : 1) +
+    (hideOutputPanel ? 0 : 1) +
+    (hideShielding ? 0 : 1);
+  const beamColumnSpanClass =
+    visibleBeamColumnCount === 1
+      ? 'lg:col-span-12'
+      : visibleBeamColumnCount === 2
+        ? 'lg:col-span-6'
+        : 'lg:col-span-4';
 
   const visibleTabs: ReadonlyArray<{
     id: DockTab;
@@ -1101,9 +1139,15 @@ export const ControlDock = memo(function ControlDock({
             )}
 
             {effectiveTab === 'lighting' && activeFixture && (
+              visibleBeamColumnCount === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-400">
+                  Beam controls are disabled for this map.
+                </div>
+              ) : (
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:divide-x lg:divide-slate-800/75">
                 {/* Column 1: Geometry & Aim */}
-                <div className="flex flex-col gap-2.5 lg:col-span-4 lg:pr-1">
+                {!hideGeometryPanel && (
+                <div className={`flex flex-col gap-2.5 ${beamColumnSpanClass} lg:pr-1`}>
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-slate-200 whitespace-nowrap">
                       Geometry & Aim
@@ -1139,7 +1183,9 @@ export const ControlDock = memo(function ControlDock({
                   </div>
 
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-1">
-                    <div className="grid grid-cols-2 gap-3">
+                    {(!hideHeight || !hideTilt) && (
+                    <div className={`grid gap-3 ${!hideHeight && !hideTilt ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                      {!hideHeight && (
                       <div className="space-y-1">
                         <div className="flex items-baseline justify-between">
                           <label
@@ -1167,7 +1213,9 @@ export const ControlDock = memo(function ControlDock({
                           className="instrument-slider"
                         />
                       </div>
+                      )}
 
+                      {!hideTilt && (
                       <div className="space-y-1">
                         <div className="flex items-baseline justify-between">
                           <label
@@ -1195,9 +1243,12 @@ export const ControlDock = memo(function ControlDock({
                           className="instrument-slider"
                         />
                       </div>
+                      )}
                     </div>
+                    )}
 
                     {/* Beam Spread */}
+                    {!hideBeamSpread && (
                     <div className="space-y-1 border-t border-slate-800/70 pt-2">
                       <div className="flex items-baseline justify-between gap-2">
                         <label
@@ -1246,34 +1297,41 @@ export const ControlDock = memo(function ControlDock({
                         ))}
                       </div>
                     </div>
+                    )}
 
                     {/* Aim Yaw & Pole Coordinates */}
+                    {(!hideAimYaw || !hidePosition) && (
                     <div className="space-y-1.5 border-t border-slate-800/70 pt-2">
-                      <div className="flex items-baseline justify-between">
-                        <label
-                          htmlFor="slider-yaw"
-                          className="text-[11px] font-medium text-slate-300"
-                        >
-                          Aim Yaw
-                        </label>
-                        <span className="font-mono-tabular text-xs font-semibold text-slate-200">
-                          {activeFixture.yawAngle}°
-                        </span>
-                      </div>
-                      <input
-                        id="slider-yaw"
-                        type="range"
-                        min={-180}
-                        max={180}
-                        step={1}
-                        value={activeFixture.yawAngle}
-                        onChange={(e) =>
-                          onUpdateFixture(activeFixture.id, {
-                            yawAngle: parseInt(e.target.value, 10),
-                          })
-                        }
-                        className="instrument-slider"
-                      />
+                      {!hideAimYaw && (
+                      <>
+                        <div className="flex items-baseline justify-between">
+                          <label
+                            htmlFor="slider-yaw"
+                            className="text-[11px] font-medium text-slate-300"
+                          >
+                            Aim Yaw
+                          </label>
+                          <span className="font-mono-tabular text-xs font-semibold text-slate-200">
+                            {activeFixture.yawAngle}°
+                          </span>
+                        </div>
+                        <input
+                          id="slider-yaw"
+                          type="range"
+                          min={-180}
+                          max={180}
+                          step={1}
+                          value={activeFixture.yawAngle}
+                          onChange={(e) =>
+                            onUpdateFixture(activeFixture.id, {
+                              yawAngle: parseInt(e.target.value, 10),
+                            })
+                          }
+                          className="instrument-slider"
+                        />
+                      </>
+                      )}
+                      {!hidePosition && (
                       <div className="flex items-center justify-between gap-2 pt-0.5">
                         <span className="text-[11px] text-slate-400 whitespace-nowrap">
                           Position
@@ -1321,16 +1379,21 @@ export const ControlDock = memo(function ControlDock({
                           </label>
                         </div>
                       </div>
+                      )}
                     </div>
+                    )}
                   </div>
                 </div>
+                )}
 
                 {/* Column 2: Output, Color & Lux Threshold */}
-                <div className="flex flex-col gap-2.5 lg:col-span-4 lg:pl-4 lg:pr-1">
+                {!hideOutputPanel && (
+                <div className={`flex flex-col gap-2.5 ${beamColumnSpanClass} ${!hideGeometryPanel ? 'lg:pl-4' : ''} lg:pr-1`}>
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-slate-200">
                       Output & Color
                     </span>
+                    {!hideColorMode && (
                     <div className="flex items-center gap-1 rounded-lg bg-slate-900/90 p-1">
                       <button
                         type="button"
@@ -1364,9 +1427,11 @@ export const ControlDock = memo(function ControlDock({
                         RGB
                       </button>
                     </div>
+                    )}
                   </div>
 
                   {/* Luminous Flux */}
+                  {!hideLumens && (
                   <div className="space-y-1">
                     <div className="flex items-baseline justify-between">
                       <label
@@ -1394,45 +1459,52 @@ export const ControlDock = memo(function ControlDock({
                       className="instrument-slider"
                     />
                   </div>
+                  )}
 
                   {/* Color Temperature & Custom Swatches */}
+                  {(!hideColorTemp || !hideCustomColor) && (
                   <div className="space-y-1.5 border-t border-slate-800/70 pt-2">
-                    <div className="flex items-baseline justify-between">
-                      <label
-                        htmlFor="slider-kelvin"
-                        className="text-[11px] font-medium text-slate-300"
-                      >
-                        Color Temperature
-                      </label>
-                      <span className="font-mono-tabular text-xs font-semibold text-slate-100">
-                        {activeFixture.useCustomColor
-                          ? activeFixture.customColor.toUpperCase()
-                          : `${activeFixture.kelvin} K`}
-                      </span>
-                    </div>
-                    <input
-                      id="slider-kelvin"
-                      type="range"
-                      min={1800}
-                      max={10000}
-                      step={100}
-                      value={activeFixture.kelvin}
-                      onChange={(e) =>
-                        onUpdateFixture(activeFixture.id, {
-                          kelvin: parseInt(e.target.value, 10),
-                          useCustomColor: false,
-                        })
-                      }
-                      className="instrument-slider"
-                    />
-                    <div
-                      className="h-1 w-full rounded-full"
-                      style={{
-                        background:
-                          'linear-gradient(90deg, #ff7e2e 0%, #ffb46b 25%, #fff2dc 50%, #dceaff 75%, #a8c9ff 100%)',
-                      }}
-                    />
+                    {!hideColorTemp && (
+                    <>
+                      <div className="flex items-baseline justify-between">
+                        <label
+                          htmlFor="slider-kelvin"
+                          className="text-[11px] font-medium text-slate-300"
+                        >
+                          Color Temperature
+                        </label>
+                        <span className="font-mono-tabular text-xs font-semibold text-slate-100">
+                          {activeFixture.useCustomColor
+                            ? activeFixture.customColor.toUpperCase()
+                            : `${activeFixture.kelvin} K`}
+                        </span>
+                      </div>
+                      <input
+                        id="slider-kelvin"
+                        type="range"
+                        min={1800}
+                        max={10000}
+                        step={100}
+                        value={activeFixture.kelvin}
+                        onChange={(e) =>
+                          onUpdateFixture(activeFixture.id, {
+                            kelvin: parseInt(e.target.value, 10),
+                            useCustomColor: false,
+                          })
+                        }
+                        className="instrument-slider"
+                      />
+                      <div
+                        className="h-1 w-full rounded-full"
+                        style={{
+                          background:
+                            'linear-gradient(90deg, #ff7e2e 0%, #ffb46b 25%, #fff2dc 50%, #dceaff 75%, #a8c9ff 100%)',
+                        }}
+                      />
+                    </>
+                    )}
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      {!hideColorTemp && (
                       <div className="flex flex-wrap items-center gap-1.5">
                         {KELVIN_STOPS.map((k) => (
                           <button
@@ -1456,6 +1528,8 @@ export const ControlDock = memo(function ControlDock({
                           </button>
                         ))}
                       </div>
+                      )}
+                      {!hideCustomColor && (
                       <div className="flex items-center gap-1.5">
                         <input
                           type="color"
@@ -1485,10 +1559,13 @@ export const ControlDock = memo(function ControlDock({
                           />
                         ))}
                       </div>
+                      )}
                     </div>
                   </div>
+                  )}
 
                   {/* Lux Threshold & Ground Coverage */}
+                  {!hideLuxThreshold && (
                   <div className="space-y-1.5 border-t border-slate-800/70 pt-2">
                     <div className="flex items-baseline justify-between gap-2">
                       <label
@@ -1567,10 +1644,13 @@ export const ControlDock = memo(function ControlDock({
                       })}
                     </div>
                   </div>
+                  )}
                 </div>
+                )}
 
                 {/* Column 3: 360-degree Interactive Light Shield Dial */}
-                <div className="lg:col-span-4">
+                {!hideShielding && (
+                <div className={`${beamColumnSpanClass} ${!hideGeometryPanel || !hideOutputPanel ? 'lg:pl-4' : ''}`}>
                   <LightShieldDial
                     fixture={activeFixture}
                     onChangeMask={(mask) =>
@@ -1581,7 +1661,9 @@ export const ControlDock = memo(function ControlDock({
                     }
                   />
                 </div>
+                )}
               </div>
+              )
             )}
 
             {effectiveTab === 'builder' && (
@@ -1685,6 +1767,7 @@ export const ControlDock = memo(function ControlDock({
                       <RotateCw className="h-3.5 w-3.5 text-cyan-400" />
                       <span className="font-mono-tabular">{builderAngleDeg}°</span>
                     </button>
+                    {!hideBuilderObjectsButton && (
                     <button
                       type="button"
                       onClick={() => setShowBuilderObjects((prev) => !prev)}
@@ -1701,6 +1784,8 @@ export const ControlDock = memo(function ControlDock({
                         Objects ({targets.length})
                       </span>
                     </button>
+                    )}
+                    {!hideBuilderSidewalksButton && (
                     <button
                       type="button"
                       disabled={!hasRemovableSidewalk}
@@ -1711,6 +1796,8 @@ export const ControlDock = memo(function ControlDock({
                       <Trash2 className="h-3.5 w-3.5" />
                       <span>No Sidewalks</span>
                     </button>
+                    )}
+                    {!hideBuilderClearButton && (
                     <button
                       type="button"
                       disabled={targets.length === 0}
@@ -1721,6 +1808,7 @@ export const ControlDock = memo(function ControlDock({
                       <Trash2 className="h-3.5 w-3.5" />
                       <span>Clear ({targets.length})</span>
                     </button>
+                    )}
                   </div>
                 </div>
 
@@ -1797,38 +1885,77 @@ export const ControlDock = memo(function ControlDock({
                                   isSel ? 'bg-cyan-500/12' : 'hover:bg-slate-900/60'
                                 }`}
                               >
-                                <button
-                                  type="button"
-                                  onClick={() => onSelectTarget(t.id)}
-                                  className="flex min-h-[34px] flex-1 items-center gap-2 text-left min-w-0"
-                                >
-                                  <span
-                                    className={`text-xs font-medium truncate ${
-                                      t.hidden ? 'text-slate-400' : 'text-slate-100'
-                                    }`}
+                                {editingTargetId === t.id ? (
+                                  <div className="flex flex-1 items-center gap-1.5 min-w-0">
+                                    <input
+                                      type="text"
+                                      autoFocus
+                                      maxLength={80}
+                                      value={editingTargetDraft}
+                                      onChange={(e) => setEditingTargetDraft(e.target.value)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          onRenameTarget(t.id, editingTargetDraft);
+                                          setEditingTargetId(null);
+                                        } else if (e.key === 'Escape') {
+                                          e.stopPropagation();
+                                          setEditingTargetId(null);
+                                        }
+                                      }}
+                                      onBlur={() => {
+                                        onRenameTarget(t.id, editingTargetDraft);
+                                        setEditingTargetId(null);
+                                      }}
+                                      aria-label="Object name"
+                                      className="h-7 flex-1 min-w-[120px] rounded-md border border-cyan-500/60 bg-slate-950/90 px-2 text-xs font-medium text-white focus:border-cyan-400 focus:outline-none"
+                                    />
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => onSelectTarget(t.id)}
+                                    className="flex min-h-[34px] flex-1 items-center gap-2 text-left min-w-0"
                                   >
-                                    {t.label}
-                                  </span>
-                                  <span className="font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap">
-                                    {t.kind === 'light-sensor'
-                                      ? `${computeIlluminanceAtPoint(
-                                          {
-                                            x: t.position.x,
-                                            y: LIGHT_SENSOR_HEAD_HEIGHT,
-                                            z: t.position.z,
-                                          },
-                                          { x: 0, y: 1, z: 0 },
-                                          fixtures,
-                                        ).toFixed(1)} lx · `
-                                      : ''}
-                                    {t.hidden ? 'Hidden · ' : ''}
-                                    {isMovableKind(t.kind) && !t.motion ? 'Static · ' : ''}
-                                    {bldgH ? `${bldgH.toFixed(1)}m · ` : ''}
-                                    {deg}°
-                                  </span>
-                                </button>
+                                    <span
+                                      className={`text-xs font-medium truncate ${
+                                        t.hidden ? 'text-slate-400' : 'text-slate-100'
+                                      }`}
+                                    >
+                                      {t.label}
+                                    </span>
+                                    <span className="font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap">
+                                      {t.kind === 'light-sensor'
+                                        ? `${computeIlluminanceAtPoint(
+                                            {
+                                              x: t.position.x,
+                                              y: LIGHT_SENSOR_HEAD_HEIGHT,
+                                              z: t.position.z,
+                                            },
+                                            { x: 0, y: 1, z: 0 },
+                                            fixtures,
+                                          ).toFixed(1)} lx · `
+                                        : ''}
+                                      {t.hidden ? 'Hidden · ' : ''}
+                                      {isMovableKind(t.kind) && !t.motion ? 'Static · ' : ''}
+                                      {bldgH ? `${bldgH.toFixed(1)}m · ` : ''}
+                                      {deg}°
+                                    </span>
+                                  </button>
+                                )}
 
                                 <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    title="Rename object"
+                                    aria-label="Rename object"
+                                    onClick={() => {
+                                      setEditingTargetId(t.id);
+                                      setEditingTargetDraft(t.label);
+                                    }}
+                                    className="flex h-8 w-8 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-cyan-200"
+                                  >
+                                    <Pencil className="h-3.5 w-3.5" />
+                                  </button>
                                   {t.kind === 'light-sensor' && (
                                     <button
                                       type="button"
@@ -2210,30 +2337,69 @@ export const ControlDock = memo(function ControlDock({
                             isSel ? 'bg-cyan-500/12' : 'hover:bg-slate-900/60'
                           }`}
                         >
-                          <button
-                            type="button"
-                            onClick={() => onSelectTarget(t.id)}
-                            className="flex min-h-[36px] flex-1 items-center gap-2 text-left min-w-0"
-                          >
-                            <span className={`text-xs font-medium truncate ${t.hidden ? 'text-slate-400' : 'text-slate-100'}`}>
-                              {t.label}
-                            </span>
-                            <span className="font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap">
-                              {t.kind === 'light-sensor'
-                                ? `${computeIlluminanceAtPoint(
-                                    { x: t.position.x, y: LIGHT_SENSOR_HEAD_HEIGHT, z: t.position.z },
-                                    { x: 0, y: 1, z: 0 },
-                                    fixtures,
-                                  ).toFixed(1)} lx · `
-                                : ''}
-                              {t.hidden ? 'Hidden · ' : ''}
-                              {isMovableKind(t.kind) && !t.motion ? 'Static · ' : ''}
-                              {t.routeId === 'Crossing' ? 'Crossing · ' : ''}
-                              {bldgH ? `${bldgH.toFixed(1)}m · ` : ''}{deg}°
-                            </span>
-                          </button>
+                          {editingTargetId === t.id ? (
+                            <div className="flex flex-1 items-center gap-1.5 min-w-0">
+                              <input
+                                type="text"
+                                autoFocus
+                                maxLength={80}
+                                value={editingTargetDraft}
+                                onChange={(e) => setEditingTargetDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    onRenameTarget(t.id, editingTargetDraft);
+                                    setEditingTargetId(null);
+                                  } else if (e.key === 'Escape') {
+                                    e.stopPropagation();
+                                    setEditingTargetId(null);
+                                  }
+                                }}
+                                onBlur={() => {
+                                  onRenameTarget(t.id, editingTargetDraft);
+                                  setEditingTargetId(null);
+                                }}
+                                aria-label="Object name"
+                                className="h-8 flex-1 min-w-[120px] rounded-md border border-cyan-500/60 bg-slate-950/90 px-2 text-xs font-medium text-white focus:border-cyan-400 focus:outline-none"
+                              />
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => onSelectTarget(t.id)}
+                              className="flex min-h-[36px] flex-1 items-center gap-2 text-left min-w-0"
+                            >
+                              <span className={`text-xs font-medium truncate ${t.hidden ? 'text-slate-400' : 'text-slate-100'}`}>
+                                {t.label}
+                              </span>
+                              <span className="font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap">
+                                {t.kind === 'light-sensor'
+                                  ? `${computeIlluminanceAtPoint(
+                                      { x: t.position.x, y: LIGHT_SENSOR_HEAD_HEIGHT, z: t.position.z },
+                                      { x: 0, y: 1, z: 0 },
+                                      fixtures,
+                                    ).toFixed(1)} lx · `
+                                  : ''}
+                                {t.hidden ? 'Hidden · ' : ''}
+                                {isMovableKind(t.kind) && !t.motion ? 'Static · ' : ''}
+                                {t.routeId === 'Crossing' ? 'Crossing · ' : ''}
+                                {bldgH ? `${bldgH.toFixed(1)}m · ` : ''}{deg}°
+                              </span>
+                            </button>
+                          )}
 
                           <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              title="Rename object"
+                              aria-label="Rename object"
+                              onClick={() => {
+                                setEditingTargetId(t.id);
+                                setEditingTargetDraft(t.label);
+                              }}
+                              className="flex h-9 w-9 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-cyan-200"
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </button>
                             {t.kind === 'light-sensor' && (
                               <button
                                 type="button"

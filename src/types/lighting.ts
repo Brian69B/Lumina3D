@@ -186,15 +186,36 @@ export type UiElementId =
   | 'tabPresets'
   | 'tabControls'
   | 'fixtureSwitcher'
+  | 'geometryPanel'
+  | 'height'
+  | 'tilt'
+  | 'beamSpread'
+  | 'aimYaw'
+  | 'position'
+  | 'outputPanel'
+  | 'colorMode'
+  | 'lumens'
+  | 'colorTemp'
+  | 'customColor'
+  | 'luxThreshold'
+  | 'shielding'
   | 'overlays'
   | 'overlayBeamShell'
   | 'overlayLuxIsolines'
   | 'overlayGrid'
   | 'builderStaticToggle'
+  | 'builderObjectsButton'
+  | 'builderSidewalksButton'
+  | 'builderClearButton'
   | 'presetsList'
   | 'cameraViews'
   | 'exportImportPanel'
   | 'selectionInspector'
+  | 'inspectorRename'
+  | 'inspectorDimensions'
+  | 'inspectorLanes'
+  | 'inspectorRotate'
+  | 'inspectorDelete'
   | 'touchControls';
 
 export const VALID_UI_ELEMENTS: ReadonlySet<string> = new Set<UiElementId>([
@@ -211,15 +232,36 @@ export const VALID_UI_ELEMENTS: ReadonlySet<string> = new Set<UiElementId>([
   'tabPresets',
   'tabControls',
   'fixtureSwitcher',
+  'geometryPanel',
+  'height',
+  'tilt',
+  'beamSpread',
+  'aimYaw',
+  'position',
+  'outputPanel',
+  'colorMode',
+  'lumens',
+  'colorTemp',
+  'customColor',
+  'luxThreshold',
+  'shielding',
   'overlays',
   'overlayBeamShell',
   'overlayLuxIsolines',
   'overlayGrid',
   'builderStaticToggle',
+  'builderObjectsButton',
+  'builderSidewalksButton',
+  'builderClearButton',
   'presetsList',
   'cameraViews',
   'exportImportPanel',
   'selectionInspector',
+  'inspectorRename',
+  'inspectorDimensions',
+  'inspectorLanes',
+  'inspectorRotate',
+  'inspectorDelete',
   'touchControls',
 ]);
 
@@ -300,6 +342,31 @@ export function isRoadOrPathKind(kind: TargetKind): boolean {
   return kind.startsWith('road-') || kind.startsWith('path-') || kind === 'parking-lot';
 }
 
+export const MIN_ROAD_LANES_PER_DIRECTION = 1;
+export const MAX_ROAD_LANES_PER_DIRECTION = 4;
+
+export function isMultiLaneRoadKind(kind: TargetKind): boolean {
+  return kind === 'road-2lane' || kind === 'road-crosswalk';
+}
+
+export function normalizeRoadLanesPerDirection(lanes?: number): number {
+  if (typeof lanes !== 'number' || !Number.isFinite(lanes)) return 1;
+  return Math.min(
+    MAX_ROAD_LANES_PER_DIRECTION,
+    Math.max(MIN_ROAD_LANES_PER_DIRECTION, Math.round(lanes)),
+  );
+}
+
+/**
+ * Total straight-road asphalt width (meters) for N lanes per direction.
+ * Default 1 lane/dir = 2 total lanes = 9.0m (matches existing presets exactly).
+ * Each additional lane per direction adds 3.5m per side (7.0m total).
+ */
+export function getStraightRoadWidth(lanesPerDirection?: number): number {
+  const n = normalizeRoadLanesPerDirection(lanesPerDirection);
+  return 9.0 + (n - 1) * 7.0;
+}
+
 export function isVehicleKind(kind: TargetKind): boolean {
   return (
     kind === 'bike' ||
@@ -360,6 +427,7 @@ export interface StreetTarget {
   width?: number; // Custom width (X) in meters for building targets
   height?: number; // Custom height (Y) in meters for building targets
   length?: number; // Custom depth (Z) for buildings or segment length (X) for modular roads
+  lanesPerDirection?: number; // Straight road lanes per direction (1=2 lanes, 2=4 lanes, 3=6 lanes, 4=8 lanes)
   hiddenSidewalks?: string[]; // Removed attached sidewalk part keys for road targets
   hidden?: boolean; // Per-object visibility toggle (e.g. light sensors)
   motion?: 'walk' | 'drive';
@@ -495,6 +563,23 @@ export interface ScenePreset {
   fixtures: LightFixture[];
   targets: StreetTarget[];
   cameraPreset?: CameraPresetId;
+}
+
+export interface VictorySensorRule {
+  sensorId: string;
+  minLux?: number;
+  maxLux?: number;
+}
+
+export interface VictoryCondition {
+  enabled?: boolean;
+  title?: string;
+  message?: string;
+  minLux?: number;
+  maxLux?: number;
+  sensors?: VictorySensorRule[];
+  mode?: 'all' | 'any';
+  holdSeconds?: number;
 }
 
 export type MouseDragButton = 'left' | 'right' | 'middle';

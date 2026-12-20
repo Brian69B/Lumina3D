@@ -15,6 +15,8 @@ import {
   UiElementId,
   VALID_BUILDER_TOOLS,
   VALID_UI_ELEMENTS,
+  VictoryCondition,
+  VictorySensorRule,
   ViewportSettings,
   WeatherMode,
 } from '../types/lighting';
@@ -38,6 +40,8 @@ export interface ExportedSceneFile {
   builderLimits?: BuilderLimits;
   /** Optional list of UI element IDs to hide/disable for this map. */
   disabledUi?: UiElementId[];
+  /** Optional victory screen trigger when light sensors fall within a target lux range. */
+  victoryCondition?: VictoryCondition;
 }
 
 const VALID_AMBIENTS = new Set<AmbientMode>([
@@ -97,6 +101,7 @@ export function exportSceneAsJsonFile(
   activePresetId: string,
   builderLimits?: BuilderLimits,
   disabledUi?: UiElementId[],
+  victoryCondition?: VictoryCondition,
 ): string {
   const payload: ExportedSceneFile = {
     format: 'luminastreet-scene',
@@ -117,6 +122,7 @@ export function exportSceneAsJsonFile(
     targets,
     ...(builderLimits ? { builderLimits } : {}),
     ...(disabledUi && disabledUi.length > 0 ? { disabledUi } : {}),
+    ...(victoryCondition ? { victoryCondition } : {}),
   };
 
   const filename = `luminastreet-scene_${getTimestampSlug()}.json`;
@@ -271,25 +277,153 @@ function parseBuilderLimits(raw: unknown): BuilderLimits | undefined {
   return result;
 }
 
+const UI_ELEMENT_ALIASES: Readonly<Record<string, UiElementId>> = {
+  colortemperature: 'colorTemp',
+  colortemp: 'colorTemp',
+  kelvin: 'colorTemp',
+  cct: 'colorTemp',
+  rgb: 'customColor',
+  colorpicker: 'customColor',
+  swatches: 'customColor',
+  luminousflux: 'lumens',
+  brightness: 'lumens',
+  flux: 'lumens',
+  spread: 'beamSpread',
+  angle: 'beamSpread',
+  anglerange: 'beamSpread',
+  beamheight: 'height',
+  beamtilt: 'tilt',
+  yaw: 'aimYaw',
+  aim: 'aimYaw',
+  coords: 'position',
+  coordinates: 'position',
+  isoline: 'luxThreshold',
+  isolines: 'luxThreshold',
+  isolinethreshold: 'luxThreshold',
+  shield: 'shielding',
+  shields: 'shielding',
+  sheilding: 'shielding',
+  lightshield: 'shielding',
+  lightshielding: 'shielding',
+  geometry: 'geometryPanel',
+  output: 'outputPanel',
+  objectsbutton: 'builderObjectsButton',
+  nosidewalks: 'builderSidewalksButton',
+  clearbutton: 'builderClearButton',
+  rename: 'inspectorRename',
+  dimensions: 'inspectorDimensions',
+  lanes: 'inspectorLanes',
+  roadlanes: 'inspectorLanes',
+};
+
+const VALID_UI_ELEMENTS_LOWER = new Map<string, UiElementId>(
+  Array.from(VALID_UI_ELEMENTS).map((id) => [id.toLowerCase(), id as UiElementId]),
+);
+
+function resolveUiElementId(raw: string): UiElementId | null {
+  if (VALID_UI_ELEMENTS.has(raw)) return raw as UiElementId;
+  const lower = raw.trim().toLowerCase();
+  return VALID_UI_ELEMENTS_LOWER.get(lower) ?? UI_ELEMENT_ALIASES[lower] ?? null;
+}
+
 function parseDisabledUi(raw: unknown): UiElementId[] | undefined {
   if (!raw) return undefined;
   const set = new Set<UiElementId>();
   if (Array.isArray(raw)) {
     for (const item of raw) {
-      if (typeof item === 'string' && VALID_UI_ELEMENTS.has(item)) {
-        set.add(item as UiElementId);
+      if (typeof item === 'string') {
+        const resolved = resolveUiElementId(item);
+        if (resolved) set.add(resolved);
       }
     }
   } else if (typeof raw === 'object') {
     for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
-      if (value === true && VALID_UI_ELEMENTS.has(key)) {
-        set.add(key as UiElementId);
+      if (value === true) {
+        const resolved = resolveUiElementId(key);
+        if (resolved) set.add(resolved);
       }
     }
   } else {
     return undefined;
   }
   return set.size > 0 ? Array.from(set) : undefined;
+}
+
+function parseOptionalLux(raw: unknown): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined;
+  return clamp(raw, 0, 500000);
+}
+
+function parseVictoryCondition(raw: unknown): VictoryCondition | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const enabled = typeof obj.enabled === 'boolean' ? obj.enabled : undefined;
+  const title =
+    typeof obj.title === 'string' && obj.title.trim()
+      ? obj.title.trim().slice(0, 80)
+      : undefined;
+  const message =
+    typeof obj.message === 'string' && obj.message.trim()
+      ? obj.message.trim().slice(0, 240)
+      : undefined;
+  let minLux = parseOptionalLux(obj.minLux);
+  let maxLux = parseOptionalLux(obj.maxLux);
+  if (minLux !== undefined && maxLux !== undefined && minLux > maxLux) {
+    const tmp = minLux;
+    minLux = maxLux;
+    maxLux = tmp;
+  }
+
+  let sensors: VictorySensorRule[] | undefined;
+  if (Array.isArray(obj.sensors)) {
+    const parsedRules: VictorySensorRule[] = [];
+    for (const item of obj.sensors.slice(0, 120)) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const r = item as Record<string, unknown>;
+      const rawId = typeof r.sensorId === 'string' ? r.sensorId : typeof r.id === 'string' ? r.id : '';
+      const sensorId = rawId.trim().slice(0, 64);
+      if (!sensorId) continue;
+      let rMin = parseOptionalLux(r.minLux);
+      let rMax = parseOptionalLux(r.maxLux);
+      if (rMin !== undefined && rMax !== undefined && rMin > rMax) {
+        const tmp = rMin;
+        rMin = rMax;
+        rMax = tmp;
+      }
+      parsedRules.push({
+        sensorId,
+        ...(rMin !== undefined ? { minLux: rMin } : {}),
+        ...(rMax !== undefined ? { maxLux: rMax } : {}),
+      });
+    }
+    if (parsedRules.length > 0) sensors = parsedRules;
+  }
+
+  const mode = obj.mode === 'any' || obj.mode === 'all' ? obj.mode : undefined;
+  const holdSeconds =
+    typeof obj.holdSeconds === 'number' && Number.isFinite(obj.holdSeconds)
+      ? clamp(obj.holdSeconds, 0, 30)
+      : undefined;
+
+  if (
+    minLux === undefined &&
+    maxLux === undefined &&
+    !sensors &&
+    enabled === undefined
+  ) {
+    return undefined;
+  }
+
+  return {
+    ...(enabled !== undefined ? { enabled } : {}),
+    ...(title ? { title } : {}),
+    ...(message ? { message } : {}),
+    ...(minLux !== undefined ? { minLux } : {}),
+    ...(maxLux !== undefined ? { maxLux } : {}),
+    ...(sensors ? { sensors } : {}),
+    ...(mode ? { mode } : {}),
+    ...(holdSeconds !== undefined ? { holdSeconds } : {}),
+  };
 }
 
 export function parseImportedSceneJson(rawText: string): {
@@ -299,6 +433,7 @@ export function parseImportedSceneJson(rawText: string): {
   activePresetId?: string;
   builderLimits?: BuilderLimits;
   disabledUi?: UiElementId[];
+  victoryCondition?: VictoryCondition;
 } {
   const parsed = JSON.parse(rawText) as Partial<ExportedSceneFile>;
   if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.fixtures)) {
@@ -401,6 +536,11 @@ export function parseImportedSceneJson(rawText: string): {
       ...(typeof t.length === 'number' && Number.isFinite(t.length)
         ? { length: clamp(t.length, 1, 60) }
         : {}),
+      ...(typeof t.lanesPerDirection === 'number' &&
+      Number.isFinite(t.lanesPerDirection) &&
+      Math.round(t.lanesPerDirection) > 1
+        ? { lanesPerDirection: clamp(Math.round(t.lanesPerDirection), 1, 4) }
+        : {}),
       ...(Array.isArray(t.hiddenSidewalks)
         ? {
             hiddenSidewalks: t.hiddenSidewalks.filter(
@@ -441,6 +581,9 @@ export function parseImportedSceneJson(rawText: string): {
   const rawDisabledUi =
     parsed.disabledUi ?? (parsed as Record<string, unknown>).disabledui;
   const disabledUi = parseDisabledUi(rawDisabledUi);
+  const rawVictoryCondition =
+    parsed.victoryCondition ?? (parsed as Record<string, unknown>).victorycondition;
+  const victoryCondition = parseVictoryCondition(rawVictoryCondition);
 
   return {
     fixtures,
@@ -450,5 +593,6 @@ export function parseImportedSceneJson(rawText: string): {
       typeof parsed.activePresetId === 'string' ? parsed.activePresetId : undefined,
     ...(builderLimits ? { builderLimits } : {}),
     ...(disabledUi ? { disabledUi } : {}),
+    ...(victoryCondition ? { victoryCondition } : {}),
   };
 }

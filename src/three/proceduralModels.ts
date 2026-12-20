@@ -1,8 +1,11 @@
 import * as THREE from 'three';
 import {
   BuilderTool,
+  getStraightRoadWidth,
   isBuildingKind,
+  isMultiLaneRoadKind,
   isRoadOrPathKind,
+  normalizeRoadLanesPerDirection,
   SHIELD_SECTORS,
   TargetKind,
 } from '../types/lighting';
@@ -127,9 +130,15 @@ function getSharedRoadSurfaceMat(
   maxAnisotropy: number,
   roughness = 0.84,
   metalness = 0.04,
+  lanesPerDirection = 1,
 ): THREE.MeshStandardMaterial {
-  return getSharedStdMat(`roadSurface:${kind}:${roughness}:${metalness}`, {
-    map: getRoadPathTexture(kind, maxAnisotropy),
+  const lanes =
+    kind === 'road-2lane' || kind === 'road-crosswalk'
+      ? normalizeRoadLanesPerDirection(lanesPerDirection)
+      : 1;
+  const laneSuffix = lanes > 1 ? `:l${lanes}` : '';
+  return getSharedStdMat(`roadSurface:${kind}${laneSuffix}:${roughness}:${metalness}`, {
+    map: getRoadPathTexture(kind, maxAnisotropy, lanes),
     roughness,
     metalness,
     polygonOffset: true,
@@ -1335,10 +1344,16 @@ export function createStreetTargetGroup(
   maxAnisotropy = 8,
   customColor?: string,
   length?: number,
+  lanesPerDirection?: number,
 ): THREE.Group {
   const group = new THREE.Group();
   group.userData.targetId = id;
   const isGroundSegment = isRoadOrPathKind(kind);
+  const roadLanes = isMultiLaneRoadKind(kind)
+    ? normalizeRoadLanesPerDirection(lanesPerDirection)
+    : 1;
+  const straightRoadWidth = getStraightRoadWidth(roadLanes);
+  const straightRoadHalfW = straightRoadWidth * 0.5;
 
   const footprintMap: Record<TargetKind, { sx: number; sz: number; ringR: number }> = {
     bike: { sx: 2.2, sz: 1.2, ringR: 1.05 },
@@ -1398,7 +1413,11 @@ export function createStreetTargetGroup(
   const fp = footprintMap[kind];
   const segLen2Lane = kind === 'road-2lane' && length && length > 0 ? length : 8.0;
   const ringRadius =
-    kind === 'road-2lane' ? Math.max(4.6, segLen2Lane * 0.52) : fp.ringR;
+    kind === 'road-2lane'
+      ? Math.max(4.6, segLen2Lane * 0.52, straightRoadHalfW + 0.35)
+      : kind === 'road-crosswalk'
+        ? Math.max(fp.ringR, straightRoadHalfW + 0.35)
+        : fp.ringR;
 
   // Grounding contact shadow plane (disabled for flat modular road/path segments)
   const contactPlane = new THREE.Mesh(
@@ -5298,15 +5317,15 @@ export function createStreetTargetGroup(
       group.add(backSlat);
     }
   } else if (kind === 'road-2lane') {
-    const roadMat = getSharedRoadSurfaceMat('road-2lane', maxAnisotropy);
+    const roadMat = getSharedRoadSurfaceMat('road-2lane', maxAnisotropy, 0.84, 0.04, roadLanes);
     const curbMat = getSharedStdMat('road:curb', { color: 0x475569, roughness: 0.78, metalness: 0.06 });
 
     let deckGeo: THREE.PlaneGeometry;
-    if (segLen2Lane === 8.0) {
+    if (segLen2Lane === 8.0 && straightRoadWidth === 9.0) {
       deckGeo = getSharedPlaneGeo(8.0, 9.0);
     } else {
-      deckGeo = sharedGeo(`road2laneDeck:${segLen2Lane}`, () => {
-        const g = new THREE.PlaneGeometry(segLen2Lane, 9.0);
+      deckGeo = sharedGeo(`road2laneDeck:${segLen2Lane}:${straightRoadWidth}`, () => {
+        const g = new THREE.PlaneGeometry(segLen2Lane, straightRoadWidth);
         const uv = g.attributes.uv;
         const uScale = segLen2Lane / 8.0;
         for (let i = 0; i < uv.count; i++) {
@@ -5325,10 +5344,11 @@ export function createStreetTargetGroup(
     const curbGeo = getSharedBoxGeo(segLen2Lane, 0.135, 0.24);
     for (const side of [-1, 1]) {
       const curb = new THREE.Mesh(curbGeo, curbMat);
-      curb.position.set(0, 0.0675, side * 4.62);
+      curb.position.set(0, 0.0675, side * (straightRoadHalfW + 0.12));
       curb.receiveShadow = true;
       curb.userData.roadCurbSide = side;
       curb.userData.roadSegLen = segLen2Lane;
+      curb.userData.roadHalfW = straightRoadHalfW;
       group.add(curb);
     }
   } else if (kind === 'road-intersection') {
@@ -5452,11 +5472,11 @@ export function createStreetTargetGroup(
       group.add(curb);
     }
   } else if (kind === 'road-crosswalk') {
-    const roadMat = getSharedRoadSurfaceMat('road-crosswalk', maxAnisotropy);
+    const roadMat = getSharedRoadSurfaceMat('road-crosswalk', maxAnisotropy, 0.84, 0.04, roadLanes);
     const curbMat = getSharedStdMat('road:curb', { color: 0x475569, roughness: 0.78, metalness: 0.06 });
     const stripMat = getSharedStdMat('road:tactile', { color: 0xf59e0b, roughness: 0.45, metalness: 0.12 });
 
-    const deck = new THREE.Mesh(getSharedPlaneGeo(6.0, 9.0), roadMat);
+    const deck = new THREE.Mesh(getSharedPlaneGeo(6.0, straightRoadWidth), roadMat);
     deck.rotation.x = -Math.PI / 2;
     deck.position.y = 0.014;
     deck.receiveShadow = true;
@@ -5466,12 +5486,12 @@ export function createStreetTargetGroup(
     const tactileGeo = getSharedBoxGeo(3.4, 0.03, 0.36);
     for (const side of [-1, 1]) {
       const curb = new THREE.Mesh(curbGeo, curbMat);
-      curb.position.set(0, 0.0675, side * 4.62);
+      curb.position.set(0, 0.0675, side * (straightRoadHalfW + 0.12));
       curb.receiveShadow = true;
       group.add(curb);
 
       const tactile = new THREE.Mesh(tactileGeo, stripMat);
-      tactile.position.set(0, 0.128, side * 4.64);
+      tactile.position.set(0, 0.128, side * (straightRoadHalfW + 0.14));
       tactile.receiveShadow = true;
       group.add(tactile);
     }

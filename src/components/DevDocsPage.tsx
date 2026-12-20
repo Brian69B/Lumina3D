@@ -35,6 +35,18 @@ const EXAMPLE_MAP_JSON = `{
     "crate": { "enabled": false, "amount": 2 }
   },
   "disabledUi": ["timeWeather", "tabPresets", "importScene"],
+  "victoryCondition": {
+    "enabled": true,
+    "title": "Street Lit!",
+    "message": "All light sensors reached the target lux range.",
+    "minLux": 10,
+    "maxLux": 50,
+    "mode": "all",
+    "holdSeconds": 0.4,
+    "sensors": [
+      { "sensorId": "sensor-1", "minLux": 15, "maxLux": 35 }
+    ]
+  },
   "fixtures": [
     {
       "id": "fix-1",
@@ -116,6 +128,26 @@ const GROUPED_UI_IDS: ReadonlyArray<{ title: string; ids: string[] }> = [
     ),
   },
   {
+    title: 'Beam Controls',
+    ids: ALL_UI_IDS.filter((id) =>
+      [
+        'geometryPanel',
+        'height',
+        'tilt',
+        'beamSpread',
+        'aimYaw',
+        'position',
+        'outputPanel',
+        'colorMode',
+        'lumens',
+        'colorTemp',
+        'customColor',
+        'luxThreshold',
+        'shielding',
+      ].includes(id),
+    ),
+  },
+  {
     title: 'Dock Controls & Presets',
     ids: ALL_UI_IDS.filter((id) =>
       [
@@ -125,6 +157,9 @@ const GROUPED_UI_IDS: ReadonlyArray<{ title: string; ids: string[] }> = [
         'overlayLuxIsolines',
         'overlayGrid',
         'builderStaticToggle',
+        'builderObjectsButton',
+        'builderSidewalksButton',
+        'builderClearButton',
         'presetsList',
         'cameraViews',
         'exportImportPanel',
@@ -134,7 +169,15 @@ const GROUPED_UI_IDS: ReadonlyArray<{ title: string; ids: string[] }> = [
   {
     title: 'Viewport Overlays',
     ids: ALL_UI_IDS.filter((id) =>
-      ['selectionInspector', 'touchControls'].includes(id),
+      [
+        'selectionInspector',
+        'inspectorRename',
+        'inspectorDimensions',
+        'inspectorLanes',
+        'inspectorRotate',
+        'inspectorDelete',
+        'touchControls',
+      ].includes(id),
     ),
   },
 ];
@@ -290,6 +333,38 @@ export function DevDocsPage({ onBackToMenu, onLaunchGame }: DevDocsPageProps) {
                 <FieldRow name="targets" type="StreetTarget[]" desc="Optional array of roads, buildings, props, pedestrians, and vehicles." />
                 <FieldRow name="builderLimits" type="object" desc="Optional map limiting which builder items are enabled and how many can be placed." />
                 <FieldRow name="disabledUi" type="UiElementId[] | object" desc="Optional list (or { id: true } map) of simulator UI elements to hide. Also accepts lowercase disabledui." />
+                <FieldRow name="victoryCondition" type="object" desc="Optional victory screen trigger when light sensors fall within a target lux range. Also accepts lowercase victorycondition." />
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        {/* Victory Condition */}
+        <section className="space-y-3">
+          <h2 className="text-lg font-semibold text-white">Victory Condition (victoryCondition)</h2>
+          <p className="text-sm leading-relaxed text-slate-300">
+            Show a victory screen automatically once light sensors measure within a specified lux range.
+            Hidden light sensors are still evaluated so you can build invisible target checks.
+            Lowercase <span className="font-mono-tabular text-amber-300">victorycondition</span> is also accepted on import.
+          </p>
+          <div className="overflow-x-auto rounded-lg border border-slate-800 bg-[#0b0e17] px-4 py-2">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="text-[11px] font-medium text-slate-400">
+                  <th className="py-2 pr-4">Tag</th>
+                  <th className="py-2 pr-4">Type</th>
+                  <th className="py-2">Description</th>
+                </tr>
+              </thead>
+              <tbody>
+                <FieldRow name="enabled" type="boolean" desc="Set to false to disable victory checking (defaults to true when present)." />
+                <FieldRow name="title" type="string" desc='Heading shown on the victory overlay (default: "Victory").' />
+                <FieldRow name="message" type="string" desc="Optional subtitle text shown under the heading." />
+                <FieldRow name="minLux" type="number" desc="Default inclusive minimum lux (0–500,000). Omit for no lower bound." />
+                <FieldRow name="maxLux" type="number" desc="Default inclusive maximum lux (0–500,000). Omit for no upper bound." />
+                <FieldRow name="sensors" type="array" desc="Optional list of { sensorId, minLux?, maxLux? } overrides. Also accepts id instead of sensorId. Omit to check every light sensor on the map." />
+                <FieldRow name="mode" type='"all" | "any"' desc='Whether all checked sensors ("all", default) or at least one ("any") must be in range.' />
+                <FieldRow name="holdSeconds" type="number" desc="Seconds sensors must remain in range before showing the screen (0–30, default: 0.4)." />
               </tbody>
             </table>
           </div>
@@ -454,6 +529,7 @@ export function DevDocsPage({ onBackToMenu, onLaunchGame }: DevDocsPageProps) {
                 <FieldRow name="rotationY" type="number" desc="Rotation around the vertical axis in radians." />
                 <FieldRow name="width" type="1 – 60" desc="Optional custom width (X) in meters for buildings." />
                 <FieldRow name="length" type="1 – 60" desc="Optional custom depth (Z) for buildings or segment length (X) for modular roads." />
+                <FieldRow name="lanesPerDirection" type="1 – 4" desc="Optional lanes per direction for straight/crosswalk roads (1 = 2 lanes, 2 = 4 lanes, 3 = 6 lanes, 4 = 8 lanes)." />
                 <FieldRow name="height" type="1 – 120" desc="Optional custom height (Y) in meters for buildings." />
                 <FieldRow name="hiddenSidewalks" type="string[]" desc="Optional removed sidewalk part keys: north, south, nw, ne, sw, se, back, inner, outer, cap-E, cap-N, cap-W, cap-S, ring." />
                 <FieldRow name="motion" type='"walk" | "drive"' desc="Enables animation for pedestrians or vehicles. Omit to stay static." />
