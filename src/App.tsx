@@ -5,6 +5,8 @@
 
 import { type DragEvent, useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Eye,
+  EyeOff,
   Pin,
   Play,
   RotateCcw,
@@ -15,6 +17,7 @@ import {
 import { ChallengesPage } from './components/ChallengesPage';
 import { ControlDock } from './components/ControlDock';
 import { DevDocsPage } from './components/DevDocsPage';
+import { DevModeOverlay } from './components/DevModeOverlay';
 import { MainMenuPage, type ImportedSceneData } from './components/MainMenuPage';
 import { TopTelemetryBar } from './components/TopTelemetryBar';
 import { TouchMoveControls } from './components/TouchMoveControls';
@@ -41,6 +44,7 @@ import {
   isRoadOrPathKind,
   isUiDisabled,
   isVehicleKind,
+  LIGHT_SENSOR_HEAD_HEIGHT,
   LightFixture,
   MAP_HALF_X,
   MAP_HALF_Z,
@@ -56,7 +60,13 @@ import {
   ViewportSettings,
 } from './types/lighting';
 import {
+  installLuminaGlobal,
+  isLuminaDevEnabled,
+  subscribeLuminaDevMode,
+} from './utils/luminaGlobal';
+import {
   clamp,
+  computeIlluminanceAtPoint,
   generatePedestrianCrossingPath,
   SCENE_PRESETS,
 } from './utils/photometrics';
@@ -78,6 +88,7 @@ const TARGET_LABELS: Record<TargetKind, string> = {
   bus: 'City Bus',
   pedestrian: 'Pedestrian',
   bollard: 'Bollard',
+  'light-sensor': 'Light Sensor',
   'traffic-light': 'Traffic Signal',
   crate: 'Cargo Crate',
   'building-kiosk': '1-Story Pavilion',
@@ -201,9 +212,21 @@ function SimulatorApp({
   const [disabledUi, setDisabledUi] = useState<UiElementId[] | undefined>(() =>
     initialSceneData?.disabledUi ? [...initialSceneData.disabledUi] : undefined,
   );
+  const [devMode, setDevMode] = useState<boolean>(() => isLuminaDevEnabled());
   const disabledUiRef = useRef<UiElementId[] | undefined>(disabledUi);
   disabledUiRef.current = disabledUi;
   const playerPlacedIdsRef = useRef<Map<string, BuilderItemId>>(new Map());
+
+  useEffect(() => {
+    installLuminaGlobal();
+    setDevMode(isLuminaDevEnabled());
+    return subscribeLuminaDevMode((enabled) => {
+      setDevMode(enabled);
+      if (!enabled) {
+        setBuilderTool((active) => (active === 'light-sensor' ? null : active));
+      }
+    });
+  }, []);
   const [contextLost, setContextLost] = useState<boolean>(false);
   const [touchDetected, setTouchDetected] = useState<boolean>(false);
   const [touchDismissed, setTouchDismissed] = useState<boolean>(false);
@@ -550,6 +573,14 @@ function SimulatorApp({
           crossingPath: crossingPath ?? undefined,
         };
       }),
+    );
+  }, []);
+
+  const handleToggleTargetHidden = useCallback((id: string) => {
+    setTargets((prev) =>
+      prev.map((t) =>
+        t.id === id ? { ...t, hidden: !t.hidden } : t,
+      ),
     );
   }, []);
 
@@ -1024,6 +1055,8 @@ function SimulatorApp({
               ? 5.01
               : kind === 'bollard'
                 ? -4.5
+                : kind === 'light-sensor'
+                  ? 0
                 : isSurface
                   ? 18.0
                   : isEdgeKind
@@ -1377,7 +1410,17 @@ function SimulatorApp({
               </span>
               <span className="font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap">
                 {selectedTarget
-                  ? `${selectedTargetDeg}°`
+                  ? selectedTarget.kind === 'light-sensor'
+                    ? `${computeIlluminanceAtPoint(
+                        {
+                          x: selectedTarget.position.x,
+                          y: LIGHT_SENSOR_HEAD_HEIGHT,
+                          z: selectedTarget.position.z,
+                        },
+                        { x: 0, y: 1, z: 0 },
+                        fixtures,
+                      ).toFixed(2)} lx · ${selectedTargetDeg}°`
+                    : `${selectedTargetDeg}°`
                   : selectedSidewalk
                     ? 'Sidewalk'
                     : `Pole ${canvasSelectedFixture!.poleYawAngle ?? canvasSelectedFixture!.yawAngle}° · Aim ${canvasSelectedFixture!.yawAngle}°`}
@@ -1442,6 +1485,33 @@ function SimulatorApp({
                   {(selectedTarget.hiddenSidewalks?.length ?? 0) > 0
                     ? 'Restore Sidewalks'
                     : 'Remove Sidewalks'}
+                </button>
+              </div>
+            )}
+
+            {selectedTarget && selectedTarget.kind === 'light-sensor' && (
+              <div className="flex items-center border-l border-slate-800/80 pl-2">
+                <button
+                  type="button"
+                  onClick={() => handleToggleTargetHidden(selectedTarget.id)}
+                  aria-pressed={Boolean(selectedTarget.hidden)}
+                  className={`flex min-h-[36px] items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    selectedTarget.hidden
+                      ? 'bg-slate-800/90 text-slate-300 ring-1 ring-inset ring-slate-600/60 hover:bg-slate-700/90 hover:text-white'
+                      : 'bg-cyan-500/15 text-cyan-200 ring-1 ring-inset ring-cyan-500/45 hover:bg-cyan-500/25'
+                  }`}
+                  title={
+                    selectedTarget.hidden
+                      ? 'Show this lux sensor in the scene'
+                      : 'Hide this lux sensor in the scene'
+                  }
+                >
+                  {selectedTarget.hidden ? (
+                    <EyeOff className="h-3.5 w-3.5" />
+                  ) : (
+                    <Eye className="h-3.5 w-3.5" />
+                  )}
+                  <span>{selectedTarget.hidden ? 'Hidden' : 'Hide'}</span>
                 </button>
               </div>
             )}
@@ -1559,6 +1629,7 @@ function SimulatorApp({
           onAddTarget={handleAddTarget}
           onRotateTarget={handleRotateTarget}
           onToggleTargetMotion={handleToggleTargetMotion}
+          onToggleTargetHidden={handleToggleTargetHidden}
           onRemoveTarget={handleRemoveTarget}
           onClearTargets={handleClearTargets}
           onRemoveAllSidewalks={handleRemoveAllSidewalks}
@@ -1585,6 +1656,7 @@ function SimulatorApp({
           onExportSnapshotPng={handleExportSnapshotPng}
           onImportSceneFile={handleImportSceneFile}
           disabledUi={disabledUi}
+          devMode={devMode}
         />
       )}
     </div>
@@ -1622,11 +1694,18 @@ export default function App() {
     key: number;
     data: ImportedSceneData;
   } | null>(null);
+  const [devMode, setDevMode] = useState<boolean>(() => isLuminaDevEnabled());
 
   useEffect(() => {
+    installLuminaGlobal();
+    setDevMode(isLuminaDevEnabled());
+    const unsubDev = subscribeLuminaDevMode(setDevMode);
     const handlePopState = () => setRoute(getNormalizedRoute());
     window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
+    return () => {
+      unsubDev();
+      window.removeEventListener('popstate', handlePopState);
+    };
   }, []);
 
   const navigate = useCallback((url: string) => {
@@ -1634,49 +1713,51 @@ export default function App() {
     setRoute(getNormalizedRoute());
   }, []);
 
-  if (route.page === 'game') {
-    return (
-      <SimulatorApp
-        key={loadedScene ? `loaded-${loadedScene.key}` : (route.presetId ?? 'default')}
-        initialPresetId={route.presetId}
-        initialSceneData={loadedScene?.data}
-        onOpenMenu={() => {
-          setLoadedScene(null);
-          navigate('/');
-        }}
-      />
-    );
-  }
-
-  if (route.page === 'challenges') {
-    return <ChallengesPage onBackToMenu={() => navigate('/')} />;
-  }
-
-  if (route.page === 'dev') {
-    return (
-      <DevDocsPage
-        onBackToMenu={() => navigate('/')}
-        onLaunchGame={() => {
-          setLoadedScene(null);
-          navigate('/game');
-        }}
-      />
-    );
-  }
+  const overlayTopClass =
+    route.page === 'game'
+      ? 'top-14'
+      : route.page === 'dev'
+        ? 'top-[76px]'
+        : 'top-3';
 
   return (
-    <MainMenuPage
-      onLaunchGame={() => {
-        setLoadedScene(null);
-        navigate('/game');
-      }}
-      onLoadGame={(scene) => {
-        setLoadedScene({ key: Date.now(), data: scene });
-        navigate('/game');
-      }}
-      onOpenChallenges={() => navigate('/challenges')}
-      onOpenDev={() => navigate('/dev')}
-    />
+    <>
+      {route.page === 'game' ? (
+        <SimulatorApp
+          key={loadedScene ? `loaded-${loadedScene.key}` : (route.presetId ?? 'default')}
+          initialPresetId={route.presetId}
+          initialSceneData={loadedScene?.data}
+          onOpenMenu={() => {
+            setLoadedScene(null);
+            navigate('/');
+          }}
+        />
+      ) : route.page === 'challenges' ? (
+        <ChallengesPage onBackToMenu={() => navigate('/')} />
+      ) : route.page === 'dev' ? (
+        <DevDocsPage
+          onBackToMenu={() => navigate('/')}
+          onLaunchGame={() => {
+            setLoadedScene(null);
+            navigate('/game');
+          }}
+        />
+      ) : (
+        <MainMenuPage
+          onLaunchGame={() => {
+            setLoadedScene(null);
+            navigate('/game');
+          }}
+          onLoadGame={(scene) => {
+            setLoadedScene({ key: Date.now(), data: scene });
+            navigate('/game');
+          }}
+          onOpenChallenges={() => navigate('/challenges')}
+          onOpenDev={() => navigate('/dev')}
+        />
+      )}
+      <DevModeOverlay enabled={devMode} topOffsetClass={overlayTopClass} />
+    </>
   );
 }
 

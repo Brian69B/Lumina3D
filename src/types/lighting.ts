@@ -3,6 +3,7 @@ export const MAP_HALF_X = 88;
 export const MAP_HALF_Z = 60;
 export const FIXTURE_MAX_X = 86;
 export const FIXTURE_MAX_Z = 58;
+export const LIGHT_SENSOR_HEAD_HEIGHT = 1.55;
 
 export interface LightFixture {
   id: string;
@@ -31,6 +32,7 @@ export type TargetKind =
   | 'bus'
   | 'pedestrian'
   | 'bollard'
+  | 'light-sensor'
   | 'crate'
   | 'traffic-light'
   | 'building-kiosk'
@@ -95,6 +97,7 @@ export const VALID_BUILDER_TOOLS: ReadonlySet<string> = new Set<BuilderItemId>([
   'bus',
   'pedestrian',
   'bollard',
+  'light-sensor',
   'traffic-light',
   'crate',
   'building-kiosk',
@@ -358,6 +361,7 @@ export interface StreetTarget {
   height?: number; // Custom height (Y) in meters for building targets
   length?: number; // Custom depth (Z) for buildings or segment length (X) for modular roads
   hiddenSidewalks?: string[]; // Removed attached sidewalk part keys for road targets
+  hidden?: boolean; // Per-object visibility toggle (e.g. light sensors)
   motion?: 'walk' | 'drive';
   routeId?: StreetRouteId;
   crossingPath?: CrossingWaypoint[];

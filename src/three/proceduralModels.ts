@@ -164,11 +164,100 @@ export function disposeObject3DResources(root: THREE.Object3D): void {
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       for (const m of mats) {
         if (m && !m.userData?.shared) {
+          const mapTex = (m as THREE.SpriteMaterial).map;
+          if (mapTex && mapTex.userData?.ownedBySensor) {
+            mapTex.dispose();
+          }
           m.dispose();
         }
       }
     }
   });
+}
+
+export interface LightSensorRefs {
+  ledMat: THREE.MeshStandardMaterial;
+  badgeCanvas: HTMLCanvasElement;
+  badgeCtx: CanvasRenderingContext2D;
+  badgeTexture: THREE.CanvasTexture;
+  lastLabel: string;
+  lastState: 'dark' | 'below' | 'pass' | '';
+}
+
+export function updateLightSensorBadge(
+  refs: LightSensorRefs,
+  lux: number,
+  luxThreshold: number,
+): boolean {
+  const safeLux = Math.max(0, lux);
+  const label =
+    safeLux >= 100
+      ? `${Math.round(safeLux).toLocaleString()} lx`
+      : safeLux >= 10
+        ? `${safeLux.toFixed(1)} lx`
+        : `${safeLux.toFixed(2)} lx`;
+  const state: 'dark' | 'below' | 'pass' =
+    safeLux < 0.05
+      ? 'dark'
+      : luxThreshold > 0 && safeLux >= luxThreshold
+        ? 'pass'
+        : 'below';
+
+  if (refs.lastLabel === label && refs.lastState === state) {
+    return false;
+  }
+  refs.lastLabel = label;
+  refs.lastState = state;
+
+  const accent =
+    state === 'pass' ? '#22d3ee' : state === 'below' ? '#f59e0b' : '#64748b';
+  const textColor =
+    state === 'pass' ? '#cffafe' : state === 'below' ? '#fef3c7' : '#cbd5e1';
+
+  refs.ledMat.color.set(accent);
+  refs.ledMat.emissive.set(accent);
+  refs.ledMat.emissiveIntensity = state === 'dark' ? 0.15 : 1.35;
+
+  const { badgeCanvas: canvas, badgeCtx: ctx, badgeTexture } = refs;
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  // Rounded dark readout badge with crisp border & status dot
+  const pad = 4;
+  const radius = 14;
+  ctx.fillStyle = 'rgba(11, 14, 23, 0.92)';
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(pad + radius, pad);
+  ctx.lineTo(w - pad - radius, pad);
+  ctx.quadraticCurveTo(w - pad, pad, w - pad, pad + radius);
+  ctx.lineTo(w - pad, h - pad - radius);
+  ctx.quadraticCurveTo(w - pad, h - pad, w - pad - radius, h - pad);
+  ctx.lineTo(pad + radius, h - pad);
+  ctx.quadraticCurveTo(pad, h - pad, pad, h - pad - radius);
+  ctx.lineTo(pad, pad + radius);
+  ctx.quadraticCurveTo(pad, pad, pad + radius, pad);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Status dot
+  ctx.fillStyle = accent;
+  ctx.beginPath();
+  ctx.arc(28, h / 2, 7.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Crisp numeric lux text
+  ctx.fillStyle = textColor;
+  ctx.font = '700 32px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.fillText(label, 48, h / 2 + 1);
+
+  badgeTexture.needsUpdate = true;
+  return true;
 }
 
 function createCurvedRoadStripGeometry(
@@ -1260,6 +1349,7 @@ export function createStreetTargetGroup(
     bus: { sx: 10.0, sz: 3.3, ringR: 4.8 },
     pedestrian: { sx: 1.6, sz: 1.6, ringR: 0.72 },
     bollard: { sx: 1.2, sz: 1.2, ringR: 0.55 },
+    'light-sensor': { sx: 1.2, sz: 1.2, ringR: 0.62 },
     crate: { sx: 2.0, sz: 2.0, ringR: 0.95 },
     'traffic-light': { sx: 1.8, sz: 1.8, ringR: 0.85 },
     'building-kiosk': { sx: 5.0, sz: 5.0, ringR: 2.65 },
@@ -2531,6 +2621,120 @@ export function createStreetTargetGroup(
     dome.position.y = 0.92;
     dome.castShadow = true;
     group.add(dome);
+  } else if (kind === 'light-sensor') {
+    const legMat = getSharedStdMat('sensor:leg', {
+      color: 0x1e293b,
+      metalness: 0.78,
+      roughness: 0.34,
+    });
+    const mastMat = getSharedStdMat('sensor:mast', {
+      color: 0x94a3b8,
+      metalness: 0.86,
+      roughness: 0.24,
+    });
+    const bodyMat = getSharedStdMat('sensor:body', {
+      color: 0x0f172a,
+      metalness: 0.6,
+      roughness: 0.38,
+    });
+    const domeMat = getSharedStdMat('sensor:dome', {
+      color: 0xf8fafc,
+      roughness: 0.18,
+      metalness: 0.05,
+      emissive: 0x22d3ee,
+      emissiveIntensity: 0.12,
+    });
+    const ledMat = new THREE.MeshStandardMaterial({
+      color: 0x64748b,
+      emissive: 0x64748b,
+      emissiveIntensity: 0.15,
+      roughness: 0.2,
+      metalness: 0.1,
+    });
+
+    // Tripod legs radiating 120° apart
+    const legGeo = getSharedCylinderGeo(0.022, 0.018, 0.82, 8);
+    const footGeo = getSharedCylinderGeo(0.036, 0.042, 0.04, 8);
+    for (let i = 0; i < 3; i++) {
+      const ang = (i * Math.PI * 2) / 3;
+      const fx = Math.cos(ang) * 0.42;
+      const fz = Math.sin(ang) * 0.42;
+      const foot = new THREE.Mesh(footGeo, bodyMat);
+      foot.position.set(fx, 0.02, fz);
+      foot.castShadow = true;
+      group.add(foot);
+
+      const leg = new THREE.Mesh(legGeo, legMat);
+      leg.position.set(fx * 0.5, 0.36, fz * 0.5);
+      const dir = new THREE.Vector3(-fx, 0.68, -fz).normalize();
+      leg.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+      leg.castShadow = true;
+      group.add(leg);
+    }
+
+    // Center hub collar
+    const hub = new THREE.Mesh(getSharedCylinderGeo(0.075, 0.082, 0.1, 14), bodyMat);
+    hub.position.y = 0.68;
+    hub.castShadow = true;
+    group.add(hub);
+
+    // Telescopic mast rising to instrument housing
+    const mast = new THREE.Mesh(getSharedCylinderGeo(0.032, 0.038, 1.38, 12), mastMat);
+    mast.position.y = 0.72;
+    mast.castShadow = true;
+    group.add(mast);
+
+    // Sensor housing collar & LED status ring
+    const headBase = new THREE.Mesh(getSharedCylinderGeo(0.115, 0.095, 0.12, 16), bodyMat);
+    headBase.position.y = 1.44;
+    headBase.castShadow = true;
+    group.add(headBase);
+
+    const ledRing = new THREE.Mesh(getSharedCylinderGeo(0.119, 0.119, 0.035, 16), ledMat);
+    ledRing.position.y = 1.46;
+    group.add(ledRing);
+
+    // Cosine-correcting photodiode opal dome right at y = 1.55m
+    const diffuser = new THREE.Mesh(
+      sharedGeo('sensor:domeGeo', () => new THREE.SphereGeometry(0.095, 16, 12, 0, Math.PI * 2, 0, Math.PI / 2)),
+      domeMat,
+    );
+    diffuser.position.y = 1.5;
+    group.add(diffuser);
+
+    // Floating crisp lux readout sprite above the sensor head
+    const badgeCanvas = document.createElement('canvas');
+    badgeCanvas.width = 256;
+    badgeCanvas.height = 76;
+    const badgeCtx = badgeCanvas.getContext('2d')!;
+    const badgeTexture = new THREE.CanvasTexture(badgeCanvas);
+    badgeTexture.minFilter = THREE.LinearFilter;
+    badgeTexture.magFilter = THREE.LinearFilter;
+    badgeTexture.userData.ownedBySensor = true;
+
+    const spriteMat = new THREE.SpriteMaterial({
+      map: badgeTexture,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const badgeSprite = new THREE.Sprite(spriteMat);
+    badgeSprite.position.set(0, 2.02, 0);
+    badgeSprite.scale.set(1.48, 0.44, 1);
+    badgeSprite.renderOrder = 15;
+    badgeSprite.raycast = () => {};
+    group.add(badgeSprite);
+
+    const sensorRefs: LightSensorRefs = {
+      ledMat,
+      badgeCanvas,
+      badgeCtx,
+      badgeTexture,
+      lastLabel: '',
+      lastState: '',
+    };
+    updateLightSensorBadge(sensorRefs, 0, 2);
+    group.userData.lightSensorRefs = sensorRefs;
   } else if (kind === 'crate') {
     // Ribbed industrial utility crate (1.2m x 1.1m x 1.2m)
     const bodyMat = getSharedStdMat('crate:body', { color: 0x4b5563, roughness: 0.76, metalness: 0.12 });
@@ -5750,13 +5954,16 @@ export function createStreetTargetGroup(
     armHitMesh.position.set(-4.5, 5.1, 0);
     armHitMesh.name = 'targetHitbox';
     group.add(armHitMesh);
-  } else if (kind === 'pedestrian' || kind === 'bollard') {
+  } else if (kind === 'pedestrian' || kind === 'bollard' || kind === 'light-sensor') {
     const hitGeo =
       kind === 'pedestrian'
         ? getSharedCylinderGeo(0.45, 0.45, 1.85, 10)
-        : getSharedCylinderGeo(0.35, 0.35, 1.15, 10);
+        : kind === 'light-sensor'
+          ? getSharedCylinderGeo(0.48, 0.48, 1.72, 10)
+          : getSharedCylinderGeo(0.35, 0.35, 1.15, 10);
     const hitMesh = new THREE.Mesh(hitGeo, hitboxInvisibleMat);
-    hitMesh.position.y = kind === 'pedestrian' ? 0.92 : 0.58;
+    hitMesh.position.y =
+      kind === 'pedestrian' ? 0.92 : kind === 'light-sensor' ? 0.86 : 0.58;
     hitMesh.name = 'targetHitbox';
     group.add(hitMesh);
   } else if (kind === 'bike' || kind === 'motorcycle') {
@@ -5781,8 +5988,19 @@ export function createStreetTargetGroup(
   return group;
 }
 
+let cachedDummyShadowTex: THREE.DataTexture | null = null;
+function getDummyShadowTex(): THREE.DataTexture {
+  if (!cachedDummyShadowTex) {
+    const data = new Uint8Array([0, 0, 0, 0]);
+    cachedDummyShadowTex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
+    cachedDummyShadowTex.userData.shared = true;
+    cachedDummyShadowTex.needsUpdate = true;
+  }
+  return cachedDummyShadowTex;
+}
+
 /**
- * Translucent cyan preview mesh used while placing items in Builder Mode.
+ * Translucent preview mesh used while placing items in Builder Mode.
  */
 export function createBuilderGhostGroup(tool: Exclude<BuilderTool, null>): THREE.Group {
   const ghost = new THREE.Group();
@@ -5815,66 +6033,70 @@ export function createBuilderGhostGroup(tool: Exclude<BuilderTool, null>): THREE
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = 0.04;
     ghost.add(ring);
-  } else if (tool === 'building-kiosk') {
-    addBox(3.8, 3.8, 3.8);
-  } else if (tool === 'building-small') {
-    addBox(4.4, 6.3, 4.4);
-  } else if (tool === 'building-tall') {
-    addBox(5.1, 11.6, 5.1);
-  } else if (tool === 'building-highrise') {
-    addBox(5.6, 22.0, 5.6);
-  } else if (tool === 'building-rowhouse') {
-    addBox(9.4, 8.2, 4.6);
-  } else if (tool === 'building-commercial') {
-    addBox(10.6, 4.8, 4.8);
-  } else if (tool === 'building-warehouse') {
-    addBox(10.2, 7.4, 6.4);
-  } else if (tool === 'building-civic') {
-    addBox(10.4, 10.4, 6.8);
-  } else if (tool === 'building-apartments') {
-    addBox(9.0, 15.2, 7.0);
-  } else if (tool === 'building-skyscraper') {
-    addBox(7.8, 30.0, 6.2);
-  } else if (tool === 'building-hospital') {
-    addBox(9.4, 14.0, 6.1);
-    addBox(4.4, 0.3, 1.5, 0, 3.1, 3.5);
-  } else if (tool === 'building-fire-station') {
-    addBox(8.4, 5.6, 5.8);
-    addBox(2.0, 2.2, 2.0, 2.8, 6.6, -1.2);
-  } else if (tool === 'building-school') {
-    addBox(10.0, 6.8, 5.8);
-    addBox(1.8, 2.0, 1.8, 0, 7.8, 0);
-  } else if (tool === 'building-hotel') {
-    addBox(7.2, 17.2, 5.5);
-    addBox(5.2, 2.4, 3.8, 0, 18.2, 0);
-  } else if (tool === 'building-theater') {
-    addBox(8.4, 9.2, 6.0);
-    addBox(5.6, 1.0, 1.6, 0, 3.6, 3.5);
-  } else if (tool === 'building-bank') {
-    addBox(8.6, 9.2, 5.8);
-  } else if (tool === 'building-office') {
-    addBox(7.8, 13.8, 5.6);
-  } else if (tool === 'building-garage') {
-    addBox(9.6, 9.8, 6.4);
-  } else if (tool === 'building-cafe') {
-    addBox(4.8, 4.6, 4.4);
-  } else if (tool === 'building-gas-station') {
-    addBox(6.4, 3.6, 2.5, 0, 1.98, -2.55);
-    addBox(10.2, 0.65, 4.0, 0, 4.6, 1.35);
-    addBox(11.4, 0.08, 4.8, 0, 0.04, 1.5);
-  } else if (tool === 'building-library') {
-    addBox(9.2, 6.0, 5.8);
-    addBox(5.6, 1.4, 2.8, 0, 6.7, -0.2);
-  } else if (tool === 'building-townhouse') {
-    addBox(6.8, 8.8, 4.8);
-  } else if (tool === 'building-curtain-tower') {
-    addBox(7.0, 26.5, 6.0);
-  } else if (tool === 'building-supertall') {
-    addBox(7.6, 33.0, 6.4);
-    addBox(0.5, 5.0, 0.5, 0, 35.5, 0);
-  } else if (tool === 'building-mixed-use') {
-    addBox(8.0, 4.2, 6.4, 0, 2.1, 0);
-    addBox(6.5, 19.8, 4.8, 0, 14.1, -0.5);
+  } else if (isBuildingKind(tool)) {
+    const realBuilding = createStreetTargetGroup('__ghost__', tool, getDummyShadowTex());
+    const contactPlane = realBuilding.userData.contactPlane as THREE.Object3D | undefined;
+    const selectRing = realBuilding.userData.selectionRing as THREE.Object3D | undefined;
+    const toRemove: THREE.Object3D[] = [];
+    const matMap = new Map<THREE.Material, THREE.MeshBasicMaterial>();
+    const fallbackHoloMat = new THREE.MeshBasicMaterial({
+      color: 0x67e8f9,
+      transparent: true,
+      opacity: 0.25,
+      depthWrite: false,
+    });
+
+    realBuilding.traverse((obj) => {
+      if (obj === contactPlane || obj === selectRing || obj.name === 'targetHitbox') {
+        toRemove.push(obj);
+        return;
+      }
+      if (!(obj as THREE.Mesh).isMesh) return;
+      const mesh = obj as THREE.Mesh;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      mesh.raycast = () => {};
+      delete mesh.userData.selectTargetId;
+
+      const mapMaterial = (src: THREE.Material): THREE.MeshBasicMaterial => {
+        const cached = matMap.get(src);
+        if (cached) return cached;
+        const std = src as THREE.MeshStandardMaterial & THREE.MeshBasicMaterial;
+        const color = new THREE.Color(0x94e7fa);
+        if (std.emissive && std.emissiveIntensity && std.emissiveIntensity > 0.25) {
+          color.copy(std.emissive);
+        } else if (std.color) {
+          color.copy(std.color);
+          // Lift very dark materials slightly so the silhouette reads cleanly at night
+          if (color.r + color.g + color.b < 0.25) {
+            color.lerp(new THREE.Color(0x38bdf8), 0.35);
+          }
+        }
+        const holo = new THREE.MeshBasicMaterial({
+          color,
+          map: std.map ?? null,
+          transparent: true,
+          opacity: 0.25,
+          depthWrite: false,
+          side: std.side ?? THREE.FrontSide,
+        });
+        matMap.set(src, holo);
+        return holo;
+      };
+
+      if (Array.isArray(mesh.material)) {
+        mesh.material = mesh.material.map((m) => (m ? mapMaterial(m) : fallbackHoloMat));
+      } else if (mesh.material) {
+        mesh.material = mapMaterial(mesh.material);
+      } else {
+        mesh.material = fallbackHoloMat;
+      }
+    });
+
+    for (const rem of toRemove) {
+      rem.parent?.remove(rem);
+    }
+    ghost.add(realBuilding);
   } else if (tool === 'bike') {
     addBox(1.8, 1.62, 0.55);
   } else if (tool === 'motorcycle') {
@@ -5906,6 +6128,17 @@ export function createBuilderGhostGroup(tool: Exclude<BuilderTool, null>): THREE
     const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 1.0, 12), ghostMat);
     post.position.y = 0.5;
     ghost.add(post);
+  } else if (tool === 'light-sensor') {
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.04, 1.44, 10), ghostMat);
+    mast.position.y = 0.72;
+    ghost.add(mast);
+    const head = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.1, 0.14, 12), ghostMat);
+    head.position.y = 1.47;
+    ghost.add(head);
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.36, 0.44, 24), edgeMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.03;
+    ghost.add(ring);
   } else if (tool === 'traffic-light') {
     const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.15, 6.0, 10), ghostMat);
     mast.position.y = 3.0;

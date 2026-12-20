@@ -408,6 +408,7 @@ export function parseImportedSceneJson(rawText: string): {
             ),
           }
         : {}),
+      ...(t.hidden === true ? { hidden: true } : {}),
       ...(t.motion === 'walk' || t.motion === 'drive' ? { motion: t.motion } : {}),
       ...(typeof t.routeId === 'string' ? { routeId: t.routeId } : {}),
       ...(Array.isArray(t.crossingPath) ? { crossingPath: t.crossingPath } : {}),
@@ -429,7 +430,7 @@ export function parseImportedSceneJson(rawText: string): {
     }
     if (s.weather && VALID_WEATHERS.has(s.weather)) nextSettings.weather = s.weather;
     if (typeof s.luxThreshold === 'number' && Number.isFinite(s.luxThreshold)) {
-      nextSettings.luxThreshold = clamp(s.luxThreshold, 0, 5000);
+      nextSettings.luxThreshold = clamp(s.luxThreshold, 0, 500000);
       if (nextSettings.luxThreshold <= 0) {
         nextSettings.showLuxHeatmap = false;
       }

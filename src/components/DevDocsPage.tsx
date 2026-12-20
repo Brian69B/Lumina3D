@@ -144,7 +144,7 @@ const GROUPED_IDS: ReadonlyArray<{ title: string; ids: string[] }> = [
   {
     title: 'Lights & Props',
     ids: ALL_IDS.filter((id) =>
-      ['light', 'bollard', 'crate', 'traffic-light', 'tree', 'hedge', 'bench'].includes(id),
+      ['light', 'light-sensor', 'bollard', 'crate', 'traffic-light', 'tree', 'hedge', 'bench'].includes(id),
     ),
   },
   {
@@ -393,7 +393,7 @@ export function DevDocsPage({ onBackToMenu, onLaunchGame }: DevDocsPageProps) {
                 <FieldRow name="ambientMode" type="enum" desc="dawn, morning, noon, sunset, twilight, or night." />
                 <FieldRow name="timeOfDay" type="6.0 – 24.0" desc="Exact hour on a 24-hour clock." />
                 <FieldRow name="weather" type="enum" desc="clear, foggy, rainy, stormy, or snowing." />
-                <FieldRow name="luxThreshold" type="0 – 5000" desc="Heatmap/footprint threshold in lux (0 turns it off)." />
+                <FieldRow name="luxThreshold" type="0 – 500000" desc="Heatmap/footprint threshold in lux (0 turns it off)." />
               </tbody>
             </table>
           </div>

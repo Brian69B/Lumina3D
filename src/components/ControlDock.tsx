@@ -27,6 +27,7 @@ import {
   Flame,
   Footprints,
   Fuel,
+  Gauge,
   GitFork,
   GraduationCap,
   Hammer,
@@ -36,6 +37,7 @@ import {
   Landmark,
   LayoutGrid,
   Lightbulb,
+  List,
   Milestone,
   MousePointer2,
   Pin,
@@ -72,6 +74,7 @@ import {
   isBuilderItemAllowed,
   isMovableKind,
   isUiDisabled,
+  LIGHT_SENSOR_HEAD_HEIGHT,
   LightFixture,
   PhotometricStats,
   StreetTarget,
@@ -79,7 +82,13 @@ import {
   UiElementId,
   ViewportSettings,
 } from '../types/lighting';
-import { getFixtureHex, kelvinToRgb, rgbToHex, SCENE_PRESETS } from '../utils/photometrics';
+import {
+  computeIlluminanceAtPoint,
+  getFixtureHex,
+  kelvinToRgb,
+  rgbToHex,
+  SCENE_PRESETS,
+} from '../utils/photometrics';
 import { ControlsTabPanel } from './ControlsTabPanel';
 import { LightShieldDial } from './LightShieldDial';
 
@@ -102,6 +111,7 @@ interface ControlDockProps {
   onAddTarget: (kind: TargetKind) => void;
   onRotateTarget: (id: string, deltaRad?: number) => void;
   onToggleTargetMotion: (id: string) => void;
+  onToggleTargetHidden: (id: string) => void;
   onRemoveTarget: (id: string) => void;
   onClearTargets: () => void;
   onRemoveAllSidewalks: () => void;
@@ -128,6 +138,7 @@ interface ControlDockProps {
   onExportSnapshotPng: () => void;
   onImportSceneFile: (file: File) => void;
   disabledUi?: UiElementId[];
+  devMode?: boolean;
 }
 
 const ANGLE_QUICK_STOPS = [
@@ -148,10 +159,10 @@ const KELVIN_STOPS = [
 
 const CUSTOM_SWATCHES = ['#fff4e0', '#38bdf8', '#f59e0b', '#34d399', '#f43f5e', '#a78bfa'];
 
-const LUX_THRESHOLD_STOPS = [0, 2, 10, 50, 500, 5000];
-const LUX_SLIDER_MIN_LX = 0.5;
-const LUX_SLIDER_MAX_LX = 5000;
-const LUX_SLIDER_STEPS = 1000;
+const LUX_THRESHOLD_STOPS = [0, 0.1, 2, 50, 5000, 500000];
+const LUX_SLIDER_MIN_LX = 0.1;
+const LUX_SLIDER_MAX_LX = 500000;
+const LUX_SLIDER_STEPS = 1200;
 
 function luxToSliderStep(lux: number): number {
   if (lux <= 0) return 0;
@@ -167,17 +178,26 @@ function sliderStepToLux(step: number): number {
   const u = Math.min(1, Math.max(0, (step - 1) / (LUX_SLIDER_STEPS - 1)));
   const raw =
     LUX_SLIDER_MIN_LX * Math.pow(LUX_SLIDER_MAX_LX / LUX_SLIDER_MIN_LX, u);
+  if (raw < 1) return Math.round(raw * 10) / 10;
   if (raw < 10) return Math.round(raw * 2) / 2;
   if (raw < 50) return Math.round(raw);
   if (raw < 250) return Math.round(raw / 5) * 5;
   if (raw < 1000) return Math.round(raw / 25) * 25;
-  return Math.min(LUX_SLIDER_MAX_LX, Math.round(raw / 100) * 100);
+  if (raw < 10000) return Math.round(raw / 100) * 100;
+  if (raw < 100000) return Math.round(raw / 1000) * 1000;
+  return Math.min(LUX_SLIDER_MAX_LX, Math.round(raw / 5000) * 5000);
 }
 
 function formatLuxThreshold(lux: number): string {
   if (lux <= 0) return 'Off';
   if (lux < 10 && !Number.isInteger(lux)) return `${lux.toFixed(1)} lx`;
   return `${Math.round(lux).toLocaleString()} lx`;
+}
+
+function formatLuxStopLabel(val: number): string {
+  if (val === 0) return 'Off';
+  if (val >= 1000) return `${Math.round(val / 1000)}k lx`;
+  return `${val} lx`;
 }
 
 type BuilderCategory =
@@ -200,6 +220,7 @@ const BUILDER_CATALOG: Array<{
   detail: string;
   category: BuilderCategory;
   buildingGroup?: Exclude<BuildingSubFilter, 'All'>;
+  devOnly?: boolean;
   icon: typeof Building2;
 }> = [
   {
@@ -601,6 +622,14 @@ const BUILDER_CATALOG: Array<{
     category: 'Props & Lights',
     icon: Lightbulb,
   },
+  {
+    id: 'light-sensor',
+    label: 'Light Sensor',
+    detail: 'Live lux meter · 1.55m',
+    category: 'Props & Lights',
+    devOnly: true,
+    icon: Gauge,
+  },
 ];
 
 function getBuilderLabel(tool: BuilderTool): string {
@@ -624,6 +653,7 @@ export const ControlDock = memo(function ControlDock({
   onAddTarget,
   onRotateTarget,
   onToggleTargetMotion,
+  onToggleTargetHidden,
   onRemoveTarget,
   onClearTargets,
   onRemoveAllSidewalks,
@@ -650,11 +680,13 @@ export const ControlDock = memo(function ControlDock({
   onExportSnapshotPng,
   onImportSceneFile,
   disabledUi,
+  devMode = false,
 }: ControlDockProps) {
   const [activeTab, setActiveTab] = useState<DockTab>('lighting');
   const [builderFilter, setBuilderFilter] = useState<'All' | BuilderCategory>('All');
   const [buildingSubFilter, setBuildingSubFilter] = useState<BuildingSubFilter>('All');
   const [builderSearch, setBuilderSearch] = useState('');
+  const [showBuilderObjects, setShowBuilderObjects] = useState(false);
   const dockImportRef = useRef<HTMLInputElement | null>(null);
 
   const hideDockToggle = isUiDisabled(disabledUi, 'dockToggle');
@@ -753,7 +785,10 @@ export const ControlDock = memo(function ControlDock({
     .filter((cat) => builderFilter === 'All' || builderFilter === cat)
     .map((category) => {
       const rawItems = BUILDER_CATALOG.filter(
-        (i) => i.category === category && isBuilderItemAllowed(builderLimits, i.id),
+        (i) =>
+          i.category === category &&
+          (!i.devOnly || devMode) &&
+          isBuilderItemAllowed(builderLimits, i.id),
       );
       const subFiltered =
         category === 'Buildings & Scenery' &&
@@ -1507,7 +1542,8 @@ export const ControlDock = memo(function ControlDock({
                         const isActive =
                           val === 0
                             ? settings.luxThreshold <= 0
-                            : Math.abs(settings.luxThreshold - val) < 0.05;
+                            : Math.abs(settings.luxThreshold - val) <=
+                              Math.max(0.05, val * 0.005);
                         return (
                           <button
                             key={val}
@@ -1525,7 +1561,7 @@ export const ControlDock = memo(function ControlDock({
                                 : 'bg-slate-900/90 text-slate-400 hover:text-slate-200'
                             }`}
                           >
-                            {val === 0 ? 'Off' : `${val} lx`}
+                            {formatLuxStopLabel(val)}
                           </button>
                         );
                       })}
@@ -1651,6 +1687,22 @@ export const ControlDock = memo(function ControlDock({
                     </button>
                     <button
                       type="button"
+                      onClick={() => setShowBuilderObjects((prev) => !prev)}
+                      aria-pressed={showBuilderObjects}
+                      className={`flex min-h-[36px] items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        showBuilderObjects
+                          ? 'bg-cyan-500/20 text-cyan-200 ring-1 ring-inset ring-cyan-500/45'
+                          : 'bg-slate-900 text-slate-200 hover:bg-slate-800 hover:text-white'
+                      }`}
+                      title="List all placed objects and manage hidden light sensors"
+                    >
+                      <List className="h-3.5 w-3.5 text-cyan-400" />
+                      <span>
+                        Objects ({targets.length})
+                      </span>
+                    </button>
+                    <button
+                      type="button"
                       disabled={!hasRemovableSidewalk}
                       onClick={onRemoveAllSidewalks}
                       className="flex min-h-[36px] items-center gap-1.5 rounded-md bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-amber-200 disabled:opacity-40 whitespace-nowrap shrink-0"
@@ -1672,7 +1724,189 @@ export const ControlDock = memo(function ControlDock({
                   </div>
                 </div>
 
-                {totalBuilderMatches === 0 ? (
+                {showBuilderObjects ? (() => {
+                  const q = builderSearch.trim().toLowerCase();
+                  const filteredObjects = q
+                    ? targets.filter(
+                        (t) =>
+                          t.label.toLowerCase().includes(q) ||
+                          t.kind.toLowerCase().includes(q),
+                      )
+                    : targets;
+                  const hiddenSensors = targets.filter(
+                    (t) => t.kind === 'light-sensor' && t.hidden,
+                  );
+                  return (
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-xs text-slate-300">
+                          <span className="font-semibold text-slate-100">
+                            Placed Objects ({filteredObjects.length})
+                          </span>
+                          {hiddenSensors.length > 0 && (
+                            <span className="font-mono-tabular text-[11px] text-amber-300">
+                              {hiddenSensors.length} hidden sensor{hiddenSensors.length === 1 ? '' : 's'}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {hiddenSensors.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                for (const s of hiddenSensors) {
+                                  onToggleTargetHidden(s.id);
+                                }
+                              }}
+                              className="flex min-h-[34px] items-center gap-1.5 rounded-md bg-cyan-500/15 px-2.5 py-1 text-xs font-medium text-cyan-200 ring-1 ring-inset ring-cyan-500/40 hover:bg-cyan-500/25 whitespace-nowrap"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                              <span>Show All Sensors ({hiddenSensors.length})</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setShowBuilderObjects(false)}
+                            className="flex min-h-[34px] items-center gap-1 rounded-md bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white whitespace-nowrap"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                            <span>Close</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {filteredObjects.length === 0 ? (
+                        <div className="py-6 text-center text-xs text-slate-400">
+                          {q
+                            ? <>No placed objects match &ldquo;{builderSearch.trim()}&rdquo;</>
+                            : 'No objects placed in the scene yet.'}
+                        </div>
+                      ) : (
+                        <div className="dock-scroll divide-y divide-slate-800/50 max-h-56 overflow-y-auto pr-1">
+                          {filteredObjects.map((t) => {
+                            const isSel = t.id === selectedTargetId;
+                            const deg =
+                              ((Math.round((t.rotationY * 180) / Math.PI) % 360) + 360) % 360;
+                            const bldgH = isBuildingKind(t.kind)
+                              ? t.height ?? BUILDING_DEFAULT_HEIGHTS[t.kind]
+                              : undefined;
+                            return (
+                              <div
+                                key={t.id}
+                                className={`flex min-h-[42px] items-center justify-between gap-2 rounded-lg px-2 py-1 ${
+                                  isSel ? 'bg-cyan-500/12' : 'hover:bg-slate-900/60'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => onSelectTarget(t.id)}
+                                  className="flex min-h-[34px] flex-1 items-center gap-2 text-left min-w-0"
+                                >
+                                  <span
+                                    className={`text-xs font-medium truncate ${
+                                      t.hidden ? 'text-slate-400' : 'text-slate-100'
+                                    }`}
+                                  >
+                                    {t.label}
+                                  </span>
+                                  <span className="font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap">
+                                    {t.kind === 'light-sensor'
+                                      ? `${computeIlluminanceAtPoint(
+                                          {
+                                            x: t.position.x,
+                                            y: LIGHT_SENSOR_HEAD_HEIGHT,
+                                            z: t.position.z,
+                                          },
+                                          { x: 0, y: 1, z: 0 },
+                                          fixtures,
+                                        ).toFixed(1)} lx · `
+                                      : ''}
+                                    {t.hidden ? 'Hidden · ' : ''}
+                                    {isMovableKind(t.kind) && !t.motion ? 'Static · ' : ''}
+                                    {bldgH ? `${bldgH.toFixed(1)}m · ` : ''}
+                                    {deg}°
+                                  </span>
+                                </button>
+
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {t.kind === 'light-sensor' && (
+                                    <button
+                                      type="button"
+                                      title={t.hidden ? 'Show light sensor' : 'Hide light sensor'}
+                                      aria-label={t.hidden ? 'Show light sensor' : 'Hide light sensor'}
+                                      aria-pressed={Boolean(t.hidden)}
+                                      onClick={() => onToggleTargetHidden(t.id)}
+                                      className={`flex h-8 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                                        t.hidden
+                                          ? 'bg-slate-800/90 text-slate-200 hover:bg-cyan-500/20 hover:text-cyan-200'
+                                          : 'text-cyan-300 hover:bg-cyan-500/15'
+                                      }`}
+                                    >
+                                      {t.hidden ? (
+                                        <>
+                                          <EyeOff className="h-3.5 w-3.5" />
+                                          <span>Show</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Eye className="h-3.5 w-3.5" />
+                                          <span>Hide</span>
+                                        </>
+                                      )}
+                                    </button>
+                                  )}
+                                  {isMovableKind(t.kind) && (
+                                    <button
+                                      type="button"
+                                      title={
+                                        t.motion
+                                          ? 'Switch to Static (stop moving)'
+                                          : 'Switch to Moving (walk/drive around)'
+                                      }
+                                      aria-label={
+                                        t.motion ? 'Set object static' : 'Set object moving'
+                                      }
+                                      onClick={() => onToggleTargetMotion(t.id)}
+                                      className={`flex h-8 w-8 items-center justify-center rounded-md transition-colors ${
+                                        t.motion
+                                          ? 'text-emerald-400 hover:bg-emerald-500/15'
+                                          : 'text-amber-300 hover:bg-amber-500/15'
+                                      }`}
+                                    >
+                                      {t.motion ? (
+                                        <Play className="h-3.5 w-3.5" />
+                                      ) : (
+                                        <Pin className="h-3.5 w-3.5" />
+                                      )}
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    title="Rotate 45° (R)"
+                                    aria-label="Rotate target 45 degrees"
+                                    onClick={() => onRotateTarget(t.id)}
+                                    className="flex h-8 w-8 items-center justify-center rounded-md text-slate-300 hover:bg-slate-800"
+                                  >
+                                    <RotateCw className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title="Delete object (Del)"
+                                    aria-label="Remove target"
+                                    onClick={() => onRemoveTarget(t.id)}
+                                    className="flex h-8 w-8 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-rose-400"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })() : totalBuilderMatches === 0 ? (
                   <div className="flex flex-col items-center justify-center gap-2 py-8 text-center">
                     <p className="text-xs text-slate-400">
                       {builderSearch.trim()
@@ -1981,10 +2215,18 @@ export const ControlDock = memo(function ControlDock({
                             onClick={() => onSelectTarget(t.id)}
                             className="flex min-h-[36px] flex-1 items-center gap-2 text-left min-w-0"
                           >
-                            <span className="text-xs font-medium text-slate-100 truncate">
+                            <span className={`text-xs font-medium truncate ${t.hidden ? 'text-slate-400' : 'text-slate-100'}`}>
                               {t.label}
                             </span>
                             <span className="font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap">
+                              {t.kind === 'light-sensor'
+                                ? `${computeIlluminanceAtPoint(
+                                    { x: t.position.x, y: LIGHT_SENSOR_HEAD_HEIGHT, z: t.position.z },
+                                    { x: 0, y: 1, z: 0 },
+                                    fixtures,
+                                  ).toFixed(1)} lx · `
+                                : ''}
+                              {t.hidden ? 'Hidden · ' : ''}
                               {isMovableKind(t.kind) && !t.motion ? 'Static · ' : ''}
                               {t.routeId === 'Crossing' ? 'Crossing · ' : ''}
                               {bldgH ? `${bldgH.toFixed(1)}m · ` : ''}{deg}°
@@ -1992,6 +2234,26 @@ export const ControlDock = memo(function ControlDock({
                           </button>
 
                           <div className="flex items-center gap-1 shrink-0">
+                            {t.kind === 'light-sensor' && (
+                              <button
+                                type="button"
+                                title={t.hidden ? 'Show lux sensor' : 'Hide lux sensor'}
+                                aria-label={t.hidden ? 'Show lux sensor' : 'Hide lux sensor'}
+                                aria-pressed={Boolean(t.hidden)}
+                                onClick={() => onToggleTargetHidden(t.id)}
+                                className={`flex h-9 w-9 items-center justify-center rounded-md transition-colors ${
+                                  t.hidden
+                                    ? 'text-slate-500 hover:bg-slate-800 hover:text-slate-200'
+                                    : 'text-cyan-300 hover:bg-cyan-500/15'
+                                }`}
+                              >
+                                {t.hidden ? (
+                                  <EyeOff className="h-4 w-4" />
+                                ) : (
+                                  <Eye className="h-4 w-4" />
+                                )}
+                              </button>
+                            )}
                             {isMovableKind(t.kind) && (
                               <button
                                 type="button"
