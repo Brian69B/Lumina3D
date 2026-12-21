@@ -139,6 +139,119 @@ export function createSidewalkTexture(maxAnisotropy: number): THREE.CanvasTextur
   return tex;
 }
 
+const sidewalkSlabTexCache = new Map<number, THREE.CanvasTexture>();
+const busBayConcreteTexCache = new Map<number, THREE.CanvasTexture>();
+
+export function getSidewalkSlabTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const existing = sidewalkSlabTexCache.get(maxAnisotropy);
+  if (existing) return existing;
+
+  const tex = createSidewalkTexture(maxAnisotropy);
+  tex.repeat.set(1, 1);
+  tex.needsUpdate = true;
+  sidewalkSlabTexCache.set(maxAnisotropy, tex);
+  return tex;
+}
+
+export function getBusBayConcreteTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const existing = busBayConcreteTexCache.get(maxAnisotropy);
+  if (existing) return existing;
+
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  // Light neutral poured-concrete base with fine aggregate speckle
+  fillSpeckledBase(ctx, size, size, 0x8e, 0x96, 0xa0, 18000, 118, 52, 4, 8);
+
+  // Subtle tonal variance between adjacent poured concrete slabs (2x2)
+  const slabShades = [
+    'rgba(255, 255, 255, 0.035)',
+    'rgba(15, 23, 42, 0.04)',
+    'rgba(15, 23, 42, 0.025)',
+    'rgba(255, 255, 255, 0.02)',
+  ];
+  const half = size / 2;
+  for (let r = 0; r < 2; r++) {
+    for (let c = 0; c < 2; c++) {
+      ctx.fillStyle = slabShades[r * 2 + c];
+      ctx.fillRect(c * half, r * half, half, half);
+    }
+  }
+
+  // Fine broom-sweep horizontal streaks characteristic of bus-pad concrete
+  for (let i = 0; i < 420; i++) {
+    const y = (i * size) / 420 + (Math.random() - 0.5) * 1.2;
+    const x = Math.random() * size;
+    const len = 36 + Math.random() * 140;
+    const light = Math.random() > 0.5;
+    ctx.fillStyle = light ? 'rgba(241, 245, 249, 0.055)' : 'rgba(51, 65, 85, 0.05)';
+    ctx.fillRect(x, y, len, 1);
+    if (x + len > size) {
+      ctx.fillRect(0, y, x + len - size, 1);
+    }
+  }
+
+  // Soft aggregate mottling patches so the concrete reads naturally at oblique angles
+  for (let i = 0; i < 28; i++) {
+    const cx = Math.random() * size;
+    const cy = Math.random() * size;
+    const rad = 22 + Math.random() * 54;
+    const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, rad);
+    const dark = i % 2 === 0;
+    grad.addColorStop(0, dark ? 'rgba(71, 85, 105, 0.08)' : 'rgba(226, 232, 240, 0.07)');
+    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Crisp saw-cut concrete expansion joints (2x2 grid) with faint chamfer highlight
+  const drawJoint = (horizontal: boolean, pos: number) => {
+    ctx.strokeStyle = 'rgba(241, 245, 249, 0.16)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    if (horizontal) {
+      ctx.moveTo(0, pos + 2);
+      ctx.lineTo(size, pos + 2);
+    } else {
+      ctx.moveTo(pos + 2, 0);
+      ctx.lineTo(pos + 2, size);
+    }
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(30, 41, 59, 0.42)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    if (horizontal) {
+      ctx.moveTo(0, pos);
+      ctx.lineTo(size, pos);
+    } else {
+      ctx.moveTo(pos, 0);
+      ctx.lineTo(pos, size);
+    }
+    ctx.stroke();
+  };
+
+  for (let i = 0; i <= 2; i++) {
+    const pos = (i * size) / 2;
+    drawJoint(false, pos);
+    drawJoint(true, pos);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = maxAnisotropy;
+  tex.needsUpdate = true;
+  busBayConcreteTexCache.set(maxAnisotropy, tex);
+  return tex;
+}
+
 export function createContactShadowTexture(): THREE.CanvasTexture {
   const size = 128;
   const canvas = document.createElement('canvas');

@@ -7,16 +7,19 @@ interface DevModeOverlayProps {
   enabled: boolean;
   /** Top offset Tailwind class so the badge sits cleanly beneath page headers. */
   topOffsetClass?: string;
+  /** Optional measured 3D scene render FPS so FPS caps are reflected accurately. */
+  renderFps?: number | null;
 }
 
 export function DevModeOverlay({
   enabled,
   topOffsetClass = 'top-3',
+  renderFps = null,
 }: DevModeOverlayProps) {
-  const [fps, setFps] = useState<number>(0);
+  const [rafFps, setRafFps] = useState<number>(0);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || renderFps !== null) return;
 
     let rafId = 0;
     let frames = 0;
@@ -27,7 +30,7 @@ export function DevModeOverlay({
       const elapsed = now - lastSampleTime;
       if (elapsed >= 500) {
         const measured = Math.round((frames * 1000) / elapsed);
-        setFps(measured);
+        setRafFps(measured);
         frames = 0;
         lastSampleTime = now;
       }
@@ -38,9 +41,11 @@ export function DevModeOverlay({
     return () => {
       window.cancelAnimationFrame(rafId);
     };
-  }, [enabled]);
+  }, [enabled, renderFps]);
 
   if (!enabled) return null;
+
+  const displayFps = renderFps !== null ? renderFps : rafFps;
 
   return (
     <div
@@ -49,7 +54,7 @@ export function DevModeOverlay({
     >
       <div>Developer Mode</div>
       <div>v{APP_VERSION}</div>
-      <div>{fps} FPS</div>
+      <div>{displayFps} FPS</div>
     </div>
   );
 }

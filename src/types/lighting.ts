@@ -63,6 +63,7 @@ export type TargetKind =
   | 'tree'
   | 'hedge'
   | 'bench'
+  | 'bus-stop'
   | 'road-2lane'
   | 'road-intersection'
   | 'road-t-junction'
@@ -128,6 +129,7 @@ export const VALID_BUILDER_TOOLS: ReadonlySet<string> = new Set<BuilderItemId>([
   'tree',
   'hedge',
   'bench',
+  'bus-stop',
   'road-2lane',
   'road-intersection',
   'road-t-junction',
@@ -434,6 +436,7 @@ export interface StreetTarget {
   routeId?: StreetRouteId;
   crossingPath?: CrossingWaypoint[];
   color?: string;
+  doorsOpen?: boolean;
 }
 
 export interface SelectedSidewalkInfo {
@@ -601,6 +604,7 @@ export interface InputControlsConfig {
   moveSpeed: number;
   rotateSensitivity: number;
   zoomSensitivity: number;
+  maxFps: number;
   keybinds: Record<KeybindAction, string>;
 }
 
@@ -610,12 +614,17 @@ export const MOVE_SPEED_PRESETS: readonly number[] = [
   0.4, 0.7, 1.0, 1.4, 1.8, 2.3, 2.8, 3.4, 4.0,
 ];
 
+export const MIN_MAX_FPS = 15;
+export const MAX_MAX_FPS = 240;
+export const MAX_FPS_PRESETS: readonly number[] = [30, 45, 60, 90, 120, 0];
+
 export const DEFAULT_INPUT_CONTROLS: InputControlsConfig = {
   rotateMouseButton: 'right',
   panMouseButton: 'left',
   moveSpeed: 1.0,
   rotateSensitivity: 1.0,
   zoomSensitivity: 1.0,
+  maxFps: 0,
   keybinds: {
     moveForward: 'KeyW',
     moveBackward: 'KeyS',

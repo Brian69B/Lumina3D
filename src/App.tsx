@@ -5,6 +5,7 @@
 
 import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  DoorOpen,
   Eye,
   EyeOff,
   Pencil,
@@ -15,11 +16,18 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { ChallengeHud } from './components/ChallengeHud';
 import { ChallengesPage } from './components/ChallengesPage';
 import { ControlDock } from './components/ControlDock';
 import { DevDocsPage } from './components/DevDocsPage';
 import { DevModeOverlay } from './components/DevModeOverlay';
+import { LoadGamePage } from './components/LoadGamePage';
 import { MainMenuPage, type ImportedSceneData } from './components/MainMenuPage';
+import {
+  CHALLENGE_MAPS,
+  type ChallengeMap,
+  markChallengeCompleted,
+} from './data/challenges';
 import { TopTelemetryBar } from './components/TopTelemetryBar';
 import { TouchMoveControls } from './components/TouchMoveControls';
 import {
@@ -50,6 +58,8 @@ import {
   isRoadOrPathKind,
   isUiDisabled,
   isVehicleKind,
+  MAX_MAX_FPS,
+  MIN_MAX_FPS,
   LIGHT_SENSOR_HEAD_HEIGHT,
   LightFixture,
   MAP_HALF_X,
@@ -129,6 +139,7 @@ const TARGET_LABELS: Record<TargetKind, string> = {
   tree: 'Street Tree',
   hedge: 'Hedge',
   bench: 'Park Bench',
+  'bus-stop': 'Bus Stop',
   'road-2lane': '2-Lane Street',
   'road-intersection': '4-Way Junction',
   'road-t-junction': 'T-Junction',
@@ -177,11 +188,19 @@ function clonePresetData(presetId: string) {
 function SimulatorApp({
   initialPresetId,
   initialSceneData,
+  activeChallenge,
   onOpenMenu,
+  onOpenChallenges,
+  onSelectChallenge,
+  onRenderFpsChange,
 }: {
   initialPresetId?: string;
   initialSceneData?: ImportedSceneData;
+  activeChallenge?: ChallengeMap;
   onOpenMenu: () => void;
+  onOpenChallenges?: () => void;
+  onSelectChallenge?: (challenge: ChallengeMap) => void;
+  onRenderFpsChange?: (fps: number | null) => void;
 }) {
   const startData = useRef(clonePresetData(initialPresetId ?? INITIAL_PRESET.id)).current;
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
@@ -244,6 +263,9 @@ function SimulatorApp({
       setVictoryVisible(false);
       return;
     }
+    if (activeChallenge) {
+      markChallengeCompleted(activeChallenge.id);
+    }
     if (victoryDismissedRef.current) return;
     const delayMs = Math.max(0, Math.round((victoryCondition?.holdSeconds ?? 0.4) * 1000));
     const timer = window.setTimeout(() => {
@@ -254,7 +276,13 @@ function SimulatorApp({
     return () => {
       window.clearTimeout(timer);
     };
-  }, [victoryEvaluation.active, victoryEvaluation.met, victoryCondition?.holdSeconds]);
+  }, [activeChallenge, victoryEvaluation.active, victoryEvaluation.met, victoryCondition?.holdSeconds]);
+
+  const nextChallenge = useMemo(() => {
+    if (!activeChallenge) return undefined;
+    const idx = CHALLENGE_MAPS.findIndex((c) => c.id === activeChallenge.id);
+    return idx >= 0 && idx < CHALLENGE_MAPS.length - 1 ? CHALLENGE_MAPS[idx + 1] : undefined;
+  }, [activeChallenge]);
   const playerPlacedIdsRef = useRef<Map<string, BuilderItemId>>(new Map());
 
   useEffect(() => {
@@ -292,10 +320,17 @@ function SimulatorApp({
           typeof parsed.moveSpeed === 'number' && Number.isFinite(parsed.moveSpeed)
             ? parsed.moveSpeed
             : DEFAULT_INPUT_CONTROLS.moveSpeed;
+        const rawMaxFps =
+          typeof parsed.maxFps === 'number' && Number.isFinite(parsed.maxFps)
+            ? parsed.maxFps
+            : DEFAULT_INPUT_CONTROLS.maxFps;
+        const sanitizedMaxFps =
+          rawMaxFps <= 0 ? 0 : Math.round(clamp(rawMaxFps, MIN_MAX_FPS, MAX_MAX_FPS));
         return {
           ...DEFAULT_INPUT_CONTROLS,
           ...parsed,
           moveSpeed: clamp(rawSpeed, MIN_MOVE_SPEED, MAX_MOVE_SPEED),
+          maxFps: sanitizedMaxFps,
           keybinds: {
             ...DEFAULT_INPUT_CONTROLS.keybinds,
             ...(parsed.keybinds ?? {}),
@@ -471,7 +506,7 @@ function SimulatorApp({
           const idx = prev.length + 1;
           const newFixture: LightFixture = {
             id: newLightId,
-            name: `Pole ${idx}`,
+            name: `Light ${idx}`,
             enabled: true,
             position: {
               x: clamp(pos.x, -FIXTURE_MAX_X, FIXTURE_MAX_X),
@@ -577,6 +612,23 @@ function SimulatorApp({
       prev.map((t) =>
         t.id === id ? { ...t, rotationY: t.rotationY + deltaRad } : t,
       ),
+    );
+  }, []);
+
+  const handleToggleVehicleDoors = useCallback((id: string) => {
+    setTargets((prev) =>
+      prev.map((t) => {
+        if (
+          t.id !== id ||
+          (t.kind !== 'sedan' &&
+            t.kind !== 'van' &&
+            t.kind !== 'truck' &&
+            t.kind !== 'bus')
+        ) {
+          return t;
+        }
+        return { ...t, doorsOpen: !t.doorsOpen };
+      }),
     );
   }, []);
 
@@ -799,6 +851,7 @@ function SimulatorApp({
     onRotateSelected: handleRotateSelected,
     onDeleteSelected: handleDeleteSelected,
     onContextLostChange: setContextLost,
+    onRenderFps: (fps: number | null) => onRenderFpsChange?.(fps),
   });
   callbacksRef.current = {
     onStatsUpdate: setStats,
@@ -813,6 +866,7 @@ function SimulatorApp({
     onRotateSelected: handleRotateSelected,
     onDeleteSelected: handleDeleteSelected,
     onContextLostChange: setContextLost,
+    onRenderFps: (fps: number | null) => onRenderFpsChange?.(fps),
   };
 
   // Mount Three.js scene once in isolated container
@@ -835,6 +889,7 @@ function SimulatorApp({
       onDeleteSelected: () => callbacksRef.current.onDeleteSelected(),
       onContextLostChange: (lost) =>
         callbacksRef.current.onContextLostChange(lost),
+      onRenderFps: (fps) => callbacksRef.current.onRenderFps?.(fps),
     });
 
     sceneRef.current = simScene;
@@ -842,6 +897,7 @@ function SimulatorApp({
     return () => {
       simScene.dispose();
       sceneRef.current = null;
+      callbacksRef.current.onRenderFps?.(null);
     };
   }, []);
 
@@ -1034,7 +1090,7 @@ function SimulatorApp({
       const offsetZ = clamp(idx % 2 === 0 ? zMag : -zMag, -FIXTURE_MAX_Z, FIXTURE_MAX_Z);
       const newFixture: LightFixture = {
         id: newId,
-        name: `Pole ${idx}`,
+        name: `Light ${idx}`,
         enabled: true,
         position: { x: offsetX, z: offsetZ },
         height: 8.0,
@@ -1081,7 +1137,8 @@ function SimulatorApp({
       isBuildingKind(kind) ||
       kind === 'tree' ||
       kind === 'hedge' ||
-      kind === 'bench';
+      kind === 'bench' ||
+      kind === 'bus-stop';
     const isSurface = isRoadOrPathKind(kind);
     const isVehicle = isVehicleKind(kind);
     const isWestbound = isVehicle && Math.random() < 0.5;
@@ -1124,8 +1181,10 @@ function SimulatorApp({
                 : isSurface
                   ? 18.0
                   : isEdgeKind
-                    ? kind === 'bench' || kind === 'hedge'
-                      ? 5.5
+                    ? kind === 'bench' || kind === 'hedge' || kind === 'bus-stop'
+                      ? kind === 'bus-stop'
+                        ? 6.9
+                        : 5.5
                       : -12.5
                     : Math.round((Math.random() * 4 - 2) * 2) / 2,
     };
@@ -1711,6 +1770,32 @@ function SimulatorApp({
               </div>
             )}
 
+            {selectedTarget &&
+              (selectedTarget.kind === 'sedan' ||
+                selectedTarget.kind === 'van' ||
+                selectedTarget.kind === 'truck' ||
+                selectedTarget.kind === 'bus') && (
+                <div className="flex items-center border-l border-slate-800/80 pl-2">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleVehicleDoors(selectedTarget.id)}
+                    className={`flex min-h-[36px] items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      selectedTarget.doorsOpen
+                        ? 'bg-cyan-500/20 text-cyan-200 ring-1 ring-inset ring-cyan-400/50 hover:bg-cyan-500/30'
+                        : 'bg-slate-900/90 text-slate-200 hover:bg-slate-800 hover:text-white'
+                    }`}
+                    title={
+                      selectedTarget.doorsOpen
+                        ? 'Close vehicle doors'
+                        : 'Open vehicle doors'
+                    }
+                  >
+                    <DoorOpen className="h-3.5 w-3.5" />
+                    <span>{selectedTarget.doorsOpen ? 'Close Doors' : 'Open Doors'}</span>
+                  </button>
+                </div>
+              )}
+
             <div className="flex items-center gap-1.5 border-l border-slate-800/80 pl-2">
               {!selectedSidewalk && !isUiDisabled(disabledUi, 'inspectorRotate') && (
                 <>
@@ -1832,6 +1917,15 @@ function SimulatorApp({
         />
       )}
 
+      {victoryCondition && victoryEvaluation.active && !victoryVisible && (
+        <ChallengeHud
+          title={activeChallenge?.title ?? victoryCondition.title ?? 'Lighting Objective'}
+          tip={activeChallenge?.tip}
+          evaluation={victoryEvaluation}
+          onBackToChallenges={activeChallenge ? onOpenChallenges : undefined}
+        />
+      )}
+
       {victoryVisible && victoryCondition && victoryEvaluation.active && (
         <VictoryOverlay
           condition={victoryCondition}
@@ -1841,13 +1935,22 @@ function SimulatorApp({
             setVictoryVisible(false);
           }}
           onMainMenu={onOpenMenu}
+          onBackToChallenges={activeChallenge ? onOpenChallenges : undefined}
+          onNextChallenge={
+            nextChallenge && onSelectChallenge
+              ? () => onSelectChallenge(nextChallenge)
+              : undefined
+          }
+          nextChallengeLabel={
+            nextChallenge ? `Next: ${nextChallenge.title}` : undefined
+          }
         />
       )}
     </div>
   );
 }
 
-type AppPage = 'menu' | 'game' | 'challenges' | 'dev';
+type AppPage = 'menu' | 'game' | 'load' | 'challenges' | 'dev';
 
 function getNormalizedRoute(): { page: AppPage; presetId?: string } {
   if (typeof window === 'undefined') {
@@ -1859,11 +1962,13 @@ function getNormalizedRoute(): { page: AppPage; presetId?: string } {
   const page: AppPage =
     path === '/game'
       ? 'game'
-      : path === '/challenges'
-        ? 'challenges'
-        : path === '/dev'
-          ? 'dev'
-          : 'menu';
+      : path === '/load'
+        ? 'load'
+        : path === '/challenges'
+          ? 'challenges'
+          : path === '/dev'
+            ? 'dev'
+            : 'menu';
   return {
     page,
     presetId: rawPreset,
@@ -1877,6 +1982,7 @@ export default function App() {
   const [loadedScene, setLoadedScene] = useState<{
     key: number;
     data: ImportedSceneData;
+    challenge?: ChallengeMap;
   } | null>(null);
   const [devMode, setDevMode] = useState<boolean>(() => isLuminaDevEnabled());
 
@@ -1897,6 +2003,20 @@ export default function App() {
     setRoute(getNormalizedRoute());
   }, []);
 
+  const handleLaunchChallenge = useCallback(
+    (challenge: ChallengeMap) => {
+      setLoadedScene({
+        key: Date.now(),
+        data: challenge.scene,
+        challenge,
+      });
+      navigate('/game');
+    },
+    [navigate],
+  );
+
+  const [renderFps, setRenderFps] = useState<number | null>(null);
+
   const overlayTopClass =
     route.page === 'game'
       ? 'top-14'
@@ -1911,13 +2031,35 @@ export default function App() {
           key={loadedScene ? `loaded-${loadedScene.key}` : (route.presetId ?? 'default')}
           initialPresetId={route.presetId}
           initialSceneData={loadedScene?.data}
+          activeChallenge={loadedScene?.challenge}
+          onRenderFpsChange={setRenderFps}
           onOpenMenu={() => {
             setLoadedScene(null);
             navigate('/');
           }}
+          onOpenChallenges={() => {
+            setLoadedScene(null);
+            navigate('/challenges');
+          }}
+          onSelectChallenge={handleLaunchChallenge}
+        />
+      ) : route.page === 'load' ? (
+        <LoadGamePage
+          onBackToMenu={() => navigate('/')}
+          onSelectPreset={(presetId) => {
+            setLoadedScene(null);
+            navigate(`/game?preset=${encodeURIComponent(presetId)}`);
+          }}
+          onLoadScene={(scene) => {
+            setLoadedScene({ key: Date.now(), data: scene });
+            navigate('/game');
+          }}
         />
       ) : route.page === 'challenges' ? (
-        <ChallengesPage onBackToMenu={() => navigate('/')} />
+        <ChallengesPage
+          onBackToMenu={() => navigate('/')}
+          onSelectChallenge={handleLaunchChallenge}
+        />
       ) : route.page === 'dev' ? (
         <DevDocsPage
           onBackToMenu={() => navigate('/')}
@@ -1932,15 +2074,16 @@ export default function App() {
             setLoadedScene(null);
             navigate('/game');
           }}
-          onLoadGame={(scene) => {
-            setLoadedScene({ key: Date.now(), data: scene });
-            navigate('/game');
-          }}
+          onOpenLoad={() => navigate('/load')}
           onOpenChallenges={() => navigate('/challenges')}
           onOpenDev={() => navigate('/dev')}
         />
       )}
-      <DevModeOverlay enabled={devMode} topOffsetClass={overlayTopClass} />
+      <DevModeOverlay
+        enabled={devMode}
+        topOffsetClass={overlayTopClass}
+        renderFps={route.page === 'game' ? renderFps : null}
+      />
     </>
   );
 }

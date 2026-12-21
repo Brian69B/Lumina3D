@@ -319,7 +319,7 @@ const BUILDER_CATALOG: Array<{
   {
     id: 'parking-lot',
     label: 'Parking Lot',
-    detail: '12.8×9.4m · 6 stalls · Road link',
+    detail: '24.4×12.0m · 16 stalls · 2-lane IN/OUT',
     category: 'Roads & Paths',
     icon: Car,
   },
@@ -546,6 +546,14 @@ const BUILDER_CATALOG: Array<{
     category: 'Buildings & Scenery',
     buildingGroup: 'Scenery',
     icon: Armchair,
+  },
+  {
+    id: 'bus-stop',
+    label: 'Bus Stop',
+    detail: 'Shelter · 3.8×1.6m',
+    category: 'Buildings & Scenery',
+    buildingGroup: 'Scenery',
+    icon: Bus,
   },
   {
     id: 'pedestrian',

@@ -4,7 +4,10 @@ import {
   formatKeyCode,
   InputControlsConfig,
   KeybindAction,
+  MAX_FPS_PRESETS,
+  MAX_MAX_FPS,
   MAX_MOVE_SPEED,
+  MIN_MAX_FPS,
   MIN_MOVE_SPEED,
   MouseDragButton,
   MOVE_SPEED_PRESETS,
@@ -270,6 +273,61 @@ export function ControlsTabPanel({
               }
               className="instrument-slider"
             />
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-baseline justify-between">
+              <label
+                htmlFor="ctrl-max-fps"
+                className="text-[11px] font-medium text-slate-300"
+              >
+                Max FPS
+              </label>
+              <span className="font-mono-tabular text-xs font-semibold text-amber-400">
+                {controlsConfig.maxFps > 0 ? `${controlsConfig.maxFps} FPS` : 'Unlimited'}
+              </span>
+            </div>
+            <input
+              id="ctrl-max-fps"
+              type="range"
+              min={MIN_MAX_FPS}
+              max={MAX_MAX_FPS}
+              step={5}
+              value={controlsConfig.maxFps > 0 ? controlsConfig.maxFps : MAX_MAX_FPS}
+              onChange={(e) => {
+                const raw = parseInt(e.target.value, 10);
+                onUpdateControlsConfig({
+                  ...controlsConfig,
+                  maxFps: raw,
+                });
+              }}
+              className="instrument-slider"
+            />
+            <div className="grid grid-cols-6 gap-1 pt-0.5">
+              {MAX_FPS_PRESETS.map((preset) => {
+                const active = controlsConfig.maxFps === preset;
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() =>
+                      onUpdateControlsConfig({
+                        ...controlsConfig,
+                        maxFps: preset,
+                      })
+                    }
+                    title={preset === 0 ? 'Uncapped (display refresh rate)' : `Cap rendering at ${preset} FPS`}
+                    className={`min-h-[36px] rounded-md border py-1 font-mono-tabular text-xs transition-colors ${
+                      active
+                        ? 'border-amber-400 bg-amber-500/20 text-amber-300 font-semibold'
+                        : 'border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                    }`}
+                  >
+                    {preset === 0 ? 'Max' : preset}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
 

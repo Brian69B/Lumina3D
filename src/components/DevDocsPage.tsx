@@ -187,7 +187,7 @@ const GROUPED_IDS: ReadonlyArray<{ title: string; ids: string[] }> = [
   {
     title: 'Lights & Props',
     ids: ALL_IDS.filter((id) =>
-      ['light', 'light-sensor', 'bollard', 'crate', 'traffic-light', 'tree', 'hedge', 'bench'].includes(id),
+      ['light', 'light-sensor', 'bollard', 'crate', 'traffic-light', 'tree', 'hedge', 'bench', 'bus-stop'].includes(id),
     ),
   },
   {

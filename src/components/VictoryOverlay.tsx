@@ -1,4 +1,4 @@
-import { CheckCircle2, Home, Trophy, X } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Home, List, Trophy, X } from 'lucide-react';
 import {
   LIGHT_SENSOR_HEAD_HEIGHT,
   LightFixture,
@@ -139,6 +139,9 @@ interface VictoryOverlayProps {
   evaluation: VictoryEvaluation;
   onContinue: () => void;
   onMainMenu: () => void;
+  onBackToChallenges?: () => void;
+  onNextChallenge?: () => void;
+  nextChallengeLabel?: string;
 }
 
 export function VictoryOverlay({
@@ -146,6 +149,9 @@ export function VictoryOverlay({
   evaluation,
   onContinue,
   onMainMenu,
+  onBackToChallenges,
+  onNextChallenge,
+  nextChallengeLabel,
 }: VictoryOverlayProps) {
   const title = condition.title ?? 'Victory';
   const message =
@@ -205,22 +211,45 @@ export function VictoryOverlay({
           ))}
         </div>
 
-        <div className="mt-5 flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={onContinue}
-            className="flex min-h-[42px] flex-1 items-center justify-center rounded-lg bg-emerald-500/20 px-4 py-2 text-sm font-semibold text-emerald-200 ring-1 ring-inset ring-emerald-400/45 transition-colors hover:bg-emerald-500/30"
-          >
-            Keep Editing
-          </button>
-          <button
-            type="button"
-            onClick={onMainMenu}
-            className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-slate-200 ring-1 ring-inset ring-slate-700/80 transition-colors hover:bg-slate-800 hover:text-white"
-          >
-            <Home className="h-4 w-4" />
-            <span>Menu</span>
-          </button>
+        <div className="mt-5 space-y-2.5">
+          {onNextChallenge && (
+            <button
+              type="button"
+              onClick={onNextChallenge}
+              className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-amber-500 px-4 py-2 text-sm font-semibold text-slate-950 transition-colors hover:bg-amber-400 active:bg-amber-600 cursor-pointer"
+            >
+              <span>{nextChallengeLabel ?? 'Next Challenge'}</span>
+              <ArrowRight className="h-4 w-4" />
+            </button>
+          )}
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onContinue}
+              className="flex min-h-[42px] flex-1 items-center justify-center rounded-lg bg-emerald-500/20 px-4 py-2 text-sm font-semibold text-emerald-200 ring-1 ring-inset ring-emerald-400/45 transition-colors hover:bg-emerald-500/30 cursor-pointer"
+            >
+              Keep Editing
+            </button>
+            {onBackToChallenges ? (
+              <button
+                type="button"
+                onClick={onBackToChallenges}
+                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-slate-200 ring-1 ring-inset ring-slate-700/80 transition-colors hover:bg-slate-800 hover:text-white cursor-pointer"
+              >
+                <List className="h-4 w-4" />
+                <span>Challenges</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onMainMenu}
+                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-slate-200 ring-1 ring-inset ring-slate-700/80 transition-colors hover:bg-slate-800 hover:text-white cursor-pointer"
+              >
+                <Home className="h-4 w-4" />
+                <span>Menu</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>

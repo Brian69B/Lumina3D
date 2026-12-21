@@ -1,5 +1,4 @@
-import { useRef, useState } from 'react';
-import { ArrowRight, ExternalLink, Play, Rotate3D, Trophy, Upload, X } from 'lucide-react';
+import { ArrowRight, ExternalLink, Play, Rotate3D, Trophy, Upload } from 'lucide-react';
 import { parseImportedSceneJson } from '../utils/sceneExport';
 import { StreetPanoramaCanvas } from './StreetPanoramaCanvas';
 
@@ -7,39 +6,17 @@ export type ImportedSceneData = ReturnType<typeof parseImportedSceneJson>;
 
 interface MainMenuPageProps {
   onLaunchGame: () => void;
-  onLoadGame: (scene: ImportedSceneData) => void;
+  onOpenLoad: () => void;
   onOpenChallenges: () => void;
   onOpenDev: () => void;
 }
 
 export function MainMenuPage({
   onLaunchGame,
-  onLoadGame,
+  onOpenLoad,
   onOpenChallenges,
   onOpenDev,
 }: MainMenuPageProps) {
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
-
-  const handleFileSelected = (file: File) => {
-    setLoadError(null);
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const text = typeof reader.result === 'string' ? reader.result : '';
-        const imported = parseImportedSceneJson(text);
-        onLoadGame(imported);
-      } catch (err) {
-        setLoadError(
-          err instanceof Error ? err.message : 'Could not load scene file.',
-        );
-      }
-    };
-    reader.onerror = () => {
-      setLoadError('Could not read the selected file.');
-    };
-    reader.readAsText(file);
-  };
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#07090E] text-slate-100 select-none">
@@ -90,18 +67,6 @@ export function MainMenuPage({
           </div>
 
           <div className="space-y-3">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".json,application/json"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) handleFileSelected(file);
-                e.target.value = '';
-              }}
-            />
-
             {/* Primary Yellow Actions matching the Beam tab button */}
             <button
               type="button"
@@ -117,7 +82,7 @@ export function MainMenuPage({
 
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={onOpenLoad}
               className="flex min-h-[50px] w-full max-w-xs items-center justify-between gap-4 rounded-md bg-amber-500 px-5 py-3 text-sm font-semibold text-slate-950 shadow-lg shadow-amber-950/30 transition-colors hover:bg-amber-400 active:bg-amber-600 cursor-pointer whitespace-nowrap"
             >
               <span className="flex items-center gap-2.5">
@@ -148,23 +113,6 @@ export function MainMenuPage({
               <span>Take Our Survey</span>
               <ExternalLink className="h-4 w-4 shrink-0" />
             </a>
-
-            {loadError && (
-              <div
-                role="alert"
-                className="flex max-w-xs items-center justify-between gap-2 rounded-md border border-rose-500/50 bg-[#0b0e17]/95 px-3 py-2 text-xs text-rose-200"
-              >
-                <span className="min-w-0">{loadError}</span>
-                <button
-                  type="button"
-                  onClick={() => setLoadError(null)}
-                  aria-label="Dismiss load error"
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-rose-300 hover:bg-rose-500/20"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            )}
           </div>
         </div>
       </main>

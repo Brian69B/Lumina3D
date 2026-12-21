@@ -79,6 +79,7 @@ import {
   TrafficSignalMaterials,
   updateLightSensorBadge,
   updateStreetPoleRig,
+  VehicleDoorRefs,
 } from './proceduralModels';
 import {
   createAsphaltTexture,
@@ -259,6 +260,18 @@ interface AnimatedActorState {
   gasStationPose?: { x: number; z: number; rotationY: number; width: number; length: number };
   gasTripTimer?: number;
   lastRefueledAt?: number;
+  busStopPhase?: 'stopped';
+  busStopId?: string;
+  busStopDwellTimer?: number;
+  busStopCooldown?: number;
+  lastBusStopId?: string;
+  busBayOffset?: number;
+  busBaySteerYaw?: number;
+  busExitDist?: number;
+  busExitStartOffset?: number;
+  busDoorProgress?: number;
+  busApproachStopId?: string;
+  busPassengersTriggered?: boolean;
 }
 
 interface ParkedCarTimerState {
@@ -291,6 +304,11 @@ interface SpawnedLotPedestrian {
     | 'to-building-graph'
     | 'to-building-sidewalk'
     | 'entering-building'
+    | 'inside-building'
+    | 'exiting-building'
+    | 'to-car-graph'
+    | 'to-car-lot'
+    | 'entering-car'
     | 'walk-graph'
     | 'strolling'
     | 'fading-out';
@@ -307,6 +325,14 @@ interface SpawnedLotPedestrian {
   targetSidewalkPos?: { x: number; z: number };
   targetDoorPos?: { x: number; z: number };
   targetInsidePos?: { x: number; z: number };
+  buildingsVisited?: number;
+  returnDoorSide?: 'left' | 'right' | 'cargo';
+  returnCarEntryPos?: { x: number; z: number };
+  returnCarDoorPos?: { x: number; z: number };
+  dwellTimer?: number;
+  stallTimer?: number;
+  steerDirX?: number;
+  steerDirZ?: number;
   lifeTimer: number;
   spawnAge: number;
   fadeTimer: number;
@@ -332,6 +358,7 @@ export interface SceneCallbacks {
   onRotateSelected?: (deltaRad: number) => void;
   onDeleteSelected?: () => void;
   onContextLostChange?: (lost: boolean) => void;
+  onRenderFps?: (fps: number) => void;
 }
 
 // Module-level reusable math helpers (zero GC churn inside render loop)
@@ -1839,15 +1866,15 @@ function isPointInsideParkingLotPad(
     if (t.kind !== 'parking-lot') continue;
     const dx = wx - t.position.x;
     const dz = wz - t.position.z;
-    if (dx * dx + dz * dz > 90) continue;
+    if (dx * dx + dz * dz > 225) continue;
     const cos = Math.cos(t.rotationY);
     const sin = Math.sin(t.rotationY);
     const lx = dx * cos - dz * sin;
     const lz = dx * sin + dz * cos;
-    if (Math.abs(lx) <= 6.38 && lz >= -4.68 && lz <= 4.68) {
+    if (Math.abs(lx) <= 12.3 && lz >= -6.1 && lz <= 6.1) {
       return true;
     }
-    if (Math.abs(lx) <= 2.12 && lz >= 4.45 && lz <= 8.0) {
+    if (Math.abs(lx) <= 2.62 && lz >= 5.85 && lz <= 9.2) {
       return true;
     }
   }
@@ -1871,6 +1898,59 @@ function isPointInsideRoadConnector(
     }
   }
   return false;
+}
+
+const BUS_BAY_HALF_INNER = 6.6;
+const BUS_BAY_HALF_OUTER = 9.2;
+const BUS_BAY_BACK_Z = 0.64;
+const BUS_BAY_ROAD_Z = 3.95;
+const BUS_BAY_PULL_OUT_OFFSET = 3.4;
+const BUS_DOOR_LOCAL_X = 3.9;
+
+function isPointInsideBusStopBay(
+  wx: number,
+  wz: number,
+  targets: StreetTarget[],
+): boolean {
+  for (const t of targets) {
+    if (t.kind !== 'bus-stop') continue;
+    const dx = wx - t.position.x;
+    const dz = wz - t.position.z;
+    if (dx * dx + dz * dz > 135) continue;
+    const cos = Math.cos(t.rotationY);
+    const sin = Math.sin(t.rotationY);
+    const lx = dx * cos - dz * sin;
+    const lz = dx * sin + dz * cos;
+    if (lz < BUS_BAY_BACK_Z || lz > BUS_BAY_ROAD_Z) continue;
+    const tRamp = clamp((lz - BUS_BAY_BACK_Z) / (3.65 - BUS_BAY_BACK_Z), 0, 1);
+    const maxHalfX = BUS_BAY_HALF_INNER + (BUS_BAY_HALF_OUTER - BUS_BAY_HALF_INNER) * tRamp;
+    if (Math.abs(lx) <= maxHalfX) return true;
+  }
+  return false;
+}
+
+function isBusTuckedInBay(otherAnim: AnimatedActorState | undefined): boolean {
+  return (
+    otherAnim?.kind === 'bus' &&
+    (otherAnim.busBayOffset ?? 0) >= BUS_BAY_PULL_OUT_OFFSET * 0.9 &&
+    Math.abs(otherAnim.busBaySteerYaw ?? 0) < 0.08
+  );
+}
+
+function getActorVisualXZ(
+  anim: AnimatedActorState | undefined,
+  fallbackX: number,
+  fallbackZ: number,
+): { x: number; z: number } {
+  if (!anim) return { x: fallbackX, z: fallbackZ };
+  if (anim.kind === 'bus' && (anim.busBayOffset ?? 0) > 0.001) {
+    const off = anim.busBayOffset ?? 0;
+    return {
+      x: anim.x + Math.sin(anim.rotationY) * off,
+      z: anim.z + Math.cos(anim.rotationY) * off,
+    };
+  }
+  return { x: anim.x, z: anim.z };
 }
 
 function isPointInsideAnyRoadway(
@@ -2141,8 +2221,48 @@ export class StreetSimulatorScene {
   private targetGroups = new Map<string, THREE.Group>();
   private animatedActors = new Map<string, AnimatedActorState>();
   private parkedCarTimers = new Map<string, ParkedCarTimerState>();
+  private vehicleDoorStates = new Map<
+    string,
+    {
+      left: number;
+      right: number;
+      cargo: number;
+      leftHold: number;
+      rightHold: number;
+      cargoHold: number;
+      cargoCycleTimer: number;
+      gasOpenDone?: boolean;
+      gasCloseDone?: boolean;
+    }
+  >();
   private spawnedLotPedestrians: SpawnedLotPedestrian[] = [];
   private lotPedestrianSeq = 0;
+  private busStopWaitingRiders = new Map<
+    string,
+    Array<{
+      id: string;
+      group: THREE.Group;
+      pedRefs?: PedestrianRigRefs;
+      stopId: string;
+      slotIdx: number;
+      x: number;
+      z: number;
+      rotationY: number;
+      idleTime: number;
+      seed: number;
+      state: 'waiting' | 'boarding';
+      targetBusId?: string;
+      targetX: number;
+      targetZ: number;
+      speed: number;
+      walkCycle: number;
+      fadeTimer: number;
+      spawnAge: number;
+    }>
+  >();
+  private busStopRefillTimers = new Map<string, number>();
+  private busStopRiderSeq = 0;
+  private ambientPedSpawnTimer = 4.0;
   private contactShadowTex: THREE.CanvasTexture;
   private asphaltTex: THREE.CanvasTexture;
   private sidewalkTex: THREE.CanvasTexture;
@@ -2310,9 +2430,13 @@ export class StreetSimulatorScene {
 
   // Coalesced on-demand rendering state
   private frameId = 0;
+  private fpsTimerId = 0;
   private renderBusy = false;
   private renderDirty = false;
   private lastTickTime = performance.now();
+  private lastRenderTime = 0;
+  private fpsFrames = 0;
+  private fpsSampleStart = performance.now();
   private disposed = false;
   private pressedKeys = new Set<string>();
   private touchMoveInput = { forward: 0, right: 0, up: 0 };
@@ -2967,6 +3091,19 @@ export class StreetSimulatorScene {
           ) {
             continue;
           }
+          const p00 = i * (rows + 1) + j;
+          const p10 = (i + 1) * (rows + 1) + j;
+          const p11 = (i + 1) * (rows + 1) + (j + 1);
+          const p01 = i * (rows + 1) + (j + 1);
+          if (
+            isPointInsideBusStopBay(cx, cz, allTargets) ||
+            isPointInsideBusStopBay(gridX[p00], gridZ[p00], allTargets) ||
+            isPointInsideBusStopBay(gridX[p10], gridZ[p10], allTargets) ||
+            isPointInsideBusStopBay(gridX[p11], gridZ[p11], allTargets) ||
+            isPointInsideBusStopBay(gridX[p01], gridZ[p01], allTargets)
+          ) {
+            continue;
+          }
           if (isClaimedEarlier(cx, cz)) continue;
           active[cIdx] = 1;
           sumX += cx;
@@ -3390,8 +3527,8 @@ export class StreetSimulatorScene {
       if (lot.kind !== 'parking-lot') continue;
       const sinL = Math.sin(lot.rotationY);
       const cosL = Math.cos(lot.rotationY);
-      const start = this.toLotWorld(lot, 0, 4.5);
-      const end = this.toLotWorld(lot, 0, 7.7);
+      const start = this.toLotWorld(lot, 0, 5.9);
+      const end = this.toLotWorld(lot, 0, 9.1);
       nextConnectors.push({
         ownerId: lot.id,
         kind: 'parking-driveway',
@@ -3403,13 +3540,13 @@ export class StreetSimulatorScene {
         dirZ: cosL,
         perpX: cosL,
         perpZ: -sinL,
-        halfWidth: 2.06,
+        halfWidth: 2.52,
         length: 3.2,
         corners: [
-          this.toLotWorld(lot, -2.06, 4.5),
-          this.toLotWorld(lot, 2.06, 4.5),
-          this.toLotWorld(lot, 2.06, 7.7),
-          this.toLotWorld(lot, -2.06, 7.7),
+          this.toLotWorld(lot, -2.52, 5.9),
+          this.toLotWorld(lot, 2.52, 5.9),
+          this.toLotWorld(lot, 2.52, 9.1),
+          this.toLotWorld(lot, -2.52, 9.1),
         ],
       });
     }
@@ -4194,7 +4331,7 @@ export class StreetSimulatorScene {
       }
       const dims =
         t.kind === 'parking-lot'
-          ? { width: 12.8, length: 9.4 }
+          ? { width: 24.6, length: 12.2 }
           : BUILDING_DEFAULT_DIMENSIONS[t.kind];
       if (!dims) continue;
       const hw = (t.width ?? dims.width) * 0.5 - 0.04;
@@ -4764,12 +4901,18 @@ export class StreetSimulatorScene {
   }
 
   public setControlsConfig(config: InputControlsConfig): void {
+    const prevMaxFps = this.controlsConfig.maxFps;
     this.controlsConfig = {
       ...config,
       keybinds: { ...config.keybinds },
     };
     this.applyControlsConfig();
     this.controls.update();
+    if (prevMaxFps !== config.maxFps && this.fpsTimerId) {
+      clearTimeout(this.fpsTimerId);
+      this.fpsTimerId = 0;
+      this.renderBusy = false;
+    }
     this.requestRender();
   }
 
@@ -5073,7 +5216,7 @@ export class StreetSimulatorScene {
             : target.kind === 'road-crosswalk'
               ? 3.0
               : 4.0;
-        const targetDist = getStraightRoadWidth(target.lanesPerDirection) * 0.5 + 7.5;
+        const targetDist = getStraightRoadWidth(target.lanesPerDirection) * 0.5 + 8.9;
         if (Math.abs(u) > halfL + 1.5 || Math.abs(v - targetDist) > 3.6) continue;
         const uSnapped = clamp(Math.round(u * 2) / 2, -halfL, halfL);
         const cx = target.position.x + uSnapped * tx + targetDist * side * nx;
@@ -5351,6 +5494,7 @@ export class StreetSimulatorScene {
 
   private getGroundPlacementHeight(x: number, z: number, kind?: TargetKind): number {
     if (kind?.startsWith('road-') || kind?.startsWith('path-') || kind === 'parking-lot') return 0;
+    if (kind === 'bus-stop') return 0.12;
     const includeDoorConnectors = !kind || !isBuildingKind(kind);
     return this.isPointOnAnySidewalk(x, z, includeDoorConnectors) ? 0.12 : 0;
   }
@@ -6720,7 +6864,8 @@ export class StreetSimulatorScene {
           (t) =>
             t.kind.startsWith('road-') ||
             t.kind === 'parking-lot' ||
-            t.kind === 'building-gas-station',
+            t.kind === 'building-gas-station' ||
+            t.kind === 'bus-stop',
         )
         .map(
           (t) =>
@@ -6969,6 +7114,11 @@ export class StreetSimulatorScene {
       for (const id of this.animatedActors.keys()) {
         if (!targetIds.has(id)) {
           this.animatedActors.delete(id);
+        }
+      }
+      for (const id of this.vehicleDoorStates.keys()) {
+        if (!targetIds.has(id)) {
+          this.vehicleDoorStates.delete(id);
         }
       }
 
@@ -7742,7 +7892,7 @@ export class StreetSimulatorScene {
       if (t.motion || (isRoadOrPathKind(t.kind) && t.kind !== 'parking-lot') || t.kind === 'traffic-light') continue;
       const bDims =
         t.kind === 'parking-lot'
-          ? { width: 12.8, length: 9.4 }
+          ? { width: 24.6, length: 12.2 }
           : BUILDING_DEFAULT_DIMENSIONS[t.kind];
       if (!bDims) continue;
       const hw = (t.width ?? bDims.width) * 0.5 + padding;
@@ -7821,7 +7971,7 @@ export class StreetSimulatorScene {
       }
       const bDims =
         prop.kind === 'parking-lot'
-          ? { width: 12.8, length: 9.4 }
+          ? { width: 24.6, length: 12.2 }
           : BUILDING_DEFAULT_DIMENSIONS[prop.kind];
       if (bDims) {
         const hw = (prop.width ?? bDims.width) * 0.5 + myHalfW + 1.05;
@@ -8070,9 +8220,70 @@ export class StreetSimulatorScene {
     return bestId;
   }
 
+  private planWalkRouteBetweenPoints(
+    startX: number,
+    startZ: number,
+    endX: number,
+    endZ: number,
+  ): number[] | null {
+    const { nodes, edges } = this.walkGraph;
+    const nNodes = nodes.length;
+    if (nNodes === 0) return null;
+    const startNodeId = this.findNearestWalkGraphNodeForPoint(startX, startZ, 26);
+    const endNodeId = this.findNearestWalkGraphNodeForPoint(endX, endZ, 26);
+    if (startNodeId === undefined || endNodeId === undefined) return null;
+    if (startNodeId === endNodeId) return [startNodeId];
+
+    const dist = new Float64Array(nNodes).fill(Infinity);
+    const parentNode = new Int32Array(nNodes).fill(-1);
+    const visited = new Uint8Array(nNodes);
+    dist[startNodeId] = 0;
+
+    for (let iter = 0; iter < nNodes; iter++) {
+      let u = -1;
+      let bestD = Infinity;
+      for (let i = 0; i < nNodes; i++) {
+        if (!visited[i] && dist[i] < bestD) {
+          bestD = dist[i];
+          u = i;
+        }
+      }
+      if (u < 0 || bestD === Infinity || u === endNodeId) break;
+      visited[u] = 1;
+      const uNode = nodes[u];
+      for (const edge of edges[u]) {
+        if (edge.isWrap) continue;
+        const vNode = nodes[edge.toNodeId];
+        const segLen = Math.hypot(vNode.x - uNode.x, vNode.z - uNode.z);
+        const hits = this.countSegmentBuildingHits(uNode.x, uNode.z, vNode.x, vNode.z, 0.26);
+        const cand = bestD + segLen + (hits > 0 ? 500 : 0);
+        if (cand < dist[edge.toNodeId]) {
+          dist[edge.toNodeId] = cand;
+          parentNode[edge.toNodeId] = u;
+        }
+      }
+    }
+
+    if (!Number.isFinite(dist[endNodeId]) || dist[endNodeId] >= 500) return null;
+    const routeNodes: number[] = [];
+    let cur = endNodeId;
+    let guard = 0;
+    while (cur !== startNodeId && guard < nNodes + 2) {
+      routeNodes.push(cur);
+      const pn = parentNode[cur];
+      if (pn < 0) return null;
+      cur = pn;
+      guard++;
+    }
+    routeNodes.push(startNodeId);
+    routeNodes.reverse();
+    return routeNodes;
+  }
+
   private planLotPassengerBuildingTarget(
     startX: number,
     startZ: number,
+    excludeBuildingId?: string,
   ): {
     buildingId: string;
     routeNodes?: number[];
@@ -8127,8 +8338,12 @@ export class StreetSimulatorScene {
 
         if (reachable.length > 0) {
           reachable.sort((a, b) => a.pathDist - b.pathDist);
-          const nearby = reachable.filter((r) => r.pathDist <= 55);
-          const pool = nearby.length > 0 ? nearby : reachable.slice(0, Math.min(5, reachable.length));
+          const filtered = excludeBuildingId
+            ? reachable.filter((r) => r.ent.buildingId !== excludeBuildingId)
+            : reachable;
+          const base = filtered.length > 0 ? filtered : reachable;
+          const nearby = base.filter((r) => r.pathDist <= 55);
+          const pool = nearby.length > 0 ? nearby : base.slice(0, Math.min(5, base.length));
           const chosen = pool[Math.floor(Math.random() * pool.length)].ent;
 
           const routeNodes: number[] = [];
@@ -8170,8 +8385,12 @@ export class StreetSimulatorScene {
     if (directBuildings.length === 0) return null;
 
     directBuildings.sort((a, b) => a.dist - b.dist);
-    const nearby = directBuildings.filter((b) => b.dist <= 55);
-    const pool = nearby.length > 0 ? nearby : directBuildings.slice(0, Math.min(4, directBuildings.length));
+    const filteredDirect = excludeBuildingId
+      ? directBuildings.filter((b) => b.target.id !== excludeBuildingId)
+      : directBuildings;
+    const baseDirect = filteredDirect.length > 0 ? filteredDirect : directBuildings;
+    const nearby = baseDirect.filter((b) => b.dist <= 55);
+    const pool = nearby.length > 0 ? nearby : baseDirect.slice(0, Math.min(4, baseDirect.length));
     const picked = pool[Math.floor(Math.random() * pool.length)].target;
 
     const dims = BUILDING_DEFAULT_DIMENSIONS[picked.kind] ?? { width: 6, length: 6 };
@@ -8297,6 +8516,19 @@ export class StreetSimulatorScene {
         }
       }
 
+      if (kind === 'bus') {
+        this.triggerVehicleDoor(vehicleId, 'right', 3.4);
+      } else if (Math.abs(chosen.lx) > halfL - 0.1) {
+        this.triggerVehicleDoor(vehicleId, 'cargo', 4.6);
+      } else if (chosen.lz < 0) {
+        this.triggerVehicleDoor(vehicleId, 'left', 3.2);
+      } else {
+        this.triggerVehicleDoor(vehicleId, 'right', 3.2);
+        if (kind === 'van') {
+          this.triggerVehicleDoor(vehicleId, 'cargo', 3.8);
+        }
+      }
+
       const pedId = `lot-ped-${++this.lotPedestrianSeq}`;
       const group = createStreetTargetGroup(
         pedId,
@@ -8323,13 +8555,13 @@ export class StreetSimulatorScene {
       const dxLot = spawnX - lot.position.x;
       const dzLot = spawnZ - lot.position.z;
       const pedLocalX = dxLot * cosL - dzLot * sinL;
-      const exitSideX = pedLocalX >= 0 ? 2.85 : -2.85;
-      let exitPos = this.toLotWorld(lot, exitSideX, 5.5);
+      const exitSideX = pedLocalX >= 0 ? 3.35 : -3.35;
+      let exitPos = this.toLotWorld(lot, exitSideX, 6.95);
       if (!this.isLotPassengerSpotClear(exitPos.x, exitPos.z)) {
-        const altExit = this.toLotWorld(lot, -exitSideX, 5.5);
+        const altExit = this.toLotWorld(lot, -exitSideX, 6.95);
         exitPos = this.isLotPassengerSpotClear(altExit.x, altExit.z)
           ? altExit
-          : this.toLotWorld(lot, 0, 5.8);
+          : this.toLotWorld(lot, 3.35, 7.2);
       }
 
       const bldgPlan = this.planLotPassengerBuildingTarget(exitPos.x, exitPos.z);
@@ -8366,6 +8598,189 @@ export class StreetSimulatorScene {
         fadeTimer: 0,
       });
     }
+  }
+
+  private triggerVehicleDoor(
+    vehicleId: string,
+    door: 'left' | 'right' | 'cargo',
+    holdSec: number,
+  ): void {
+    let st = this.vehicleDoorStates.get(vehicleId);
+    if (!st) {
+      st = {
+        left: 0,
+        right: 0,
+        cargo: 0,
+        leftHold: 0,
+        rightHold: 0,
+        cargoHold: 0,
+        cargoCycleTimer: 6 + Math.random() * 8,
+      };
+      this.vehicleDoorStates.set(vehicleId, st);
+    }
+    if (door === 'left') st.leftHold = Math.max(st.leftHold, holdSec);
+    else if (door === 'right') st.rightHold = Math.max(st.rightHold, holdSec);
+    else st.cargoHold = Math.max(st.cargoHold, holdSec);
+  }
+
+  private updateAllVehicleDoors(stepDelta: number): boolean {
+    let active = false;
+    for (const t of this.currentTargets) {
+      if (
+        t.kind !== 'sedan' &&
+        t.kind !== 'van' &&
+        t.kind !== 'truck' &&
+        t.kind !== 'bus'
+      ) {
+        continue;
+      }
+      const group = this.targetGroups.get(t.id);
+      if (!group) continue;
+
+      let st = this.vehicleDoorStates.get(t.id);
+      if (!st) {
+        if (!t.doorsOpen && !(this.animatedActors.get(t.id)?.gasPhase === 'fueling') && !(this.animatedActors.get(t.id)?.parkingPhase === 'parked') && !(this.animatedActors.get(t.id)?.busDoorProgress)) {
+          continue;
+        }
+        st = {
+          left: 0,
+          right: 0,
+          cargo: 0,
+          leftHold: 0,
+          rightHold: 0,
+          cargoHold: 0,
+          cargoCycleTimer: 4 + Math.random() * 6,
+        };
+        this.vehicleDoorStates.set(t.id, st);
+      }
+
+      const actor = this.animatedActors.get(t.id);
+      let targetLeft = 0;
+      let targetRight = 0;
+      let targetCargo = 0;
+
+      if (st.leftHold > 0) {
+        st.leftHold = Math.max(0, st.leftHold - stepDelta);
+        targetLeft = 1;
+        active = true;
+      }
+      if (st.rightHold > 0) {
+        st.rightHold = Math.max(0, st.rightHold - stepDelta);
+        targetRight = 1;
+        active = true;
+      }
+      if (st.cargoHold > 0) {
+        st.cargoHold = Math.max(0, st.cargoHold - stepDelta);
+        targetCargo = 1;
+        active = true;
+      }
+
+      if (t.doorsOpen) {
+        targetLeft = 1;
+        targetRight = 1;
+        targetCargo = 1;
+      } else if (actor) {
+        if (actor.gasPhase === 'fueling' && t.kind !== 'bus') {
+          const dwell = actor.gasDwellTimer ?? 14;
+          if (!st.gasOpenDone) {
+            st.gasOpenDone = true;
+            st.leftHold = Math.max(st.leftHold, 3.0);
+            targetLeft = 1;
+            active = true;
+          } else if (!st.gasCloseDone && dwell <= 3.6 && dwell > 0.8) {
+            st.gasCloseDone = true;
+            st.leftHold = Math.max(st.leftHold, 2.3);
+            targetLeft = 1;
+            active = true;
+          }
+        } else {
+          st.gasOpenDone = false;
+          st.gasCloseDone = false;
+        }
+
+        if (actor.parkingPhase === 'parked' && (t.kind === 'van' || t.kind === 'truck')) {
+          st.cargoCycleTimer -= stepDelta;
+          if (st.cargoCycleTimer <= 0) {
+            st.cargoHold = Math.max(st.cargoHold, 7.5 + Math.random() * 4.5);
+            st.cargoCycleTimer = 18 + Math.random() * 14;
+            targetCargo = 1;
+          }
+          active = true;
+        }
+      }
+
+      const nextLeft = THREE.MathUtils.damp(st.left, targetLeft, targetLeft > 0.5 ? 4.4 : 4.8, stepDelta);
+      const nextRight = THREE.MathUtils.damp(st.right, targetRight, targetRight > 0.5 ? 4.4 : 4.8, stepDelta);
+      const nextCargo = THREE.MathUtils.damp(st.cargo, targetCargo, targetCargo > 0.5 ? 3.8 : 4.4, stepDelta);
+
+      st.left = Math.abs(nextLeft - targetLeft) < 0.004 ? targetLeft : nextLeft;
+      st.right = Math.abs(nextRight - targetRight) < 0.004 ? targetRight : nextRight;
+      st.cargo = Math.abs(nextCargo - targetCargo) < 0.004 ? targetCargo : nextCargo;
+
+      if (
+        st.left !== targetLeft ||
+        st.right !== targetRight ||
+        st.cargo !== targetCargo
+      ) {
+        active = true;
+      }
+
+      if (t.kind === 'bus') {
+        const busDoorRefs = group.userData.busDoorRefs as
+          | {
+              frontLeaf: THREE.Group;
+              rearLeaf: THREE.Group;
+              stepLightMat: THREE.MeshStandardMaterial;
+            }
+          | undefined;
+        if (busDoorRefs) {
+          const p = clamp(Math.max(actor?.busDoorProgress ?? 0, st.right), 0, 1);
+          const popT = clamp(p / 0.28, 0, 1);
+          const slideT = clamp((p - 0.12) / 0.88, 0, 1);
+          const easedSlide = slideT * slideT * (3 - 2 * slideT);
+          const outZ = 0.075 * popT;
+          busDoorRefs.frontLeaf.position.set(0.255 + 0.42 * easedSlide, 0, outZ);
+          busDoorRefs.frontLeaf.rotation.y = 0.16 * easedSlide;
+          busDoorRefs.rearLeaf.position.set(-0.255 - 0.42 * easedSlide, 0, outZ);
+          busDoorRefs.rearLeaf.rotation.y = -0.16 * easedSlide;
+          busDoorRefs.stepLightMat.emissiveIntensity = 0.12 + 2.15 * popT;
+        }
+      } else {
+        const refs = group.userData.vehicleDoorRefs as VehicleDoorRefs | undefined;
+        if (refs) {
+          const easedL = st.left * st.left * (3 - 2 * st.left);
+          const easedR = st.right * st.right * (3 - 2 * st.right);
+          const easedC = st.cargo * st.cargo * (3 - 2 * st.cargo);
+          const maxCabYaw = refs.kind === 'van' ? 1.02 : 1.05;
+          refs.leftPivot.rotation.y = -maxCabYaw * easedL;
+          refs.rightPivot.rotation.y = maxCabYaw * easedR;
+          if (refs.leftLightMat) {
+            refs.leftLightMat.emissiveIntensity = 1.95 * clamp(st.left / 0.35, 0, 1);
+          }
+          if (refs.rightLightMat) {
+            refs.rightLightMat.emissiveIntensity = 1.95 * clamp(st.right / 0.35, 0, 1);
+          }
+          if (refs.kind === 'van' && refs.slidingCargoLeaf && refs.slidingCargoBasePos) {
+            const popT = clamp(st.cargo / 0.25, 0, 1);
+            const slideT = clamp((st.cargo - 0.12) / 0.88, 0, 1);
+            const easedSlide = slideT * slideT * (3 - 2 * slideT);
+            refs.slidingCargoLeaf.position.set(
+              refs.slidingCargoBasePos[0] - 1.08 * easedSlide,
+              refs.slidingCargoBasePos[1],
+              refs.slidingCargoBasePos[2] + 0.085 * popT,
+            );
+          }
+          if (refs.kind === 'truck' && refs.rearLeftPivot && refs.rearRightPivot) {
+            refs.rearLeftPivot.rotation.y = -2.05 * easedC;
+            refs.rearRightPivot.rotation.y = 2.05 * easedC;
+          }
+          if (refs.cargoLightMat) {
+            refs.cargoLightMat.emissiveIntensity = 2.1 * clamp(st.cargo / 0.3, 0, 1);
+          }
+        }
+      }
+    }
+    return active;
   }
 
   private updateParkedCarPassengers(stepDelta: number): boolean {
@@ -8453,6 +8868,101 @@ export class StreetSimulatorScene {
       const ped = this.spawnedLotPedestrians[i];
       ped.spawnAge += stepDelta;
       ped.idleTime += stepDelta;
+
+      // Keep the owner parked car waiting patiently while any passenger is out on an errand or walking back
+      if (
+        ped.phase !== 'fading-out' &&
+        ped.phase !== 'walk-graph' &&
+        ped.phase !== 'strolling'
+      ) {
+        const ownerActor = this.animatedActors.get(ped.ownerVehicleId);
+        if (
+          ownerActor &&
+          ownerActor.motion === 'drive' &&
+          ownerActor.parkingPhase === 'parked' &&
+          ownerActor.parkingLotId === ped.ownerLotId &&
+          ownerActor.parkingDwellTimer !== undefined &&
+          ownerActor.parkingDwellTimer < 90000
+        ) {
+          ownerActor.parkingDwellTimer = Math.max(ownerActor.parkingDwellTimer, 10);
+        }
+      }
+
+      if (ped.phase === 'inside-building') {
+        ped.group.visible = false;
+        ped.currentSpeed = 0;
+        ped.strideBlend = 0;
+        ped.dwellTimer = (ped.dwellTimer ?? 300) - stepDelta;
+        if (ped.dwellTimer <= 0) {
+          const buildingExists =
+            !ped.targetBuildingId ||
+            this.currentTargets.some((t) => t.id === ped.targetBuildingId);
+          if (!buildingExists || !ped.targetDoorPos || !ped.targetSidewalkPos) {
+            if (ped.targetSidewalkPos) {
+              ped.x = ped.targetSidewalkPos.x;
+              ped.z = ped.targetSidewalkPos.z;
+            }
+            ped.group.visible = true;
+            ped.phase = 'strolling';
+            ped.lifeTimer = 45 + Math.random() * 45;
+          } else {
+            ped.phase = 'exiting-building';
+            ped.x = ped.targetInsidePos ? ped.targetInsidePos.x : ped.targetDoorPos.x;
+            ped.z = ped.targetInsidePos ? ped.targetInsidePos.z : ped.targetDoorPos.z;
+            ped.goalX = ped.targetSidewalkPos.x;
+            ped.goalZ = ped.targetSidewalkPos.z;
+            ped.rotationY = Math.atan2(ped.goalX - ped.x, ped.goalZ - ped.z);
+            ped.group.position.set(
+              ped.x,
+              this.getGroundPlacementHeight(ped.x, ped.z, 'pedestrian'),
+              ped.z,
+            );
+            ped.group.rotation.y = ped.rotationY;
+            ped.group.visible = true;
+            ped.lifeTimer = 95 + Math.random() * 65;
+          }
+        }
+        continue;
+      }
+
+      if (ped.phase === 'entering-car') {
+        ped.fadeTimer += stepDelta;
+        const enterRatio = Math.max(0, 1 - ped.fadeTimer / 0.38);
+        ped.group.scale.setScalar(Math.max(0.05, enterRatio));
+        if (ped.returnCarDoorPos) {
+          ped.x = THREE.MathUtils.damp(ped.x, ped.returnCarDoorPos.x, 8, stepDelta);
+          ped.z = THREE.MathUtils.damp(ped.z, ped.returnCarDoorPos.z, 8, stepDelta);
+          ped.group.position.x = ped.x;
+          ped.group.position.z = ped.z;
+        }
+        if (enterRatio <= 0.06) {
+          const ownerId = ped.ownerVehicleId;
+          const ownerLotId = ped.ownerLotId;
+          this.disposeGhostGroup(ped.group);
+          this.spawnedLotPedestrians.splice(i, 1);
+
+          // If no other passengers from this vehicle are still outside, close door and drive away!
+          const stillOut = this.spawnedLotPedestrians.some(
+            (other) =>
+              other.ownerVehicleId === ownerId &&
+              other.phase !== 'fading-out' &&
+              other.phase !== 'walk-graph' &&
+              other.phase !== 'strolling',
+          );
+          if (!stillOut) {
+            const ownerActor = this.animatedActors.get(ownerId);
+            if (
+              ownerActor &&
+              ownerActor.motion === 'drive' &&
+              ownerActor.parkingPhase === 'parked' &&
+              ownerActor.parkingLotId === ownerLotId
+            ) {
+              ownerActor.parkingDwellTimer = 1.6;
+            }
+          }
+        }
+        continue;
+      }
 
       if (ped.phase === 'fading-out') {
         ped.fadeTimer += stepDelta;
@@ -8570,8 +9080,169 @@ export class StreetSimulatorScene {
               ped.fadeTimer = 0;
             }
           } else if (ped.phase === 'entering-building') {
-            ped.phase = 'fading-out';
+            ped.phase = 'inside-building';
+            ped.dwellTimer = 300 + Math.random() * 1500; // Wait 5–30 minutes inside before exiting
+            ped.lifeTimer = ped.dwellTimer + 180;
+            ped.currentSpeed = 0;
+            ped.strideBlend = 0;
+            ped.group.visible = false;
+            continue;
+          } else if (ped.phase === 'exiting-building') {
+            const prevBuildingId = ped.targetBuildingId;
+            ped.targetBuildingId = undefined;
+            ped.targetDoorPos = undefined;
+            ped.targetInsidePos = undefined;
+            ped.targetSidewalkPos = undefined;
+            ped.buildingsVisited = (ped.buildingsVisited ?? 1);
+
+            const ownerTarget = this.currentTargets.find((t) => t.id === ped.ownerVehicleId);
+            const ownerActor = this.animatedActors.get(ped.ownerVehicleId);
+            const ownerLot = this.currentTargets.find(
+              (t) => t.id === ped.ownerLotId && t.kind === 'parking-lot',
+            );
+            const carWaiting = Boolean(
+              ownerTarget &&
+                ownerActor &&
+                ownerActor.motion === 'drive' &&
+                ownerActor.parkingPhase === 'parked' &&
+                ownerActor.parkingLotId === ped.ownerLotId &&
+                ownerLot,
+            );
+
+            // Decide whether to visit another building or walk back to the car and drive away
+            const nextBuildingChance =
+              ped.buildingsVisited >= 3 ? 0 : ped.buildingsVisited === 2 ? 0.3 : 0.5;
+            const wantsAnotherBuilding =
+              !carWaiting || Math.random() < nextBuildingChance;
+
+            if (wantsAnotherBuilding) {
+              const nextPlan = this.planLotPassengerBuildingTarget(
+                ped.x,
+                ped.z,
+                prevBuildingId,
+              );
+              if (nextPlan) {
+                ped.buildingsVisited += 1;
+                ped.targetBuildingId = nextPlan.buildingId;
+                ped.targetRouteNodes = nextPlan.routeNodes;
+                ped.targetRouteIdx = nextPlan.routeNodes ? 0 : undefined;
+                ped.targetSidewalkPos = nextPlan.sidewalkPos;
+                ped.targetDoorPos = nextPlan.doorPos;
+                ped.targetInsidePos = nextPlan.insidePos;
+                ped.lifeTimer = 180;
+                if (
+                  nextPlan.routeNodes &&
+                  nextPlan.routeNodes.length > 0 &&
+                  wNodes[nextPlan.routeNodes[0]]
+                ) {
+                  ped.phase = 'to-building-graph';
+                  const firstNode = wNodes[nextPlan.routeNodes[0]];
+                  ped.goalX = firstNode.x;
+                  ped.goalZ = firstNode.z;
+                } else {
+                  ped.phase = 'to-building-sidewalk';
+                  ped.goalX = nextPlan.sidewalkPos.x;
+                  ped.goalZ = nextPlan.sidewalkPos.z;
+                }
+                continue;
+              }
+            }
+
+            if (carWaiting && ownerTarget && ownerActor && ownerLot) {
+              const vx = ownerActor.x;
+              const vz = ownerActor.z;
+              const vRotY = ownerActor.rotationY;
+              const cosR = Math.cos(vRotY);
+              const sinR = Math.sin(vRotY);
+              const halfW = getActorHalfWidth(ownerTarget.kind);
+              const doorSide: 'left' | 'right' = Math.random() < 0.7 ? 'left' : 'right';
+              const sideSign = doorSide === 'left' ? -1 : 1;
+              const lx = ownerTarget.kind === 'bus' ? 3.2 : ownerTarget.kind === 'truck' ? 2.4 : 0.2;
+              const lz = sideSign * (halfW + 0.55);
+              const doorPos = {
+                x: vx + lx * cosR + lz * sinR,
+                z: vz - lx * sinR + lz * cosR,
+              };
+              const apron = this.toLotWorld(ownerLot, sideSign * 3.35, 6.95);
+              ped.returnDoorSide = doorSide;
+              ped.returnCarDoorPos = doorPos;
+              ped.returnCarEntryPos = apron;
+              const route = this.planWalkRouteBetweenPoints(ped.x, ped.z, apron.x, apron.z);
+              ped.lifeTimer = 220;
+              if (route && route.length > 0 && wNodes[route[0]]) {
+                ped.phase = 'to-car-graph';
+                ped.targetRouteNodes = route;
+                ped.targetRouteIdx = 0;
+                ped.goalX = wNodes[route[0]].x;
+                ped.goalZ = wNodes[route[0]].z;
+              } else {
+                ped.phase = 'to-car-lot';
+                ped.goalX = doorPos.x;
+                ped.goalZ = doorPos.z;
+              }
+              continue;
+            }
+
+            const nearestNode = this.findNearestWalkGraphNodeForPoint(ped.x, ped.z, 18);
+            if (nearestNode !== undefined && wNodes[nearestNode]) {
+              ped.phase = 'walk-graph';
+              ped.graphPrevNodeId = undefined;
+              ped.graphCurrNodeId = nearestNode;
+              ped.goalX = wNodes[nearestNode].x;
+              ped.goalZ = wNodes[nearestNode].z;
+            } else {
+              ped.phase = 'strolling';
+              const ang = Math.random() * Math.PI * 2;
+              ped.goalX = clamp(ped.x + Math.cos(ang) * (8 + Math.random() * 10), -MAP_HALF_X + 2, MAP_HALF_X - 2);
+              ped.goalZ = clamp(ped.z + Math.sin(ang) * (8 + Math.random() * 10), -MAP_HALF_Z + 2, MAP_HALF_Z - 2);
+            }
+          } else if (ped.phase === 'to-car-graph') {
+            const ownerActor = this.animatedActors.get(ped.ownerVehicleId);
+            if (
+              !ownerActor ||
+              ownerActor.motion !== 'drive' ||
+              ownerActor.parkingPhase !== 'parked' ||
+              ownerActor.parkingLotId !== ped.ownerLotId
+            ) {
+              ped.phase = 'strolling';
+              ped.lifeTimer = 20;
+              continue;
+            }
+            const nextIdx = (ped.targetRouteIdx ?? 0) + 1;
+            const route = ped.targetRouteNodes;
+            if (route && nextIdx < route.length && wNodes[route[nextIdx]]) {
+              ped.targetRouteIdx = nextIdx;
+              ped.goalX = wNodes[route[nextIdx]].x;
+              ped.goalZ = wNodes[route[nextIdx]].z;
+            } else if (ped.returnCarDoorPos) {
+              ped.phase = 'to-car-lot';
+              ped.goalX = ped.returnCarDoorPos.x;
+              ped.goalZ = ped.returnCarDoorPos.z;
+            } else {
+              ped.phase = 'strolling';
+              ped.lifeTimer = 20;
+            }
+          } else if (ped.phase === 'to-car-lot') {
+            const ownerTarget = this.currentTargets.find((t) => t.id === ped.ownerVehicleId);
+            const ownerActor = this.animatedActors.get(ped.ownerVehicleId);
+            if (
+              !ownerTarget ||
+              !ownerActor ||
+              ownerActor.motion !== 'drive' ||
+              ownerActor.parkingPhase !== 'parked' ||
+              ownerActor.parkingLotId !== ped.ownerLotId
+            ) {
+              ped.phase = 'strolling';
+              ped.lifeTimer = 20;
+              continue;
+            }
+            ped.phase = 'entering-car';
             ped.fadeTimer = 0;
+            ped.currentSpeed = 0;
+            ped.strideBlend = 0;
+            const doorSide = ownerTarget.kind === 'bus' ? 'right' : (ped.returnDoorSide ?? 'left');
+            this.triggerVehicleDoor(ownerTarget.id, doorSide, 2.2);
+            continue;
           } else if (ped.phase === 'walk-graph') {
             const currId = ped.graphCurrNodeId;
             const outEdges = currId !== undefined ? wEdges[currId] : undefined;
@@ -8612,7 +9283,7 @@ export class StreetSimulatorScene {
       // Brief courtesy yield for nearby moving vehicles
       let yieldForCar = false;
       for (const actor of this.animatedActors.values()) {
-        if (actor.motion !== 'drive' || actor.currentSpeed < 0.8) continue;
+        if (actor.motion !== 'drive' || actor.currentSpeed < 0.45) continue;
         const dvx = actor.x - ped.x;
         const dvz = actor.z - ped.z;
         if (dvx * dvx + dvz * dvz > 36) continue;
@@ -8627,37 +9298,109 @@ export class StreetSimulatorScene {
       const targetSpeed = yieldForCar ? 0 : desiredSpeed;
       ped.currentSpeed = THREE.MathUtils.damp(ped.currentSpeed, targetSpeed, 7.5, stepDelta);
 
+      const inLotDirectPhase =
+        ped.phase === 'stepping-out' ||
+        ped.phase === 'entering-building' ||
+        ped.phase === 'exiting-building' ||
+        ped.phase === 'to-car-lot';
+
+      // Soft personal-space steering around other nearby walkers to prevent stacking/jitter
+      if (!inLotDirectPhase && !yieldForCar) {
+        const rightX = -dirZ;
+        const rightZ = dirX;
+        const minPeerDist = 0.62;
+        for (let j = 0; j < this.spawnedLotPedestrians.length; j++) {
+          if (j === i) continue;
+          const other = this.spawnedLotPedestrians[j];
+          if (other.phase === 'inside-building' || other.phase === 'fading-out') continue;
+          const rx = ped.x - other.x;
+          const rz = ped.z - other.z;
+          const d = Math.hypot(rx, rz);
+          if (d >= minPeerDist) continue;
+          if (d <= 0.06) {
+            const sideSign = ped.id < other.id ? 1 : -1;
+            dirX += rightX * sideSign * 0.45;
+            dirZ += rightZ * sideSign * 0.45;
+          } else {
+            const push = ((minPeerDist - d) / minPeerDist) * 0.35;
+            dirX += (rx / d) * push;
+            dirZ += (rz / d) * push;
+          }
+        }
+        for (const [otherId, otherActor] of this.animatedActors.entries()) {
+          if (otherActor.motion !== 'walk' || otherActor.buildingVisitPhase === 'inside') continue;
+          const rx = ped.x - otherActor.x;
+          const rz = ped.z - otherActor.z;
+          const d = Math.hypot(rx, rz);
+          if (d >= minPeerDist) continue;
+          if (d <= 0.06) {
+            const sideSign = ped.id < otherId ? 1 : -1;
+            dirX += rightX * sideSign * 0.45;
+            dirZ += rightZ * sideSign * 0.45;
+          } else {
+            const push = ((minPeerDist - d) / minPeerDist) * 0.35;
+            dirX += (rx / d) * push;
+            dirZ += (rz / d) * push;
+          }
+        }
+        const dLen = Math.hypot(dirX, dirZ);
+        if (dLen > 1e-4) {
+          dirX /= dLen;
+          dirZ /= dLen;
+        }
+      }
+
+      // Smooth steering direction so blocked pedestrians skirt cleanly instead of flipping left/right
+      if (ped.steerDirX === undefined || ped.steerDirZ === undefined) {
+        ped.steerDirX = dirX;
+        ped.steerDirZ = dirZ;
+      } else {
+        const sBlend = 1 - Math.exp(-8.5 * stepDelta);
+        const sx = ped.steerDirX + (dirX - ped.steerDirX) * sBlend;
+        const sz = ped.steerDirZ + (dirZ - ped.steerDirZ) * sBlend;
+        const sLen = Math.hypot(sx, sz);
+        if (sLen > 1e-4) {
+          ped.steerDirX = sx / sLen;
+          ped.steerDirZ = sz / sLen;
+        }
+      }
+
+      const sideBias = Math.sin(ped.walkSeed * 13.7 + 1.1) >= 0 ? 1 : -1;
       const moveDist = ped.currentSpeed * stepDelta;
-      const candX = ped.x + dirX * moveDist;
-      const candZ = ped.z + dirZ * moveDist;
+      const candX = ped.x + ped.steerDirX * moveDist;
+      const candZ = ped.z + ped.steerDirZ * moveDist;
+      let movedForward = 0;
       if (moveDist > 1e-4) {
-        if (
-          ped.phase === 'stepping-out' ||
-          ped.phase === 'entering-building' ||
-          this.isLotPassengerSpotClear(candX, candZ)
-        ) {
+        if (inLotDirectPhase || this.isLotPassengerSpotClear(candX, candZ)) {
           ped.x = candX;
           ped.z = candZ;
+          movedForward = moveDist;
+          ped.stallTimer = 0;
         } else {
-          // Try gently sliding along either perpendicular direction around parked obstacles
-          const leftX = ped.x - dirZ * moveDist * 0.85;
-          const leftZ = ped.z + dirX * moveDist * 0.85;
-          const rightX = ped.x + dirZ * moveDist * 0.85;
-          const rightZ = ped.z - dirX * moveDist * 0.85;
-          if (this.isLotPassengerSpotClear(leftX, leftZ)) {
-            ped.x = leftX;
-            ped.z = leftZ;
-            const prevDx = dirX;
-            dirX = -dirZ;
-            dirZ = prevDx;
-          } else if (this.isLotPassengerSpotClear(rightX, rightZ)) {
-            ped.x = rightX;
-            ped.z = rightZ;
-            const prevDx = dirX;
-            dirX = dirZ;
-            dirZ = -prevDx;
+          // Prefer a consistent per-pedestrian side when sliding around an obstacle
+          const primaryX = ped.x - ped.steerDirZ * sideBias * moveDist * 0.9;
+          const primaryZ = ped.z + ped.steerDirX * sideBias * moveDist * 0.9;
+          const altX = ped.x + ped.steerDirZ * sideBias * moveDist * 0.9;
+          const altZ = ped.z - ped.steerDirX * sideBias * moveDist * 0.9;
+          if (this.isLotPassengerSpotClear(primaryX, primaryZ)) {
+            ped.x = primaryX;
+            ped.z = primaryZ;
+            const prevDx = ped.steerDirX;
+            ped.steerDirX = -ped.steerDirZ * sideBias;
+            ped.steerDirZ = prevDx * sideBias;
+            movedForward = moveDist * 0.7;
+            ped.stallTimer = (ped.stallTimer ?? 0) + stepDelta * 0.5;
+          } else if (this.isLotPassengerSpotClear(altX, altZ)) {
+            ped.x = altX;
+            ped.z = altZ;
+            const prevDx = ped.steerDirX;
+            ped.steerDirX = ped.steerDirZ * sideBias;
+            ped.steerDirZ = -prevDx * sideBias;
+            movedForward = moveDist * 0.7;
+            ped.stallTimer = (ped.stallTimer ?? 0) + stepDelta * 0.5;
           } else {
             ped.currentSpeed = 0;
+            ped.stallTimer = (ped.stallTimer ?? 0) + stepDelta;
             if (ped.phase === 'lot-exit') {
               ped.phase = 'strolling';
               ped.lifeTimer = Math.min(ped.lifeTimer, 8);
@@ -8666,12 +9409,42 @@ export class StreetSimulatorScene {
         }
       }
 
-      if (ped.currentSpeed > 0.08) {
-        const targetRotY = Math.atan2(dirX, dirZ);
+      // Escape persistent stalls (e.g. pinched against a stopped vehicle)
+      if (!yieldForCar && !inLotDirectPhase && (ped.stallTimer ?? 0) > 2.2) {
+        ped.stallTimer = 0;
+        const route = ped.targetRouteNodes;
+        if (
+          (ped.phase === 'to-building-graph' || ped.phase === 'to-car-graph') &&
+          route &&
+          (ped.targetRouteIdx ?? 0) + 1 < route.length
+        ) {
+          const nextIdx = (ped.targetRouteIdx ?? 0) + 1;
+          if (wNodes[route[nextIdx]]) {
+            ped.targetRouteIdx = nextIdx;
+            ped.goalX = wNodes[route[nextIdx]].x;
+            ped.goalZ = wNodes[route[nextIdx]].z;
+          }
+        } else {
+          const nearNode = this.findNearestWalkGraphNodeForPoint(ped.x, ped.z, 20);
+          if (nearNode !== undefined && wNodes[nearNode]) {
+            ped.goalX = wNodes[nearNode].x;
+            ped.goalZ = wNodes[nearNode].z;
+            if (ped.phase === 'strolling') {
+              ped.phase = 'walk-graph';
+              ped.graphCurrNodeId = nearNode;
+              ped.graphPrevNodeId = undefined;
+            }
+          }
+        }
+      }
+
+      const actualMoved = Math.hypot(ped.x - prevX, ped.z - prevZ);
+      if (ped.currentSpeed > 0.12 && actualMoved > 0.008) {
+        const targetRotY = Math.atan2(ped.steerDirX, ped.steerDirZ);
         let rotErr = targetRotY - ped.rotationY;
         while (rotErr > Math.PI) rotErr -= Math.PI * 2;
         while (rotErr < -Math.PI) rotErr += Math.PI * 2;
-        ped.rotationY += rotErr * Math.min(1, 8.5 * stepDelta);
+        ped.rotationY += rotErr * Math.min(1, 7.5 * stepDelta);
       }
 
       const targetY = this.getGroundPlacementHeight(ped.x, ped.z, 'pedestrian');
@@ -8682,11 +9455,10 @@ export class StreetSimulatorScene {
 
       const pedRefs = ped.pedRefs;
       const heightInv = pedRefs ? 1 / pedRefs.heightScale : 1;
-      const actualMoved = Math.hypot(ped.x - prevX, ped.z - prevZ);
       const effectiveSpeed = yieldForCar
         ? 0
         : stepDelta > 1e-4
-          ? Math.min(ped.currentSpeed, actualMoved / stepDelta)
+          ? Math.min(ped.currentSpeed, movedForward / stepDelta)
           : 0;
       const normSpeed = clamp(effectiveSpeed / Math.max(0.5, ped.speed), 0, 1.25);
 
@@ -8696,7 +9468,7 @@ export class StreetSimulatorScene {
         9,
         stepDelta,
       );
-      if (effectiveSpeed > 0.06) {
+      if (effectiveSpeed > 0.08) {
         ped.walkCycle += stepDelta * (3.95 * effectiveSpeed * heightInv);
       }
 
@@ -8733,6 +9505,348 @@ export class StreetSimulatorScene {
         pedRefs.head.rotation.x =
           -0.035 * sb + Math.sin(ped.idleTime * 2.1 + ped.walkSeed) * 0.015 * idleMix;
         pedRefs.head.rotation.z = Math.sin(ped.idleTime * 0.75 + ped.walkSeed) * 0.03 * idleMix;
+      }
+    }
+
+    return active;
+  }
+
+  private getBusStopSlotWorldPos(
+    stop: StreetTarget,
+    slotIdx: number,
+  ): { x: number; z: number; yaw: number } {
+    const cosR = Math.cos(stop.rotationY);
+    const sinR = Math.sin(stop.rotationY);
+    const slots: ReadonlyArray<[number, number]> = [
+      [-0.75, 0.25],
+      [0.45, 0.28],
+      [1.25, 0.88],
+    ];
+    const [lx, lz] = slots[slotIdx % slots.length];
+    return {
+      x: stop.position.x + lx * cosR + lz * sinR,
+      z: stop.position.z - lx * sinR + lz * cosR,
+      yaw: stop.rotationY,
+    };
+  }
+
+  private spawnBusStopRider(stop: StreetTarget, slotIdx: number): void {
+    const list = this.busStopWaitingRiders.get(stop.id) ?? [];
+    const slotPos = this.getBusStopSlotWorldPos(stop, slotIdx);
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const id = `bs-rider-${++this.busStopRiderSeq}`;
+    const group = createStreetTargetGroup(id, 'pedestrian', this.contactShadowTex, maxAniso);
+    group.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh) {
+        (child as THREE.Mesh).raycast = () => {};
+      }
+    });
+    group.userData.isBusStopRider = true;
+    attachLuxOverlayToObject(group, this.luxOverlayState);
+
+    const groundY = this.getGroundPlacementHeight(slotPos.x, slotPos.z, 'pedestrian');
+    group.position.set(slotPos.x, groundY, slotPos.z);
+    group.rotation.y = slotPos.yaw + (Math.random() - 0.5) * 0.45;
+    group.scale.setScalar(0.2);
+    this.scene.add(group);
+
+    list.push({
+      id,
+      group,
+      pedRefs: group.userData.pedestrianRefs as PedestrianRigRefs | undefined,
+      stopId: stop.id,
+      slotIdx,
+      x: slotPos.x,
+      z: slotPos.z,
+      rotationY: group.rotation.y,
+      idleTime: Math.random() * 12,
+      seed: Math.random() * Math.PI * 2,
+      state: 'waiting',
+      targetX: slotPos.x,
+      targetZ: slotPos.z,
+      speed: 1.28 + Math.random() * 0.35,
+      walkCycle: Math.random() * Math.PI * 2,
+      fadeTimer: 0,
+      spawnAge: 0,
+    });
+    this.busStopWaitingRiders.set(stop.id, list);
+  }
+
+  private spawnBusAlightingPassengers(
+    busId: string,
+    busX: number,
+    busZ: number,
+    busRotY: number,
+    stop: StreetTarget,
+  ): void {
+    const activeOutside = this.spawnedLotPedestrians.filter(
+      (p) => p.phase !== 'inside-building',
+    ).length;
+    if (activeOutside >= 34) return;
+
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const busFwdX = Math.cos(busRotY);
+    const busFwdZ = -Math.sin(busRotY);
+    const busRightX = -busFwdZ;
+    const busRightZ = busFwdX;
+    const halfW = getActorHalfWidth('bus');
+    const count = 1 + (Math.random() < 0.65 ? 1 : 0);
+
+    for (let i = 0; i < count; i++) {
+      const along = BUS_DOOR_LOCAL_X - i * 0.28;
+      const sx = busX + busFwdX * along + busRightX * (halfW + 0.42);
+      const sz = busZ + busFwdZ * along + busRightZ * (halfW + 0.42);
+      const sidewalkGoalX = sx + busRightX * 1.45;
+      const sidewalkGoalZ = sz + busRightZ * 1.45;
+      const pedId = `bus-ped-${++this.lotPedestrianSeq}`;
+      const group = createStreetTargetGroup(pedId, 'pedestrian', this.contactShadowTex, maxAniso);
+      group.traverse((child) => {
+        if ((child as THREE.Mesh).isMesh) {
+          (child as THREE.Mesh).raycast = () => {};
+        }
+      });
+      group.userData.isLotPassenger = true;
+      attachLuxOverlayToObject(group, this.luxOverlayState);
+
+      const groundY = this.getGroundPlacementHeight(sx, sz, 'pedestrian');
+      const startYaw = Math.atan2(busRightX, busRightZ);
+      group.position.set(sx, groundY, sz);
+      group.rotation.y = startYaw;
+      group.scale.setScalar(0.18);
+      this.scene.add(group);
+
+      const bldgPlan = this.planLotPassengerBuildingTarget(sidewalkGoalX, sidewalkGoalZ);
+      this.spawnedLotPedestrians.push({
+        id: pedId,
+        group,
+        pedRefs: group.userData.pedestrianRefs as PedestrianRigRefs | undefined,
+        ownerVehicleId: busId,
+        ownerLotId: stop.id,
+        x: sx,
+        z: sz,
+        rotationY: startYaw,
+        speed: 1.2 + Math.random() * 0.48,
+        currentSpeed: 0,
+        walkCycle: Math.random() * Math.PI * 2,
+        strideBlend: 0,
+        idleTime: Math.random() * 10,
+        walkSeed: Math.random() * Math.PI * 2,
+        phase: 'lot-exit',
+        stepDirX: busRightX,
+        stepDirZ: busRightZ,
+        stepTimer: 0.4,
+        goalX: sidewalkGoalX,
+        goalZ: sidewalkGoalZ,
+        targetBuildingId: bldgPlan?.buildingId,
+        targetRouteNodes: bldgPlan?.routeNodes,
+        targetRouteIdx: bldgPlan?.routeNodes ? 0 : undefined,
+        targetSidewalkPos: bldgPlan?.sidewalkPos,
+        targetDoorPos: bldgPlan?.doorPos,
+        targetInsidePos: bldgPlan?.insidePos,
+        lifeTimer: bldgPlan ? 150 : 55 + Math.random() * 45,
+        spawnAge: 0,
+        fadeTimer: 0,
+      });
+    }
+  }
+
+  private updateBusStopsAndAmbientPeds(stepDelta: number): boolean {
+    let active = false;
+    const busStops = this.currentTargets.filter((t) => t.kind === 'bus-stop');
+    const validStopIds = new Set(busStops.map((s) => s.id));
+
+    // Clean up riders from removed bus stops
+    for (const [stopId, riders] of this.busStopWaitingRiders.entries()) {
+      if (!validStopIds.has(stopId)) {
+        for (const r of riders) {
+          this.disposeGhostGroup(r.group);
+        }
+        this.busStopWaitingRiders.delete(stopId);
+        this.busStopRefillTimers.delete(stopId);
+      }
+    }
+
+    // Seed and refill waiting riders at each bus stop
+    for (const stop of busStops) {
+      let riders = this.busStopWaitingRiders.get(stop.id);
+      if (!riders) {
+        riders = [];
+        this.busStopWaitingRiders.set(stop.id, riders);
+        const initialCount = 1 + (Math.random() < 0.7 ? 1 : 0);
+        for (let s = 0; s < initialCount; s++) {
+          this.spawnBusStopRider(stop, s);
+        }
+        this.busStopRefillTimers.set(stop.id, 14 + Math.random() * 14);
+        active = true;
+      } else {
+        const refill = (this.busStopRefillTimers.get(stop.id) ?? 18) - stepDelta;
+        if (refill <= 0) {
+          if (riders.length < 3) {
+            const usedSlots = new Set(riders.map((r) => r.slotIdx));
+            const openSlot = [0, 1, 2].find((idx) => !usedSlots.has(idx)) ?? 0;
+            this.spawnBusStopRider(stop, openSlot);
+            active = true;
+          }
+          this.busStopRefillTimers.set(stop.id, 16 + Math.random() * 16);
+        } else {
+          this.busStopRefillTimers.set(stop.id, refill);
+        }
+      }
+    }
+
+    // Animate waiting & boarding riders
+    for (const [stopId, riders] of this.busStopWaitingRiders.entries()) {
+      if (riders.length === 0) continue;
+      active = true;
+      for (let i = riders.length - 1; i >= 0; i--) {
+        const rider = riders[i];
+        rider.spawnAge += stepDelta;
+        rider.idleTime += stepDelta;
+
+        if (rider.spawnAge < 0.25 && rider.state === 'waiting') {
+          rider.group.scale.setScalar(0.2 + 0.8 * Math.min(1, rider.spawnAge / 0.25));
+        }
+
+        if (rider.state === 'boarding') {
+          const dx = rider.targetX - rider.x;
+          const dz = rider.targetZ - rider.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist < 0.45) {
+            rider.fadeTimer += stepDelta;
+            const scale = Math.max(0.01, 1 - rider.fadeTimer / 0.35);
+            rider.group.scale.setScalar(scale);
+            if (scale <= 0.02) {
+              this.disposeGhostGroup(rider.group);
+              riders.splice(i, 1);
+              continue;
+            }
+          } else {
+            const step = Math.min(dist, rider.speed * stepDelta);
+            rider.x += (dx / dist) * step;
+            rider.z += (dz / dist) * step;
+            rider.rotationY = Math.atan2(dx, dz);
+            rider.walkCycle += step * 3.1;
+            rider.group.position.set(
+              rider.x,
+              this.getGroundPlacementHeight(rider.x, rider.z, 'pedestrian'),
+              rider.z,
+            );
+            rider.group.rotation.y = rider.rotationY;
+            if (rider.pedRefs) {
+              const s = Math.sin(rider.walkCycle);
+              rider.pedRefs.legL.rotation.x = s * 0.48;
+              rider.pedRefs.legR.rotation.x = -s * 0.48;
+              rider.pedRefs.armL.rotation.x = -s * 0.35;
+              rider.pedRefs.armR.rotation.x = s * 0.35;
+              rider.pedRefs.upperBody.position.y = Math.abs(Math.cos(rider.walkCycle)) * 0.028;
+            }
+          }
+        } else {
+          // Gentle waiting idle animation facing the street
+          if (rider.spawnAge >= 0.25 && rider.group.scale.x !== 1) {
+            rider.group.scale.setScalar(1);
+          }
+          if (rider.pedRefs) {
+            const breathe = Math.sin(rider.idleTime * 1.6 + rider.seed) * 0.008;
+            rider.pedRefs.upperBody.position.y = breathe;
+            rider.pedRefs.legL.rotation.x = 0;
+            rider.pedRefs.legR.rotation.x = 0;
+            rider.pedRefs.armL.rotation.x = 0.04;
+            rider.pedRefs.armR.rotation.x = -0.04;
+            rider.pedRefs.head.rotation.y =
+              Math.sin(rider.idleTime * 0.55 + rider.seed) * 0.35;
+          }
+        }
+      }
+      this.busStopWaitingRiders.set(stopId, riders);
+    }
+
+    // Spawn more ambient walking pedestrians on sidewalks periodically
+    const wNodes = this.walkGraph.nodes;
+    const wEdges = this.walkGraph.edges;
+    const activeDynamicOutside = this.spawnedLotPedestrians.filter(
+      (p) => p.phase !== 'inside-building',
+    ).length;
+    if (wNodes.length > 0 && activeDynamicOutside < 26) {
+      this.ambientPedSpawnTimer -= stepDelta;
+      if (this.ambientPedSpawnTimer <= 0) {
+        this.ambientPedSpawnTimer = 4.5 + Math.random() * 5.0;
+        const idx = Math.floor(Math.random() * wNodes.length);
+        const startNode = wNodes[idx];
+        const outEdges = wEdges[startNode.id];
+        if (startNode && outEdges && outEdges.length > 0 && !this.isOnCrosswalkArea(startNode.x, startNode.z)) {
+          const pickedEdge = outEdges[Math.floor(Math.random() * outEdges.length)];
+          const nextNode = wNodes[pickedEdge.toNodeId];
+          if (nextNode) {
+            const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+            const pedId = `amb-ped-${++this.lotPedestrianSeq}`;
+            const group = createStreetTargetGroup(pedId, 'pedestrian', this.contactShadowTex, maxAniso);
+            group.traverse((child) => {
+              if ((child as THREE.Mesh).isMesh) {
+                (child as THREE.Mesh).raycast = () => {};
+              }
+            });
+            group.userData.isLotPassenger = true;
+            attachLuxOverlayToObject(group, this.luxOverlayState);
+
+            const yaw = Math.atan2(nextNode.x - startNode.x, nextNode.z - startNode.z);
+            group.position.set(
+              startNode.x,
+              this.getGroundPlacementHeight(startNode.x, startNode.z, 'pedestrian'),
+              startNode.z,
+            );
+            group.rotation.y = yaw;
+            group.scale.setScalar(0.18);
+            this.scene.add(group);
+
+            const visitBldg = Math.random() < 0.55;
+            const bldgPlan = visitBldg
+              ? this.planLotPassengerBuildingTarget(startNode.x, startNode.z)
+              : null;
+
+            this.spawnedLotPedestrians.push({
+              id: pedId,
+              group,
+              pedRefs: group.userData.pedestrianRefs as PedestrianRigRefs | undefined,
+              ownerVehicleId: 'ambient',
+              ownerLotId: 'ambient',
+              x: startNode.x,
+              z: startNode.z,
+              rotationY: yaw,
+              speed: 1.15 + Math.random() * 0.55,
+              currentSpeed: 0,
+              walkCycle: Math.random() * Math.PI * 2,
+              strideBlend: 0,
+              idleTime: Math.random() * 10,
+              walkSeed: Math.random() * Math.PI * 2,
+              phase:
+                bldgPlan?.routeNodes && bldgPlan.routeNodes.length > 0
+                  ? 'to-building-graph'
+                  : 'walk-graph',
+              stepDirX: Math.sin(yaw),
+              stepDirZ: Math.cos(yaw),
+              stepTimer: 0,
+              goalX: bldgPlan?.routeNodes && wNodes[bldgPlan.routeNodes[0]]
+                ? wNodes[bldgPlan.routeNodes[0]].x
+                : nextNode.x,
+              goalZ: bldgPlan?.routeNodes && wNodes[bldgPlan.routeNodes[0]]
+                ? wNodes[bldgPlan.routeNodes[0]].z
+                : nextNode.z,
+              graphCurrNodeId: pickedEdge.toNodeId,
+              graphPrevNodeId: startNode.id,
+              targetBuildingId: bldgPlan?.buildingId,
+              targetRouteNodes: bldgPlan?.routeNodes,
+              targetRouteIdx: bldgPlan?.routeNodes ? 0 : undefined,
+              targetSidewalkPos: bldgPlan?.sidewalkPos,
+              targetDoorPos: bldgPlan?.doorPos,
+              targetInsidePos: bldgPlan?.insidePos,
+              lifeTimer: bldgPlan ? 160 : 75 + Math.random() * 65,
+              spawnAge: 0,
+              fadeTimer: 0,
+            });
+            active = true;
+          }
+        }
       }
     }
 
@@ -9021,6 +10135,42 @@ export class StreetSimulatorScene {
           }
         }
 
+        // Also cut straight road curb across any recessed bus-stop pull-out bay opening
+        for (const t of targets) {
+          if (t.kind !== 'bus-stop') continue;
+          const bCos = Math.cos(t.rotationY);
+          const bSin = Math.sin(t.rotationY);
+          const bayCorners: Array<[number, number]> = [
+            [-BUS_BAY_HALF_OUTER, 3.2],
+            [BUS_BAY_HALF_OUTER, 3.2],
+            [BUS_BAY_HALF_OUTER, 4.05],
+            [-BUS_BAY_HALF_OUTER, 4.05],
+          ];
+          let minLx = Infinity;
+          let maxLx = -Infinity;
+          let minLz = Infinity;
+          let maxLz = -Infinity;
+          for (const [blx, blz] of bayCorners) {
+            const wx = t.position.x + blx * bCos + blz * bSin;
+            const wz = t.position.z - blx * bSin + blz * bCos;
+            const dx = wx - road.position.x;
+            const dz = wz - road.position.z;
+            const rlx = dx * rCos - dz * rSin;
+            const rlz = dx * rSin + dz * rCos;
+            if (rlx < minLx) minLx = rlx;
+            if (rlx > maxLx) maxLx = rlx;
+            if (rlz < minLz) minLz = rlz;
+            if (rlz > maxLz) maxLz = rlz;
+          }
+          if (minLz <= curbLz + 0.4 && maxLz >= curbLz - 0.4) {
+            const c0 = Math.max(-halfL, minLx);
+            const c1 = Math.min(halfL, maxLx);
+            if (c1 - c0 > 0.05) {
+              cuts.push([c0, c1]);
+            }
+          }
+        }
+
         if (cuts.length === 0) {
           curb.visible = true;
           continue;
@@ -9085,13 +10235,13 @@ export class StreetSimulatorScene {
       if (lot.kind !== 'parking-lot') continue;
       const dx = wx - lot.position.x;
       const dz = wz - lot.position.z;
-      if (dx * dx + dz * dz > 100) continue;
+      if (dx * dx + dz * dz > 235) continue;
       const cosL = Math.cos(lot.rotationY);
       const sinL = Math.sin(lot.rotationY);
       const lx = dx * cosL - dz * sinL;
       const lz = dx * sinL + dz * cosL;
-      const inMainLot = Math.abs(lx) <= 6.6 && lz >= -4.9 && lz <= 4.9;
-      const inApron = Math.abs(lx) <= 2.25 && lz > 4.9 && lz <= 7.2;
+      const inMainLot = Math.abs(lx) <= 12.5 && lz >= -6.3 && lz <= 6.3;
+      const inApron = Math.abs(lx) <= 2.75 && lz > 6.3 && lz <= 9.0;
       if (inMainLot || inApron) {
         return lot;
       }
@@ -9103,6 +10253,7 @@ export class StreetSimulatorScene {
     lot: StreetTarget,
     myHalfW: number,
     forwardBiasSign: -1 | 1,
+    laneOffsetX = 0,
   ): {
     fromNodeId: number;
     edge: RoadGraphEdge;
@@ -9113,8 +10264,8 @@ export class StreetSimulatorScene {
     const { nodes, edges } = this.roadGraph;
     if (nodes.length === 0) return null;
 
-    const mouth = this.toLotWorld(lot, 0, 5.1);
-    const apronApproach = this.toLotWorld(lot, 0, 6.8);
+    const mouth = this.toLotWorld(lot, laneOffsetX, 6.1);
+    const apronApproach = this.toLotWorld(lot, laneOffsetX, 8.2);
     let best: {
       fromNodeId: number;
       edge: RoadGraphEdge;
@@ -9581,13 +10732,11 @@ export class StreetSimulatorScene {
       );
       if (openStalls.length === 0) continue;
 
-      const conn = this.findNearestRoadConnectionForLot(lot, myHalfW, -1);
+      const conn = this.findNearestRoadConnectionForLot(lot, myHalfW, -1, 1.25);
       if (!conn || dist[conn.fromNodeId] === Infinity) continue;
 
-      // Prefer stalls sorted closer to front/middle if multiple stalls are open
-      const chosenStall =
-        openStalls.find((s) => s.z >= -0.5) ??
-        openStalls[Math.floor(Math.random() * openStalls.length)];
+      // Prefer stalls evenly across the 16-bay lot (front/back rows)
+      const chosenStall = openStalls[Math.floor(Math.random() * openStalls.length)];
 
       candidates.push({
         lot,
@@ -9618,20 +10767,16 @@ export class StreetSimulatorScene {
     plannedEdges.push(picked.conn.edge);
 
     const { lot, stall, conn } = picked;
-    const signX = stall.x >= 0 ? 1 : -1;
-    const stallDepth = actor.kind === 'van' ? 3.55 : 3.85;
+    // Right-hand IN lane is at lx = +1.25; drive to cross-aisle (lz = 0), align with stall.x, then pull in
+    const signZ = stall.z >= 0 ? 1 : -1;
+    const stallTargetZ = actor.kind === 'van' ? 3.55 * signZ : stall.z;
     const entryWaypoints: Array<{ x: number; z: number }> = [
-      this.toLotWorld(lot, 0, 6.8),
-      this.toLotWorld(lot, 0, 4.6),
+      this.toLotWorld(lot, 1.25, 8.2),
+      this.toLotWorld(lot, 1.25, 5.6),
+      this.toLotWorld(lot, 1.25, 0.0),
+      this.toLotWorld(lot, stall.x, 0.35 * signZ),
+      this.toLotWorld(lot, stall.x, stallTargetZ),
     ];
-    if (stall.z < 1.5) {
-      entryWaypoints.push(this.toLotWorld(lot, 0, stall.z + 2.1));
-    }
-    entryWaypoints.push(
-      this.toLotWorld(lot, -0.28 * signX, stall.z + 0.95),
-      this.toLotWorld(lot, 1.45 * signX, stall.z + 0.12),
-      this.toLotWorld(lot, stallDepth * signX, stall.z),
-    );
 
     const trimmedPoints = [...conn.edge.points.slice(0, conn.pIdx), conn.point];
 
@@ -9639,7 +10784,12 @@ export class StreetSimulatorScene {
     actor.parkingLotId = lot.id;
     actor.parkingStallIdx = stall.idx;
     actor.parkingStallYaw = stall.inwardYaw + lot.rotationY;
-    actor.parkingExitAisleYaw = Math.atan2(-Math.cos(lot.rotationY), Math.sin(lot.rotationY));
+    // Default exit aisle yaw heading from stall toward the right-hand OUT lane at lx = -1.25
+    const exitDirX = stall.x < -1.25 ? 1 : -1;
+    actor.parkingExitAisleYaw = Math.atan2(
+      exitDirX * Math.sin(lot.rotationY),
+      exitDirX * Math.cos(lot.rotationY),
+    );
     actor.parkingLotPose = {
       x: lot.position.x,
       z: lot.position.z,
@@ -9713,9 +10863,8 @@ export class StreetSimulatorScene {
       for (const t of this.vehicleTargets) {
         if (t.id === actorId) continue;
         const other = this.animatedActors.get(t.id);
-        if (other?.parkingPhase === 'parked' || other?.gasPhase === 'fueling') continue;
-        const ox = other ? other.x : t.position.x;
-        const oz = other ? other.z : t.position.z;
+        if (other?.parkingPhase === 'parked' || other?.gasPhase === 'fueling' || isBusTuckedInBay(other)) continue;
+        const { x: ox, z: oz } = getActorVisualXZ(other, t.position.x, t.position.z);
         const oRotY = other ? other.rotationY : t.rotationY;
         const ofx = Math.cos(oRotY);
         const ofz = -Math.sin(oRotY);
@@ -9925,7 +11074,7 @@ export class StreetSimulatorScene {
       }
       const bDims =
         t.kind === 'parking-lot'
-          ? { width: 12.8, length: 9.4 }
+          ? { width: 24.6, length: 12.2 }
           : BUILDING_DEFAULT_DIMENSIONS[t.kind];
       if (bDims) {
         const hw = (t.width ?? bDims.width) * 0.5 + 0.58;
@@ -9939,9 +11088,13 @@ export class StreetSimulatorScene {
         if (Math.abs(lx) < hw && Math.abs(lz) < hl) return true;
         continue;
       }
-      if (t.kind === 'hedge' || t.kind === 'bench' || t.kind === 'crate') {
-        const hw = (t.kind === 'hedge' ? 1.3 : t.kind === 'bench' ? 0.93 : 0.62) + 0.32;
-        const hl = (t.kind === 'hedge' ? 0.44 : t.kind === 'bench' ? 0.325 : 0.62) + 0.32;
+      if (t.kind === 'hedge' || t.kind === 'bench' || t.kind === 'crate' || t.kind === 'bus-stop') {
+        const hw =
+          (t.kind === 'hedge' ? 1.3 : t.kind === 'bench' ? 0.93 : t.kind === 'bus-stop' ? 1.9 : 0.62) +
+          0.32;
+        const hl =
+          (t.kind === 'hedge' ? 0.44 : t.kind === 'bench' ? 0.325 : t.kind === 'bus-stop' ? 0.72 : 0.62) +
+          0.32;
         const dx = px - t.position.x;
         const dz = pz - t.position.z;
         const cosR = Math.cos(t.rotationY);
@@ -10792,12 +11945,15 @@ export class StreetSimulatorScene {
           otherAnim.parkingLotId === actor.parkingLotId &&
           otherAnim.parkingStallIdx !== actor.parkingStallIdx) ||
         (otherAnim?.gasPhase === 'fueling' &&
-          (!actor.gasStationId || otherAnim.gasStationId !== actor.gasStationId))
+          (!actor.gasStationId || otherAnim.gasStationId !== actor.gasStationId)) ||
+        (isBusTuckedInBay(otherAnim) &&
+          (actor.kind !== 'bus' ||
+            !actor.busApproachStopId ||
+            actor.busApproachStopId !== (otherAnim?.busStopId ?? otherAnim?.busApproachStopId)))
       ) {
         continue;
       }
-      const ox = otherAnim ? otherAnim.x : t.position.x;
-      const oz = otherAnim ? otherAnim.z : t.position.z;
+      const { x: ox, z: oz } = getActorVisualXZ(otherAnim, t.position.x, t.position.z);
       const oRotY = otherAnim ? otherAnim.rotationY : t.rotationY;
       const ofx = Math.cos(oRotY);
       const ofz = -Math.sin(oRotY);
@@ -10824,8 +11980,13 @@ export class StreetSimulatorScene {
         continue;
       }
 
-      const dx = ox - nx;
-      const dz = oz - nz;
+      const selfOff = actor.kind === 'bus' ? (actor.busBayOffset ?? 0) : 0;
+      const selfVisNx = selfOff > 0.001 ? nx + Math.sin(actor.rotationY) * selfOff : nx;
+      const selfVisNz = selfOff > 0.001 ? nz + Math.cos(actor.rotationY) * selfOff : nz;
+      const selfVisX = selfOff > 0.001 ? actor.x + Math.sin(actor.rotationY) * selfOff : actor.x;
+      const selfVisZ = selfOff > 0.001 ? actor.z + Math.cos(actor.rotationY) * selfOff : actor.z;
+      const dx = ox - selfVisNx;
+      const dz = oz - selfVisNz;
       const maxR = actor.halfLen + oHalfL + myHalfW + oHalfW + 1.2;
       if (dx * dx + dz * dz > maxR * maxR) continue;
 
@@ -10844,8 +12005,8 @@ export class StreetSimulatorScene {
         fwd < actor.halfLen + oProjL + aheadPad &&
         lat < myHalfW + oProjW + 0.24
       ) {
-        const curDx = ox - actor.x;
-        const curDz = oz - actor.z;
+        const curDx = ox - selfVisX;
+        const curDz = oz - selfVisZ;
         const curFwd = curDx * fx + curDz * fz;
         const curDistSq = curDx * curDx + curDz * curDz;
         const newDistSq = dx * dx + dz * dz;
@@ -11007,9 +12168,14 @@ export class StreetSimulatorScene {
         for (const t of this.vehicleTargets) {
           if (t.id === id) continue;
           const otherAnim = this.animatedActors.get(t.id);
-          if (otherAnim?.parkingPhase === 'parked' || otherAnim?.gasPhase === 'fueling') continue;
-          const ox = otherAnim ? otherAnim.x : t.position.x;
-          const oz = otherAnim ? otherAnim.z : t.position.z;
+          if (
+            otherAnim?.parkingPhase === 'parked' ||
+            otherAnim?.gasPhase === 'fueling' ||
+            isBusTuckedInBay(otherAnim)
+          ) {
+            continue;
+          }
+          const { x: ox, z: oz } = getActorVisualXZ(otherAnim, t.position.x, t.position.z);
           const oRotY = otherAnim ? otherAnim.rotationY : t.rotationY;
           const ofx = Math.cos(oRotY);
           const ofz = -Math.sin(oRotY);
@@ -11320,16 +12486,25 @@ export class StreetSimulatorScene {
     for (const t of this.vehicleTargets) {
       if (t.id === id) continue;
       const otherAnim = this.animatedActors.get(t.id);
-      if (otherAnim?.parkingPhase === 'parked' || otherAnim?.gasPhase === 'fueling') continue;
-      const ox = otherAnim ? otherAnim.x : t.position.x;
-      const oz = otherAnim ? otherAnim.z : t.position.z;
+      if (
+        otherAnim?.parkingPhase === 'parked' ||
+        otherAnim?.gasPhase === 'fueling' ||
+        (isBusTuckedInBay(otherAnim) &&
+          (actor.kind !== 'bus' ||
+            !actor.busApproachStopId ||
+            actor.busApproachStopId !== (otherAnim?.busStopId ?? otherAnim?.busApproachStopId)))
+      ) {
+        continue;
+      }
+      const { x: ox, z: oz } = getActorVisualXZ(otherAnim, t.position.x, t.position.z);
       const oRotY = otherAnim ? otherAnim.rotationY : t.rotationY;
       const otherSpeed = otherAnim ? otherAnim.currentSpeed : 0;
       const otherHalfLen = otherAnim ? otherAnim.halfLen : getActorHalfLength(t.kind);
       const otherHalfW = getActorHalfWidth(t.kind);
 
-      const relX = ox - actor.x;
-      const relZ = oz - actor.z;
+      const selfVis = getActorVisualXZ(actor, actor.x, actor.z);
+      const relX = ox - selfVis.x;
+      const relZ = oz - selfVis.z;
       const maxCheckDist = actor.halfLen + otherHalfLen + 24.0;
       if (relX * relX + relZ * relZ > maxCheckDist * maxCheckDist) continue;
 
@@ -11714,14 +12889,40 @@ export class StreetSimulatorScene {
       return;
     }
 
+    const maxFps = this.controlsConfig.maxFps;
+    if (maxFps > 0 && this.lastRenderTime > 0) {
+      const minIntervalMs = 1000 / maxFps;
+      const elapsed = performance.now() - this.lastRenderTime;
+      if (elapsed < minIntervalMs - 1.5) {
+        this.renderBusy = true;
+        this.fpsTimerId = window.setTimeout(() => {
+          this.fpsTimerId = 0;
+          if (this.disposed) return;
+          this.renderBusy = false;
+          this.requestRender();
+        }, Math.max(1, minIntervalMs - elapsed));
+        return;
+      }
+    }
+
     this.renderBusy = true;
     this.frameId = requestAnimationFrame(() => {
       if (this.disposed) return;
       this.renderDirty = false;
 
       const now = performance.now();
+      this.lastRenderTime = now;
       const delta = Math.min((now - this.lastTickTime) / 1000, 0.1);
       this.lastTickTime = now;
+
+      this.fpsFrames += 1;
+      const fpsElapsed = now - this.fpsSampleStart;
+      if (fpsElapsed >= 500) {
+        const measured = Math.round((this.fpsFrames * 1000) / fpsElapsed);
+        this.fpsFrames = 0;
+        this.fpsSampleStart = now;
+        this.callbacks.onRenderFps?.(measured);
+      }
 
       let keepAnimating = false;
 
@@ -12036,7 +13237,7 @@ export class StreetSimulatorScene {
               !this.isOnCrosswalkArea(actor.x, actor.z)
             ) {
               actor.buildingVisitTimer =
-                (actor.buildingVisitTimer ?? 300 + Math.random() * 120) - stepDelta;
+                (actor.buildingVisitTimer ?? 45 + Math.random() * 110) - stepDelta;
               if (
                 actor.buildingVisitTimer <= 0 &&
                 (!actor.crossingWaypoints || !actor.walkIsCrosswalk)
@@ -12399,7 +13600,7 @@ export class StreetSimulatorScene {
                     actor.walkGoalZ = actor.visitInsidePos.z;
                   } else {
                     actor.buildingVisitPhase = 'inside';
-                    actor.visitDwellTimer = 8 + Math.random() * 10;
+                    actor.visitDwellTimer = 300 + Math.random() * 1500; // Wait 5–30 minutes inside before exiting
                     actor.currentSpeed = 0;
                     actor.strideBlend = 0;
                     group.visible = false;
@@ -12528,38 +13729,51 @@ export class StreetSimulatorScene {
 
                 // Predictive keep-right passing & personal-space steering around other pedestrians
                 if (!inDoorway) {
-                  const goalPassAtten = clamp((dist - 0.7) / 1.3, 0, 1);
-                  const pushRange = committedToCross ? 0.58 : 0.72;
-                  const pushMax = committedToCross ? 0.18 : 0.34;
+                  const goalPassAtten = clamp((dist - 0.5) / 1.1, 0, 1);
+                  const pushRange = committedToCross ? 0.68 : 0.78;
+                  const pushMax = committedToCross ? 0.3 : 0.38;
                   for (const [otherId, otherActor] of this.animatedActors.entries()) {
                     if (otherId === id || otherActor.motion !== 'walk') continue;
                     if (otherActor.buildingVisitPhase === 'inside') continue;
                     const rx = actor.x - otherActor.x;
                     const rz = actor.z - otherActor.z;
                     const d = Math.hypot(rx, rz);
-                    if (d > 0.05 && d < 2.0) {
+                    if (d <= 0.08) {
+                      // Deterministic lateral tie-break when two pedestrians completely overlap
+                      const tieSign = id < otherId ? 1 : -1;
+                      moveX += rightX * tieSign * 0.55;
+                      moveZ += rightZ * tieSign * 0.55;
+                    } else if (d < 2.0) {
                       const toOtherX = -rx / d;
                       const toOtherZ = -rz / d;
                       const ahead = toOtherX * dirX + toOtherZ * dirZ;
                       if (
-                        ahead > 0.4 &&
+                        ahead > 0.35 &&
                         d < 1.9 &&
                         goalPassAtten > 0.05 &&
-                        otherActor.currentSpeed > 0.25
+                        otherActor.currentSpeed > 0.2
                       ) {
                         const oFx = Math.sin(otherActor.rotationY);
                         const oFz = Math.cos(otherActor.rotationY);
                         const oncoming = oFx * dirX + oFz * dirZ < -0.25;
                         const latOffset = -rx * rightX - rz * rightZ;
-                        const steerSign = oncoming ? 1 : latOffset >= 0 ? -1 : 1;
+                        const steerSign = oncoming
+                          ? 1
+                          : Math.abs(latOffset) < 0.05
+                            ? id < otherId
+                              ? 1
+                              : -1
+                            : latOffset >= 0
+                              ? -1
+                              : 1;
                         const passStrength =
                           ((1.9 - d) / 1.9) *
-                          (oncoming ? 0.42 : 0.24) *
+                          (oncoming ? 0.5 : 0.28) *
                           goalPassAtten;
                         moveX += rightX * steerSign * passStrength;
                         moveZ += rightZ * steerSign * passStrength;
                       }
-                      if (d < pushRange && ahead >= -0.25) {
+                      if (d < pushRange && ahead >= -0.3) {
                         const push = ((pushRange - d) / pushRange) * pushMax;
                         moveX += (rx / d) * push;
                         moveZ += (rz / d) * push;
@@ -12659,7 +13873,7 @@ export class StreetSimulatorScene {
                   }
                   const bDims =
                     prop.kind === 'parking-lot'
-                      ? { width: 12.8, length: 9.4 }
+                      ? { width: 24.6, length: 12.2 }
                       : BUILDING_DEFAULT_DIMENSIONS[prop.kind];
                   if (bDims) {
                     if (onRoadNow) continue;
@@ -12684,9 +13898,23 @@ export class StreetSimulatorScene {
                     );
                     continue;
                   }
-                  if (prop.kind === 'hedge' || prop.kind === 'bench' || prop.kind === 'crate') {
-                    const hw = prop.kind === 'hedge' ? 1.3 : prop.kind === 'bench' ? 0.93 : 0.62;
-                    const hl = prop.kind === 'hedge' ? 0.44 : prop.kind === 'bench' ? 0.325 : 0.62;
+                  if (prop.kind === 'hedge' || prop.kind === 'bench' || prop.kind === 'crate' || prop.kind === 'bus-stop') {
+                    const hw =
+                      prop.kind === 'hedge'
+                        ? 1.3
+                        : prop.kind === 'bench'
+                          ? 0.93
+                          : prop.kind === 'bus-stop'
+                            ? 1.9
+                            : 0.62;
+                    const hl =
+                      prop.kind === 'hedge'
+                        ? 0.44
+                        : prop.kind === 'bench'
+                          ? 0.325
+                          : prop.kind === 'bus-stop'
+                            ? 0.72
+                            : 0.62;
                     steerPedestrianAroundObb(
                       _pedMove,
                       actor.x,
@@ -12730,15 +13958,12 @@ export class StreetSimulatorScene {
                 if (mLen > 1e-4) {
                   const targetStepX = moveX / mLen;
                   const targetStepZ = moveZ / mLen;
-                  if (
-                    actor.steerDirX === undefined ||
-                    actor.steerDirZ === undefined ||
-                    actor.steerDirX * targetStepX + actor.steerDirZ * targetStepZ < 0.15
-                  ) {
+                  if (actor.steerDirX === undefined || actor.steerDirZ === undefined) {
                     actor.steerDirX = targetStepX;
                     actor.steerDirZ = targetStepZ;
                   } else {
-                    const steerBlend = 1 - Math.exp(-(committedToCross ? 14 : 10) * stepDelta);
+                    // Always blend smoothly (no instant 180-deg flip when passing close to peers/obstacles)
+                    const steerBlend = 1 - Math.exp(-(committedToCross ? 11 : 8.5) * stepDelta);
                     const sx = actor.steerDirX + (targetStepX - actor.steerDirX) * steerBlend;
                     const sz = actor.steerDirZ + (targetStepZ - actor.steerDirZ) * steerBlend;
                     const sLen = Math.hypot(sx, sz);
@@ -12753,21 +13978,25 @@ export class StreetSimulatorScene {
                   faceDirZ = actor.steerDirZ;
                 }
 
-                // Soft peer separation FIRST so peers never push a walker inside static colliders
+                // Soft symmetric peer separation FIRST so peers never stack or push into static colliders
                 if (!inDoorway) {
-                  const minPeerSep = committedToCross ? 0.34 : 0.38;
+                  const minPeerSep = committedToCross ? 0.5 : 0.54;
                   for (const [otherId, otherActor] of this.animatedActors.entries()) {
                     if (otherId === id || otherActor.motion !== 'walk') continue;
                     if (otherActor.buildingVisitPhase === 'inside') continue;
                     const rx = actor.x - otherActor.x;
                     const rz = actor.z - otherActor.z;
                     const d = Math.hypot(rx, rz);
-                    if (d > 1e-4 && d < minPeerSep) {
-                      const toOtherAhead = (-rx * dirX - rz * dirZ) / d;
-                      if (toOtherAhead < -0.25) continue;
-                      const sep = (minPeerSep - d) * 0.34;
-                      actor.x += (rx / d) * sep;
-                      actor.z += (rz / d) * sep;
+                    if (d < minPeerSep) {
+                      const sep = Math.min(0.04, (minPeerSep - d) * 0.28);
+                      if (d <= 0.05) {
+                        const tieSign = id < otherId ? 1 : -1;
+                        actor.x += rightX * tieSign * sep;
+                        actor.z += rightZ * tieSign * sep;
+                      } else {
+                        actor.x += (rx / d) * sep;
+                        actor.z += (rz / d) * sep;
+                      }
                     }
                   }
                 }
@@ -12807,9 +14036,23 @@ export class StreetSimulatorScene {
                     clampActorOutsideCircle(actor, prop.position.x, prop.position.z, 0.42);
                     continue;
                   }
-                  if (prop.kind === 'hedge' || prop.kind === 'bench' || prop.kind === 'crate') {
-                    const hw = (prop.kind === 'hedge' ? 1.3 : prop.kind === 'bench' ? 0.93 : 0.62) + 0.28;
-                    const hl = (prop.kind === 'hedge' ? 0.44 : prop.kind === 'bench' ? 0.325 : 0.62) + 0.28;
+                  if (prop.kind === 'hedge' || prop.kind === 'bench' || prop.kind === 'crate' || prop.kind === 'bus-stop') {
+                    const hw =
+                      (prop.kind === 'hedge'
+                        ? 1.3
+                        : prop.kind === 'bench'
+                          ? 0.93
+                          : prop.kind === 'bus-stop'
+                            ? 1.9
+                            : 0.62) + 0.28;
+                    const hl =
+                      (prop.kind === 'hedge'
+                        ? 0.44
+                        : prop.kind === 'bench'
+                          ? 0.325
+                          : prop.kind === 'bus-stop'
+                            ? 0.72
+                            : 0.62) + 0.28;
                     clampActorOutsideObb(actor, prop.position.x, prop.position.z, prop.rotationY, hw, hl);
                     continue;
                   }
@@ -12874,7 +14117,19 @@ export class StreetSimulatorScene {
                           this.tryAssignBuildingVisit(id, actor);
                         }
                       } else if (committedToCross) {
-                        // Already on the crosswalk/roadway: keep pushing to destination instead of restarting
+                        // Break roadway deadlocks (e.g. pinned by a peer or stopped car) with a gentle lateral step
+                        const gx = actor.walkGoalX ?? actor.x;
+                        const gz = actor.walkGoalZ ?? actor.z;
+                        const gd = Math.hypot(gx - actor.x, gz - actor.z);
+                        if (gd > 0.2) {
+                          const gdx = (gx - actor.x) / gd;
+                          const gdz = (gz - actor.z) / gd;
+                          const sideSign = Math.sin(walkSeed * 13.7 + 1.1) >= 0 ? 1 : -1;
+                          actor.x += (-gdz * sideSign * 0.45) + gdx * 0.35;
+                          actor.z += (gdx * sideSign * 0.45) + gdz * 0.35;
+                          actor.steerDirX = gdx;
+                          actor.steerDirZ = gdz;
+                        }
                       } else if (activeCrossingStep) {
                         if (
                           activeCrossingStep.action === 'pause-at-curb' &&
@@ -12963,18 +14218,20 @@ export class StreetSimulatorScene {
               actor.steerDirZ = undefined;
             }
 
-            const movedThisTick = Math.hypot(actor.x - prevPedX, actor.z - prevPedZ);
+            const movedDX = actor.x - prevPedX;
+            const movedDZ = actor.z - prevPedZ;
+            const movedThisTick = Math.hypot(movedDX, movedDZ);
             const allowRotate =
               actor.crossingCurbPaused ||
               waiting ||
-              movedThisTick > Math.max(0.002, actor.currentSpeed * stepDelta * 0.14);
+              movedThisTick > Math.max(0.012, actor.currentSpeed * stepDelta * 0.25);
             if (allowRotate && Math.hypot(faceDirX, faceDirZ) > 1e-4) {
               // Smoothly turn body toward actual travel direction (or crosswalk when waiting at curb)
               const targetRotY = Math.atan2(faceDirX, faceDirZ);
               let angleDiff = targetRotY - actor.rotationY;
               while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
               while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
-              actor.rotationY += angleDiff * Math.min(1, 7.5 * stepDelta);
+              actor.rotationY += angleDiff * Math.min(1, 7.0 * stepDelta);
             }
 
             let targetY = this.getGroundPlacementHeight(actor.x, actor.z, 'pedestrian');
@@ -12996,11 +14253,15 @@ export class StreetSimulatorScene {
 
             const pedRefs = group.userData.pedestrianRefs as PedestrianRigRefs | undefined;
             const heightInv = pedRefs ? 1 / pedRefs.heightScale : 1;
-            const actualMoved = Math.hypot(actor.x - prevPedX, actor.z - prevPedZ);
+            const faceLen = Math.hypot(faceDirX, faceDirZ);
+            const fwdMoved =
+              faceLen > 1e-4
+                ? Math.max(0, (movedDX * faceDirX + movedDZ * faceDirZ) / faceLen)
+                : 0;
             const effectiveSpeed = waiting
               ? 0
               : stepDelta > 1e-4
-                ? Math.min(actor.currentSpeed, actualMoved / stepDelta)
+                ? Math.min(actor.currentSpeed, fwdMoved / stepDelta)
                 : 0;
             const normSpeed = clamp(effectiveSpeed / Math.max(0.5, actor.speed), 0, 1.25);
 
@@ -13010,7 +14271,7 @@ export class StreetSimulatorScene {
               9,
               stepDelta,
             );
-            if (effectiveSpeed > 0.06) {
+            if (effectiveSpeed > 0.08) {
               actor.phase += stepDelta * (3.95 * effectiveSpeed * heightInv);
             }
 
@@ -13141,22 +14402,32 @@ export class StreetSimulatorScene {
                   this.clearActorParkingState(actor);
                   this.assignInitialGraphRoute(actor);
                 } else if (!aisleBusy) {
-                  const stall =
-                    getParkingLotOpenStalls(lot.id).find(
-                      (s) => s.idx === actor.parkingStallIdx,
-                    ) ?? getParkingLotOpenStalls(lot.id)[0];
-                  const signX = stall ? (stall.x >= 0 ? 1 : -1) : 1;
-                  const stallZ = stall ? stall.z : 0;
-                  const exitAisleZ =
-                    stallZ < -1.5
-                      ? actor.kind === 'van'
-                        ? -1.85
-                        : -2.1
-                      : stallZ < 1.5
-                        ? -0.95
-                        : 1.75;
-                  const wp0 = this.toLotWorld(lot, 1.55 * signX, stallZ);
-                  const wp1 = this.toLotWorld(lot, 0, exitAisleZ);
+                  const allStalls = getParkingLotOpenStalls(lot.id);
+                  let stall =
+                    actor.parkingStallIdx !== undefined
+                      ? allStalls.find((s) => s.idx === actor.parkingStallIdx)
+                      : undefined;
+                  if (!stall && allStalls.length > 0) {
+                    let bestDistSq = Infinity;
+                    for (const s of allStalls) {
+                      const wp = this.toLotWorld(lot, s.x, s.z);
+                      const dSq = (wp.x - actor.x) * (wp.x - actor.x) + (wp.z - actor.z) * (wp.z - actor.z);
+                      if (dSq < bestDistSq) {
+                        bestDistSq = dSq;
+                        stall = s;
+                      }
+                    }
+                  }
+                  const stallX = stall ? stall.x : 0;
+                  const stallZ = stall ? stall.z : 3.75;
+                  const exitDirX = stallX < -1.25 ? 1 : -1;
+                  // Lot-local (+exitDirX, 0) world direction -> heading yaw
+                  actor.parkingExitAisleYaw = Math.atan2(
+                    exitDirX * Math.sin(lot.rotationY),
+                    exitDirX * Math.cos(lot.rotationY),
+                  );
+                  const wp0 = this.toLotWorld(lot, stallX, stallZ * 0.45);
+                  const wp1 = this.toLotWorld(lot, stallX, 0.0);
                   actor.parkingPhase = 'reversing-out';
                   actor.parkingReverseWaypoints = [wp0, wp1];
                   actor.parkingReverseIdx = 0;
@@ -13257,12 +14528,14 @@ export class StreetSimulatorScene {
                       this.clearActorParkingState(actor);
                       this.assignInitialGraphRoute(actor);
                     } else {
-                      const mouthPt = this.toLotWorld(lot, 0, 4.6);
-                      const apronPt = this.toLotWorld(lot, 0, 6.8);
+                      const outLaneTurnPt = this.toLotWorld(lot, -1.25, 0.0);
+                      const mouthPt = this.toLotWorld(lot, -1.25, 5.6);
+                      const apronPt = this.toLotWorld(lot, -1.25, 8.2);
                       const exitConn = this.findNearestRoadConnectionForLot(
                         lot,
                         getActorHalfWidth(actor.kind),
                         1,
+                        -1.25,
                       );
                       actor.parkingPhase = 'exiting-lot';
                       if (exitConn) {
@@ -13272,6 +14545,7 @@ export class StreetSimulatorScene {
                           firstRem &&
                           Math.hypot(firstRem.x - exitConn.point.x, firstRem.z - exitConn.point.z) < 0.7;
                         actor.subPath = [
+                          outLaneTurnPt,
                           mouthPt,
                           apronPt,
                           exitConn.point,
@@ -13279,12 +14553,12 @@ export class StreetSimulatorScene {
                         ];
                         actor.subPathIdx = 0;
                         actor.graphNodeId = exitConn.edge.toNodeId;
-                        actor.parkingExitRejoinSubIdx = 3;
+                        actor.parkingExitRejoinSubIdx = 4;
                       } else {
-                        actor.subPath = [mouthPt, apronPt];
+                        actor.subPath = [outLaneTurnPt, mouthPt, apronPt];
                         actor.subPathIdx = 0;
                         actor.graphNodeId = undefined;
-                        actor.parkingExitRejoinSubIdx = 2;
+                        actor.parkingExitRejoinSubIdx = 3;
                       }
                     }
                   }
@@ -13387,9 +14661,14 @@ export class StreetSimulatorScene {
                 for (const t of this.vehicleTargets) {
                   if (t.id === id) continue;
                   const other = this.animatedActors.get(t.id);
-                  if (other?.parkingPhase === 'parked' || other?.gasPhase === 'fueling') continue;
-                  const ox = other ? other.x : t.position.x;
-                  const oz = other ? other.z : t.position.z;
+                  if (
+                    other?.parkingPhase === 'parked' ||
+                    other?.gasPhase === 'fueling' ||
+                    isBusTuckedInBay(other)
+                  ) {
+                    continue;
+                  }
+                  const { x: ox, z: oz } = getActorVisualXZ(other, t.position.x, t.position.z);
                   if (
                     Math.hypot(ox - (actor.x + revDirX * 1.4), oz - (actor.z + revDirZ * 1.4)) <
                     actor.halfLen + 2.0
@@ -13653,9 +14932,248 @@ export class StreetSimulatorScene {
               } else if (actor.parkingOnFinalEdge || actor.gasOnFinalEdge) {
                 effectiveBaseSpeed = Math.min(effectiveBaseSpeed, 6.2);
               }
-              const targetSpeed = driverReacting
-                ? 0
-                : effectiveBaseSpeed * traffic.scale * cornerScale;
+              if (actor.kind === 'bus') {
+                if ((actor.busStopCooldown ?? 0) > 0) {
+                  actor.busStopCooldown = (actor.busStopCooldown ?? 0) - stepDelta;
+                }
+                const busFwdX = Math.cos(actor.rotationY);
+                const busFwdZ = -Math.sin(actor.rotationY);
+                const busRightX = -busFwdZ;
+                const busRightZ = busFwdX;
+                const prevBayOff = actor.busBayOffset ?? 0;
+                let desiredSteerYaw = 0;
+                let targetDoorOpen = 0;
+                const ENTER_START_LON = 14.5;
+                const ENTER_SPAN = 14.5; // Finishes straightening at lon = 0.0 centered inside the bay
+                const EXIT_SPAN = 14.5;
+
+                if (actor.busStopPhase === 'stopped') {
+                  // Only creep the tiny remaining alignment if still moving forward — never slide while stopped
+                  if (actor.currentSpeed > 0.08 && prevBayOff < BUS_BAY_PULL_OUT_OFFSET) {
+                    const maxAlign = actor.currentSpeed * stepDelta * 0.42;
+                    actor.busBayOffset = Math.min(BUS_BAY_PULL_OUT_OFFSET, prevBayOff + maxAlign);
+                  }
+                  desiredSteerYaw = 0;
+
+                  actor.busStopDwellTimer = (actor.busStopDwellTimer ?? 0) - stepDelta;
+                  const stopRiders = actor.busStopId
+                    ? this.busStopWaitingRiders.get(actor.busStopId)
+                    : undefined;
+                  const stillBoarding = stopRiders?.some(
+                    (r) => r.state === 'boarding' && r.targetBusId === id,
+                  );
+
+                  // Open door smoothly once bus has stopped inside the recessed bay
+                  const settledInBay =
+                    actor.currentSpeed < 0.35 &&
+                    (actor.busBayOffset ?? 0) > BUS_BAY_PULL_OUT_OFFSET * 0.72;
+                  const closingWindow =
+                    (actor.busStopDwellTimer ?? 0) <= 1.25 &&
+                    (!stillBoarding || (actor.busStopDwellTimer ?? 0) <= -2.2);
+                  targetDoorOpen = settledInBay && !closingWindow ? 1 : 0;
+
+                  // Release alighting & waiting boarding passengers once doors are open
+                  if (
+                    !actor.busPassengersTriggered &&
+                    (actor.busDoorProgress ?? 0) >= 0.55 &&
+                    actor.busStopId
+                  ) {
+                    const stopTgt = this.currentTargets.find((t) => t.id === actor.busStopId);
+                    if (stopTgt) {
+                      actor.busPassengersTriggered = true;
+                      const bayOff = actor.busBayOffset ?? BUS_BAY_PULL_OUT_OFFSET;
+                      const busVisX = actor.x + busRightX * bayOff;
+                      const busVisZ = actor.z + busRightZ * bayOff;
+                      this.spawnBusAlightingPassengers(id, busVisX, busVisZ, actor.rotationY, stopTgt);
+                      if (stopRiders && stopRiders.length > 0) {
+                        const doorX =
+                          busVisX +
+                          busFwdX * BUS_DOOR_LOCAL_X +
+                          busRightX * (getActorHalfWidth('bus') + 0.42);
+                        const doorZ =
+                          busVisZ +
+                          busFwdZ * BUS_DOOR_LOCAL_X +
+                          busRightZ * (getActorHalfWidth('bus') + 0.42);
+                        let boarded = 0;
+                        for (const r of stopRiders) {
+                          if (r.state === 'waiting' && boarded < 2) {
+                            r.state = 'boarding';
+                            r.targetBusId = id;
+                            r.targetX = doorX;
+                            r.targetZ = doorZ;
+                            boarded++;
+                          }
+                        }
+                      }
+                    }
+                  }
+
+                  // Only depart once dwell timer expires, doors have finished closing, AND the adjacent travel lane is clear
+                  if (
+                    (actor.busStopDwellTimer ?? 0) <= 0 &&
+                    (!stillBoarding || (actor.busStopDwellTimer ?? 0) <= -3.5) &&
+                    (actor.busDoorProgress ?? 0) <= 0.06
+                  ) {
+                    let mergeLaneBlocked = false;
+                    for (const vt of this.vehicleTargets) {
+                      if (vt.id === id) continue;
+                      const other = this.animatedActors.get(vt.id);
+                      if (
+                        other?.parkingPhase === 'parked' ||
+                        other?.gasPhase === 'fueling' ||
+                        isBusTuckedInBay(other)
+                      ) {
+                        continue;
+                      }
+                      const { x: vox, z: voz } = getActorVisualXZ(other, vt.position.x, vt.position.z);
+                      const vdx = vox - actor.x;
+                      const vdz = voz - actor.z;
+                      const vLon = vdx * busFwdX + vdz * busFwdZ;
+                      const vLat = Math.abs(vdx * busRightX + vdz * busRightZ);
+                      if (vLat < 2.6 && vLon > -15.5 && vLon < 8.0) {
+                        const voRot = other ? other.rotationY : vt.rotationY;
+                        const headingDot =
+                          Math.cos(voRot) * busFwdX + -Math.sin(voRot) * busFwdZ;
+                        if (headingDot > 0.35) {
+                          mergeLaneBlocked = true;
+                          break;
+                        }
+                      }
+                    }
+
+                    if (!mergeLaneBlocked) {
+                      actor.busStopPhase = undefined;
+                      actor.lastBusStopId = actor.busStopId;
+                      actor.busStopId = undefined;
+                      actor.busApproachStopId = undefined;
+                      actor.busPassengersTriggered = false;
+                      actor.busStopCooldown = 14.0;
+                      actor.busExitDist = 0;
+                      actor.busExitStartOffset = actor.busBayOffset ?? BUS_BAY_PULL_OUT_OFFSET;
+                    }
+                  }
+                } else if (actor.busExitDist !== undefined) {
+                  // Steer smoothly LEFT out of the bay and straighten back into the active lane based on forward distance traveled
+                  effectiveBaseSpeed = Math.min(effectiveBaseSpeed, 5.2);
+                  actor.busExitDist += actor.currentSpeed * stepDelta;
+                  const eu = clamp(actor.busExitDist / EXIT_SPAN, 0, 1);
+                  const smoothEU = eu * eu * (3 - 2 * eu);
+                  const exitStartOff = actor.busExitStartOffset ?? BUS_BAY_PULL_OUT_OFFSET;
+                  actor.busBayOffset = exitStartOff * (1 - smoothEU);
+                  const dOffDs = -(exitStartOff * (6 * eu * (1 - eu))) / EXIT_SPAN;
+                  // Positive yaw turns nose LEFT toward the travel lane
+                  desiredSteerYaw = actor.currentSpeed > 0.05 ? -clamp(Math.atan(dOffDs), -0.34, 0.34) : 0;
+                  if (eu >= 1) {
+                    actor.busBayOffset = 0;
+                    actor.busExitDist = undefined;
+                    actor.busExitStartOffset = undefined;
+                    desiredSteerYaw = 0;
+                  }
+                } else if ((actor.busStopCooldown ?? 0) <= 0 && !actor.parkingPhase && !actor.gasPhase) {
+                  let approachingStopId: string | undefined;
+                  let approachU = -1;
+                  for (const tgt of this.currentTargets) {
+                    if (tgt.kind !== 'bus-stop' || tgt.id === actor.lastBusStopId) continue;
+                    const dx = tgt.position.x - actor.x;
+                    const dz = tgt.position.z - actor.z;
+                    const distSq = dx * dx + dz * dz;
+                    if (distSq > 260) continue;
+                    const lat = dx * busRightX + dz * busRightZ;
+                    const lon = dx * busFwdX + dz * busFwdZ;
+                    if (lat < 2.2 || lat > 10.5) continue;
+                    const stopFrontX = Math.sin(tgt.rotationY);
+                    const stopFrontZ = Math.cos(tgt.rotationY);
+                    if (stopFrontX * -busRightX + stopFrontZ * -busRightZ < 0.65) continue;
+
+                    // Begin S-curve turn RIGHT into the recessed sidewalk bus bay ahead
+                    if (lon > 0.9 && lon <= ENTER_START_LON) {
+                      const u = clamp((ENTER_START_LON - lon) / ENTER_SPAN, 0, 1);
+                      if (u > approachU) {
+                        approachU = u;
+                        approachingStopId = tgt.id;
+                      }
+                      continue;
+                    }
+
+                    // Stop centered inside the straight bay core so all 4 corners stay clear of curbs
+                    if (lon >= -0.4 && lon <= 0.9) {
+                      actor.busStopPhase = 'stopped';
+                      actor.busStopId = tgt.id;
+                      actor.busApproachStopId = tgt.id;
+                      actor.busPassengersTriggered = false;
+                      actor.busStopDwellTimer = 6.8 + Math.random() * 2.8;
+                      approachingStopId = tgt.id;
+                      approachU = 1;
+                      break;
+                    }
+                  }
+                  actor.busApproachStopId = approachingStopId;
+
+                  if (approachU >= 0 && actor.busStopPhase !== 'stopped') {
+                    effectiveBaseSpeed = Math.min(effectiveBaseSpeed, 4.6);
+                    const smoothU = approachU * approachU * (3 - 2 * approachU);
+                    const targetOff = BUS_BAY_PULL_OUT_OFFSET * smoothU;
+                    // Couple lateral offset strictly to forward motion so the bus drives in rather than sliding sideways
+                    const maxStep = Math.max(0, actor.currentSpeed * stepDelta * 0.62);
+                    const nextOff =
+                      targetOff > prevBayOff
+                        ? Math.min(targetOff, prevBayOff + maxStep)
+                        : Math.max(targetOff, prevBayOff - maxStep);
+                    actor.busBayOffset = nextOff;
+                    const dOffDs = (BUS_BAY_PULL_OUT_OFFSET * (6 * approachU * (1 - approachU))) / ENTER_SPAN;
+                    // Negative yaw turns nose RIGHT toward the sidewalk bay
+                    desiredSteerYaw =
+                      actor.currentSpeed > 0.05 && nextOff < BUS_BAY_PULL_OUT_OFFSET - 0.015
+                        ? -clamp(Math.atan(dOffDs), -0.34, 0.34)
+                        : 0;
+                  } else if (actor.busStopPhase !== 'stopped' && prevBayOff > 0.01) {
+                    // Aborted approach: steer smoothly back into lane using forward travel distance
+                    const maxBack = Math.max(0, actor.currentSpeed * stepDelta * 0.42);
+                    actor.busBayOffset = Math.max(0, prevBayOff - maxBack);
+                    desiredSteerYaw =
+                      actor.currentSpeed > 0.05 && maxBack > 1e-4
+                        ? clamp(Math.atan2(maxBack, actor.currentSpeed * stepDelta), 0, 0.32)
+                        : 0;
+                  } else if (actor.busStopPhase !== 'stopped') {
+                    actor.busBayOffset = 0;
+                  }
+                } else {
+                  actor.busApproachStopId = undefined;
+                  if (prevBayOff > 0.01) {
+                    const maxBack = Math.max(0, actor.currentSpeed * stepDelta * 0.42);
+                    actor.busBayOffset = Math.max(0, prevBayOff - maxBack);
+                    desiredSteerYaw =
+                      actor.currentSpeed > 0.05 && maxBack > 1e-4
+                        ? clamp(Math.atan2(maxBack, actor.currentSpeed * stepDelta), 0, 0.32)
+                        : 0;
+                  } else {
+                    actor.busBayOffset = 0;
+                  }
+                }
+
+                actor.busBaySteerYaw = THREE.MathUtils.damp(
+                  actor.busBaySteerYaw ?? 0,
+                  desiredSteerYaw,
+                  actor.currentSpeed > 0.2 ? 9.0 : 5.5,
+                  stepDelta,
+                );
+                if (Math.abs(actor.busBaySteerYaw) < 0.002 && desiredSteerYaw === 0) {
+                  actor.busBaySteerYaw = 0;
+                }
+
+                actor.busDoorProgress = THREE.MathUtils.damp(
+                  actor.busDoorProgress ?? 0,
+                  targetDoorOpen,
+                  targetDoorOpen > 0.5 ? 4.2 : 4.6,
+                  stepDelta,
+                );
+                if (actor.busDoorProgress < 0.008 && targetDoorOpen === 0) actor.busDoorProgress = 0;
+              }
+
+              const targetSpeed =
+                driverReacting || actor.busStopPhase === 'stopped'
+                  ? 0
+                  : effectiveBaseSpeed * traffic.scale * cornerScale;
               const accelRate =
                 actor.kind === 'bus'
                   ? 2.2
@@ -14015,10 +15533,12 @@ export class StreetSimulatorScene {
               actor.gasPhase === 'exiting-station'
                 ? Math.max(0.015, baseGroundY)
                 : baseGroundY;
-            group.position.x = actor.x;
-            group.position.z = actor.z;
+            const { x: visX, z: visZ } = getActorVisualXZ(actor, actor.x, actor.z);
+            group.position.x = visX;
+            group.position.z = visZ;
             group.position.y = THREE.MathUtils.damp(group.position.y, targetY, 14, stepDelta);
-            group.rotation.y = actor.rotationY;
+            group.rotation.y =
+              actor.rotationY + (actor.kind === 'bus' ? (actor.busBaySteerYaw ?? 0) : 0);
 
             const tailMat = group.userData.tailMat as THREE.MeshStandardMaterial | undefined;
             if (tailMat) {
@@ -14068,10 +15588,16 @@ export class StreetSimulatorScene {
         keepAnimating = true;
       }
 
-      // 4b. Spawn and animate passengers exiting cars parked in parking lots (3–10s after parking)
+      // 4b. Spawn and animate passengers exiting cars parked in parking lots, bus stops, and ambient sidewalk walkers
       if (delta > 0) {
         const passengerStepDelta = Math.min(delta, 0.08);
         if (this.updateParkedCarPassengers(passengerStepDelta)) {
+          keepAnimating = true;
+        }
+        if (this.updateBusStopsAndAmbientPeds(passengerStepDelta)) {
+          keepAnimating = true;
+        }
+        if (this.updateAllVehicleDoors(passengerStepDelta)) {
           keepAnimating = true;
         }
       }
@@ -14129,10 +15655,16 @@ export class StreetSimulatorScene {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
+    if (this.fpsTimerId) {
+      clearTimeout(this.fpsTimerId);
+      this.fpsTimerId = 0;
+    }
     this.unbindEvents();
     this.controls.dispose();
     this.parkedCarTimers.clear();
     this.spawnedLotPedestrians = [];
+    this.busStopWaitingRiders.clear();
+    this.busStopRefillTimers.clear();
 
     disposeObject3DResources(this.scene);
 
