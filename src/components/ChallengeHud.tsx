@@ -5,6 +5,7 @@ import {
   ChevronUp,
   CircleDashed,
   Moon,
+  RotateCcw,
   Sun,
   Trophy,
   XCircle,
@@ -16,6 +17,7 @@ interface ChallengeHudProps {
   tip?: string;
   evaluation: VictoryEvaluation;
   onBackToChallenges?: () => void;
+  onResetLevel?: () => void;
 }
 
 export function ChallengeHud({
@@ -23,8 +25,10 @@ export function ChallengeHud({
   tip,
   evaluation,
   onBackToChallenges,
+  onResetLevel,
 }: ChallengeHudProps) {
   const [expanded, setExpanded] = useState(true);
+  const [confirmingReset, setConfirmingReset] = useState(false);
 
   if (!evaluation.active) return null;
 
@@ -125,14 +129,52 @@ export function ChallengeHud({
             </p>
           )}
 
-          {onBackToChallenges && (
-            <button
-              type="button"
-              onClick={onBackToChallenges}
-              className="mt-2 w-full rounded bg-slate-800/90 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 transition-colors hover:bg-slate-700 hover:text-white cursor-pointer"
-            >
-              All Challenges
-            </button>
+          {(onResetLevel || onBackToChallenges) && (
+            <div className="mt-2 flex items-center gap-1.5">
+              {onResetLevel && confirmingReset ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmingReset(false);
+                      onResetLevel();
+                    }}
+                    className="flex-1 rounded bg-rose-500/25 px-2.5 py-1.5 text-[11px] font-semibold text-rose-200 ring-1 ring-inset ring-rose-500/60 transition-colors hover:bg-rose-500/35 cursor-pointer whitespace-nowrap"
+                  >
+                    Confirm Reset
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingReset(false)}
+                    className="flex-1 rounded bg-slate-800/90 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 transition-colors hover:bg-slate-700 hover:text-white cursor-pointer whitespace-nowrap"
+                  >
+                    Cancel
+                  </button>
+                </>
+              ) : (
+                <>
+                  {onResetLevel && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingReset(true)}
+                      className="inline-flex flex-1 items-center justify-center gap-1 rounded bg-slate-800/90 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 transition-colors hover:bg-rose-500/20 hover:text-rose-200 cursor-pointer whitespace-nowrap"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>Reset Level</span>
+                    </button>
+                  )}
+                  {onBackToChallenges && (
+                    <button
+                      type="button"
+                      onClick={onBackToChallenges}
+                      className="flex-1 rounded bg-slate-800/90 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 transition-colors hover:bg-slate-700 hover:text-white cursor-pointer whitespace-nowrap"
+                    >
+                      All Challenges
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
           )}
         </div>
       )}

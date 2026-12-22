@@ -2400,6 +2400,7 @@ export class StreetSimulatorScene {
   private pendingSidewalkClick: SelectedSidewalkInfo | null = null;
   private draggingTargetId: string | null = null;
   private draggingFixtureId: string | null = null;
+  private targetsLocked = false;
   private targetDragActivated = false;
   private targetDragStartClient = { x: 0, y: 0 };
   private pointerDownHitPickable = false;
@@ -5656,6 +5657,11 @@ export class StreetSimulatorScene {
         const targetId = String(hitObj.userData.selectTargetId);
         this.pointerDownHitPickable = true;
         this.callbacks.onSelectTarget(targetId);
+        if (this.targetsLocked) {
+          this.updateCursorProbe(true);
+          this.requestRender();
+          return;
+        }
         this.draggingTargetId = targetId;
         this.draggingPointerId = pointerId;
         this.targetDragActivated = false;
@@ -5806,11 +5812,14 @@ export class StreetSimulatorScene {
       if (hit) {
         const hitObj = hit.object;
         if (hitObj.userData.selectTargetId) {
-          event.stopImmediatePropagation();
-          this.controls.enabled = false;
           const targetId = String(hitObj.userData.selectTargetId);
           this.pointerDownHitPickable = true;
           this.callbacks.onSelectTarget(targetId);
+          if (this.targetsLocked) {
+            return;
+          }
+          event.stopImmediatePropagation();
+          this.controls.enabled = false;
           this.draggingTargetId = targetId;
           this.draggingPointerId = event.pointerId;
           this.targetDragActivated = false;
@@ -6005,6 +6014,7 @@ export class StreetSimulatorScene {
 
     if (
       this.draggingTargetId &&
+      !this.targetsLocked &&
       (this.draggingPointerId === null || event.pointerId === this.draggingPointerId)
     ) {
       if (!this.targetDragActivated) {
@@ -6395,6 +6405,15 @@ export class StreetSimulatorScene {
       this.requestRender();
     }
     return dataUrl;
+  }
+
+  public setTargetsLocked(locked: boolean): void {
+    this.targetsLocked = locked;
+    if (locked && this.draggingTargetId) {
+      this.draggingTargetId = null;
+      this.targetDragActivated = false;
+      this.controls.enabled = this.cameraControlMode === 'orbit';
+    }
   }
 
   public syncState(

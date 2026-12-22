@@ -50,6 +50,15 @@ export function markChallengeCompleted(challengeId: string): void {
   }
 }
 
+export function resetChallengeProgress(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(COMPLETED_STORAGE_KEY);
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
+
 function nightSettings(luxThreshold = 10): Partial<ViewportSettings> {
   return {
     ambientMode: 'night',

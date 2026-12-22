@@ -1,4 +1,4 @@
-import { ArrowRight, CheckCircle2, Home, List, Trophy, X } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Home, List, RotateCcw, Trophy, X } from 'lucide-react';
 import {
   LIGHT_SENSOR_HEAD_HEIGHT,
   LightFixture,
@@ -142,6 +142,7 @@ interface VictoryOverlayProps {
   onBackToChallenges?: () => void;
   onNextChallenge?: () => void;
   nextChallengeLabel?: string;
+  onResetLevel?: () => void;
 }
 
 export function VictoryOverlay({
@@ -152,6 +153,7 @@ export function VictoryOverlay({
   onBackToChallenges,
   onNextChallenge,
   nextChallengeLabel,
+  onResetLevel,
 }: VictoryOverlayProps) {
   const title = condition.title ?? 'Victory';
   const message =
@@ -230,6 +232,18 @@ export function VictoryOverlay({
             >
               Keep Editing
             </button>
+            {onResetLevel && (
+              <button
+                type="button"
+                onClick={onResetLevel}
+                title="Reset level"
+                aria-label="Reset level"
+                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-sm font-medium text-slate-200 ring-1 ring-inset ring-slate-700/80 transition-colors hover:bg-slate-800 hover:text-white cursor-pointer"
+              >
+                <RotateCcw className="h-4 w-4" />
+                <span>Reset</span>
+              </button>
+            )}
             {onBackToChallenges ? (
               <button
                 type="button"

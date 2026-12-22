@@ -441,8 +441,8 @@ export const EXTRA_CHALLENGE_MAPS: ChallengeMap[] = [
       ],
       targets: [
         ...makeStraightRoadRow('ch13-rd', -22, 0, [10, 9, 6, 9, 10], [2]),
-        { id: 'ch13-bs-n', kind: 'bus-stop', label: 'Westbound Stop', position: { x: -8.5, z: -8.15 }, rotationY: Math.PI },
-        { id: 'ch13-bs-s', kind: 'bus-stop', label: 'Eastbound Stop', position: { x: 8.5, z: 8.15 }, rotationY: 0 },
+        { id: 'ch13-bs-n', kind: 'bus-stop', label: 'Westbound Stop', position: { x: -12.5, z: -8.15 }, rotationY: 0 },
+        { id: 'ch13-bs-s', kind: 'bus-stop', label: 'Eastbound Stop', position: { x: 12.5, z: 8.15 }, rotationY: Math.PI },
         { id: 'ch13-b1', kind: 'building-apartments', label: 'North Flats', position: { x: 0, z: -15.5 }, rotationY: 0 },
         { id: 'ch13-b2', kind: 'building-rowhouse', label: 'South Rowhouse', position: { x: -9.5, z: 14.5 }, rotationY: Math.PI },
         { id: 'ch13-b3', kind: 'building-rowhouse', label: 'North Rowhouse E', position: { x: 11.5, z: -14.5 }, rotationY: 0 },
@@ -982,8 +982,8 @@ export const EXTRA_CHALLENGE_MAPS: ChallengeMap[] = [
       ],
       targets: [
         ...makeStraightRoadRow('ch23-rd', -22, 0, [10, 9, 6, 9, 10], [2], 2),
-        { id: 'ch23-bs-n', kind: 'bus-stop', label: 'North Hub Stop', position: { x: -10, z: -11.5 }, rotationY: Math.PI },
-        { id: 'ch23-bs-s', kind: 'bus-stop', label: 'South Hub Stop', position: { x: 10, z: 11.5 }, rotationY: 0 },
+        { id: 'ch23-bs-n', kind: 'bus-stop', label: 'North Hub Stop', position: { x: -12.5, z: -11.65 }, rotationY: 0 },
+        { id: 'ch23-bs-s', kind: 'bus-stop', label: 'South Hub Stop', position: { x: 12.5, z: 11.65 }, rotationY: Math.PI },
         { id: 'ch23-b1', kind: 'building-curtain-tower', label: 'Tower NW', position: { x: -11, z: -18.5 }, rotationY: 0 },
         { id: 'ch23-b2', kind: 'building-mixed-use', label: 'Tower NE', position: { x: 11, z: -18.5 }, rotationY: 0 },
         { id: 'ch23-b3', kind: 'building-mixed-use', label: 'Tower SW', position: { x: -11, z: 18.5 }, rotationY: Math.PI },

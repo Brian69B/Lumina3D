@@ -1113,8 +1113,8 @@ export const SCENE_PRESETS: ScenePreset[] = [
       { id: 'dc-rh1', kind: 'building-rowhouse', label: 'South Rowhouse W', position: { x: -11, z: 13.5 }, rotationY: Math.PI },
       { id: 'dc-ho1', kind: 'building-hotel', label: 'Avenue Hotel', position: { x: 1, z: 14.0 }, rotationY: Math.PI },
       { id: 'dc-rh2', kind: 'building-rowhouse', label: 'South Rowhouse E', position: { x: 13, z: 13.5 }, rotationY: Math.PI },
-      { id: 'dc-bs1', kind: 'bus-stop', label: 'Westbound Stop', position: { x: -2.0, z: -8.15 }, rotationY: Math.PI },
-      { id: 'dc-bs2', kind: 'bus-stop', label: 'Eastbound Stop', position: { x: 2.0, z: 8.15 }, rotationY: 0 },
+      { id: 'dc-bs1', kind: 'bus-stop', label: 'Westbound Stop', position: { x: -2.0, z: -8.15 }, rotationY: 0 },
+      { id: 'dc-bs2', kind: 'bus-stop', label: 'Eastbound Stop', position: { x: 2.0, z: 8.15 }, rotationY: Math.PI },
       { id: 'dc-t1', kind: 'tree', label: 'Avenue Tree W', position: { x: -22, z: -10.5 }, rotationY: 0.4 },
       { id: 'dc-t2', kind: 'tree', label: 'Avenue Tree E', position: { x: 22, z: 10.5 }, rotationY: 1.9 },
       // Animated vehicles & pedestrians

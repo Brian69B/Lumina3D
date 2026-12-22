@@ -192,6 +192,7 @@ function SimulatorApp({
   onOpenMenu,
   onOpenChallenges,
   onSelectChallenge,
+  onResetLevel,
   onRenderFpsChange,
 }: {
   initialPresetId?: string;
@@ -200,6 +201,7 @@ function SimulatorApp({
   onOpenMenu: () => void;
   onOpenChallenges?: () => void;
   onSelectChallenge?: (challenge: ChallengeMap) => void;
+  onResetLevel?: () => void;
   onRenderFpsChange?: (fps: number | null) => void;
 }) {
   const startData = useRef(clonePresetData(initialPresetId ?? INITIAL_PRESET.id)).current;
@@ -211,6 +213,7 @@ function SimulatorApp({
     (initialSceneData?.fixtures ?? startData.fixtures).map((f) => ({
       ...f,
       position: { ...f.position },
+      sectorAngles: f.sectorAngles ? { ...f.sectorAngles } : undefined,
     })),
   );
   const [targets, setTargets] = useState<StreetTarget[]>(() =>
@@ -246,6 +249,9 @@ function SimulatorApp({
   const [devMode, setDevMode] = useState<boolean>(() => isLuminaDevEnabled());
   const disabledUiRef = useRef<UiElementId[] | undefined>(disabledUi);
   disabledUiRef.current = disabledUi;
+  const targetsLocked = Boolean(activeChallenge);
+  const targetsLockedRef = useRef<boolean>(targetsLocked);
+  targetsLockedRef.current = targetsLocked;
   const [victoryCondition, setVictoryCondition] = useState<VictoryCondition | undefined>(
     () => initialSceneData?.victoryCondition,
   );
@@ -385,6 +391,7 @@ function SimulatorApp({
 
   const handleMoveTarget = useCallback(
     (id: string, pos: { x: number; z: number; rotationY?: number }) => {
+      if (targetsLockedRef.current) return;
       const nextPos = { x: pos.x, z: pos.z };
       setTargets((prev) => {
         const nextTargets = prev.map((t) =>
@@ -590,6 +597,7 @@ function SimulatorApp({
 
   const handleAdjustTargetDimension = useCallback(
     (id: string, axis: 'width' | 'length' | 'height', deltaM: number) => {
+      if (targetsLockedRef.current) return;
       setTargets((prev) =>
         prev.map((t) => {
           if (t.id !== id) return t;
@@ -608,6 +616,7 @@ function SimulatorApp({
   );
 
   const handleRotateTarget = useCallback((id: string, deltaRad = Math.PI / 4) => {
+    if (targetsLockedRef.current) return;
     setTargets((prev) =>
       prev.map((t) =>
         t.id === id ? { ...t, rotationY: t.rotationY + deltaRad } : t,
@@ -616,6 +625,7 @@ function SimulatorApp({
   }, []);
 
   const handleToggleVehicleDoors = useCallback((id: string) => {
+    if (targetsLockedRef.current) return;
     setTargets((prev) =>
       prev.map((t) => {
         if (
@@ -633,6 +643,7 @@ function SimulatorApp({
   }, []);
 
   const handleToggleTargetMotion = useCallback((id: string) => {
+    if (targetsLockedRef.current) return;
     const livePose = sceneRef.current?.getLiveTargetPose(id);
     setTargets((prev) =>
       prev.map((t) => {
@@ -669,6 +680,7 @@ function SimulatorApp({
   }, []);
 
   const handleToggleTargetHidden = useCallback((id: string) => {
+    if (targetsLockedRef.current) return;
     setTargets((prev) =>
       prev.map((t) =>
         t.id === id ? { ...t, hidden: !t.hidden } : t,
@@ -677,6 +689,7 @@ function SimulatorApp({
   }, []);
 
   const handleRenameTarget = useCallback((id: string, nextLabel: string) => {
+    if (targetsLockedRef.current) return;
     const trimmed = nextLabel.trim().slice(0, 80);
     if (!trimmed) return;
     setTargets((prev) =>
@@ -686,6 +699,7 @@ function SimulatorApp({
 
   const handleRemoveTarget = useCallback(
     (id: string) => {
+      if (targetsLockedRef.current) return;
       refundPlacedItem(id);
       setTargets((prev) => prev.filter((t) => t.id !== id));
       if (selectedTargetId === id) setSelectedTargetId(null);
@@ -695,6 +709,7 @@ function SimulatorApp({
   );
 
   const handleRemoveSelectedSidewalk = useCallback((info: SelectedSidewalkInfo) => {
+    if (targetsLockedRef.current) return;
     setTargets((prev) =>
       prev.map((t) => {
         if (t.id !== info.targetId) return t;
@@ -707,6 +722,7 @@ function SimulatorApp({
   }, []);
 
   const handleToggleRoadSidewalks = useCallback((id: string) => {
+    if (targetsLockedRef.current) return;
     setTargets((prev) =>
       prev.map((t) => {
         if (t.id !== id) return t;
@@ -723,6 +739,7 @@ function SimulatorApp({
   }, []);
 
   const handleSetRoadLanes = useCallback((id: string, nextLanes: number) => {
+    if (targetsLockedRef.current) return;
     const clamped = normalizeRoadLanesPerDirection(nextLanes);
     setTargets((prev) =>
       prev.map((t) => {
@@ -739,6 +756,7 @@ function SimulatorApp({
   }, []);
 
   const handleRemoveAllSidewalks = useCallback(() => {
+    if (targetsLockedRef.current) return;
     setTargets((prev) => {
       const next: StreetTarget[] = [];
       for (const t of prev) {
@@ -917,6 +935,11 @@ function SimulatorApp({
   useEffect(() => {
     sceneRef.current?.setBuilderState(builderTool, builderRotationY);
   }, [builderTool, builderRotationY]);
+
+  // Lock scene targets during challenge maps -> Three.js scene
+  useEffect(() => {
+    sceneRef.current?.setTargetsLocked(targetsLocked);
+  }, [targetsLocked]);
 
   // Sync Controls config -> Three.js scene & localStorage
   useEffect(() => {
@@ -1243,6 +1266,7 @@ function SimulatorApp({
   }, [consumeBuilderItem]);
 
   const handleClearTargets = useCallback(() => {
+    if (targetsLockedRef.current) return;
     const cur = builderLimitsRef.current;
     if (cur) {
       const nextLimits: BuilderLimits = { ...cur };
@@ -1531,7 +1555,7 @@ function SimulatorApp({
           (selectedTarget || selectedSidewalk || canvasSelectedFixture) && (
           <div className="pointer-events-auto absolute top-3 left-1/2 z-20 flex max-w-[calc(100vw-24px)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-xl border border-white/10 bg-[#0b0e17]/92 px-3 py-2 text-xs shadow-2xl">
             <div className="flex items-center gap-1.5 min-w-0">
-              {(selectedTarget || canvasSelectedFixture) && inspectorRenaming && !isUiDisabled(disabledUi, 'inspectorRename') ? (
+              {(selectedTarget || canvasSelectedFixture) && inspectorRenaming && !(targetsLocked && (selectedTarget || selectedSidewalk)) && !isUiDisabled(disabledUi, 'inspectorRename') ? (
                 <input
                   type="text"
                   autoFocus
@@ -1568,7 +1592,7 @@ function SimulatorApp({
                   aria-label="Object name"
                   className="h-7 w-40 rounded-md border border-cyan-500/60 bg-slate-950/90 px-2 text-xs font-semibold text-white focus:border-cyan-400 focus:outline-none"
                 />
-              ) : (selectedTarget || canvasSelectedFixture) && !isUiDisabled(disabledUi, 'inspectorRename') ? (
+              ) : (selectedTarget || canvasSelectedFixture) && !(targetsLocked && (selectedTarget || selectedSidewalk)) && !isUiDisabled(disabledUi, 'inspectorRename') ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -1617,7 +1641,7 @@ function SimulatorApp({
               </span>
             </div>
 
-            {!isUiDisabled(disabledUi, 'inspectorDimensions') && selectedTarget && isBuildingKind(selectedTarget.kind) && (() => {
+            {!targetsLocked && !isUiDisabled(disabledUi, 'inspectorDimensions') && selectedTarget && isBuildingKind(selectedTarget.kind) && (() => {
               const bDims = BUILDING_DEFAULT_DIMENSIONS[selectedTarget.kind] ?? {
                 width: 5,
                 length: 5,
@@ -1664,7 +1688,7 @@ function SimulatorApp({
               );
             })()}
 
-            {!isUiDisabled(disabledUi, 'inspectorLanes') &&
+            {!targetsLocked && !isUiDisabled(disabledUi, 'inspectorLanes') &&
               selectedTarget &&
               isMultiLaneRoadKind(selectedTarget.kind) && (() => {
                 const lanes = normalizeRoadLanesPerDirection(selectedTarget.lanesPerDirection);
@@ -1702,7 +1726,7 @@ function SimulatorApp({
                 );
               })()}
 
-            {selectedTarget && getRoadSidewalkPartKeys(selectedTarget.kind).length > 0 && (
+            {!targetsLocked && selectedTarget && getRoadSidewalkPartKeys(selectedTarget.kind).length > 0 && (
               <div className="flex items-center border-l border-slate-800/80 pl-2">
                 <button
                   type="button"
@@ -1717,7 +1741,7 @@ function SimulatorApp({
               </div>
             )}
 
-            {selectedTarget && selectedTarget.kind === 'light-sensor' && (
+            {!targetsLocked && selectedTarget && selectedTarget.kind === 'light-sensor' && (
               <div className="flex items-center border-l border-slate-800/80 pl-2">
                 <button
                   type="button"
@@ -1744,7 +1768,7 @@ function SimulatorApp({
               </div>
             )}
 
-            {selectedTarget && isMovableKind(selectedTarget.kind) && (
+            {!targetsLocked && selectedTarget && isMovableKind(selectedTarget.kind) && (
               <div className="flex items-center border-l border-slate-800/80 pl-2">
                 <button
                   type="button"
@@ -1770,7 +1794,7 @@ function SimulatorApp({
               </div>
             )}
 
-            {selectedTarget &&
+            {!targetsLocked && selectedTarget &&
               (selectedTarget.kind === 'sedan' ||
                 selectedTarget.kind === 'van' ||
                 selectedTarget.kind === 'truck' ||
@@ -1797,7 +1821,12 @@ function SimulatorApp({
               )}
 
             <div className="flex items-center gap-1.5 border-l border-slate-800/80 pl-2">
-              {!selectedSidewalk && !isUiDisabled(disabledUi, 'inspectorRotate') && (
+              {targetsLocked && (selectedTarget || selectedSidewalk) && (
+                <span className="px-1 text-[11px] font-medium text-slate-400 whitespace-nowrap">
+                  Locked
+                </span>
+              )}
+              {!selectedSidewalk && !(targetsLocked && selectedTarget) && !isUiDisabled(disabledUi, 'inspectorRotate') && (
                 <>
                   <button
                     type="button"
@@ -1819,7 +1848,7 @@ function SimulatorApp({
                   </button>
                 </>
               )}
-              {!isUiDisabled(disabledUi, 'inspectorDelete') && (
+              {!(targetsLocked && (selectedTarget || selectedSidewalk)) && !isUiDisabled(disabledUi, 'inspectorDelete') && (
               <button
                 type="button"
                 onClick={handleDeleteSelected}
@@ -1914,6 +1943,7 @@ function SimulatorApp({
           onImportSceneFile={handleImportSceneFile}
           disabledUi={disabledUi}
           devMode={devMode}
+          targetsLocked={targetsLocked}
         />
       )}
 
@@ -1923,6 +1953,7 @@ function SimulatorApp({
           tip={activeChallenge?.tip}
           evaluation={victoryEvaluation}
           onBackToChallenges={activeChallenge ? onOpenChallenges : undefined}
+          onResetLevel={onResetLevel}
         />
       )}
 
@@ -1944,6 +1975,7 @@ function SimulatorApp({
           nextChallengeLabel={
             nextChallenge ? `Next: ${nextChallenge.title}` : undefined
           }
+          onResetLevel={onResetLevel}
         />
       )}
     </div>
@@ -2015,6 +2047,12 @@ export default function App() {
     [navigate],
   );
 
+  const handleResetLoadedScene = useCallback(() => {
+    setLoadedScene((prev) =>
+      prev ? { ...prev, key: Math.max(Date.now(), prev.key + 1) } : prev,
+    );
+  }, []);
+
   const [renderFps, setRenderFps] = useState<number | null>(null);
 
   const overlayTopClass =
@@ -2042,6 +2080,7 @@ export default function App() {
             navigate('/challenges');
           }}
           onSelectChallenge={handleLaunchChallenge}
+          onResetLevel={loadedScene ? handleResetLoadedScene : undefined}
         />
       ) : route.page === 'load' ? (
         <LoadGamePage

@@ -7,6 +7,7 @@ import {
   Moon,
   Play,
   Rotate3D,
+  RotateCcw,
   Sun,
   Trophy,
 } from 'lucide-react';
@@ -15,6 +16,7 @@ import {
   ChallengeDifficulty,
   ChallengeMap,
   getCompletedChallengeIds,
+  resetChallengeProgress,
 } from '../data/challenges';
 import { StreetPanoramaCanvas } from './StreetPanoramaCanvas';
 
@@ -47,10 +49,18 @@ export function ChallengesPage({
   );
   const [difficultyFilter, setDifficultyFilter] = useState<'All' | ChallengeDifficulty>('All');
   const [hideCleared, setHideCleared] = useState(false);
+  const [confirmingReset, setConfirmingReset] = useState(false);
 
   useEffect(() => {
     setCompletedIds(getCompletedChallengeIds());
   }, []);
+
+  const handleResetProgress = () => {
+    resetChallengeProgress();
+    setCompletedIds(new Set());
+    setHideCleared(false);
+    setConfirmingReset(false);
+  };
 
   const completedCount = CHALLENGE_MAPS.filter((c) => completedIds.has(c.id)).length;
   const visibleChallenges = CHALLENGE_MAPS.filter((c) => {
@@ -150,19 +160,50 @@ export function ChallengesPage({
               })}
             </div>
 
-            {completedCount > 0 && (
-              <button
-                type="button"
-                onClick={() => setHideCleared((prev) => !prev)}
-                className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                  hideCleared
-                    ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-200'
-                    : 'border-slate-700/80 bg-[#0b0e17]/80 text-slate-300 hover:border-slate-500 hover:text-white'
-                }`}
-              >
-                {hideCleared ? 'Showing Unfinished' : 'Hide Cleared'}
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {completedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setHideCleared((prev) => !prev)}
+                  className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    hideCleared
+                      ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-200'
+                      : 'border-slate-700/80 bg-[#0b0e17]/80 text-slate-300 hover:border-slate-500 hover:text-white'
+                  }`}
+                >
+                  {hideCleared ? 'Showing Unfinished' : 'Hide Cleared'}
+                </button>
+              )}
+
+              {confirmingReset ? (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleResetProgress}
+                    className="rounded-md border border-rose-500/70 bg-rose-500/20 px-3 py-1.5 text-xs font-semibold text-rose-200 transition-colors hover:bg-rose-500/30 cursor-pointer whitespace-nowrap"
+                  >
+                    Confirm Reset
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingReset(false)}
+                    className="rounded-md border border-slate-700/80 bg-[#0b0e17]/80 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:border-slate-500 hover:text-white cursor-pointer whitespace-nowrap"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={completedCount === 0}
+                  onClick={() => setConfirmingReset(true)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-700/80 bg-[#0b0e17]/80 px-3 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:border-rose-500/55 hover:bg-rose-500/10 hover:text-rose-200 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-slate-700/80 disabled:hover:bg-[#0b0e17]/80 disabled:hover:text-slate-300 cursor-pointer whitespace-nowrap"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Reset Progress</span>
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">

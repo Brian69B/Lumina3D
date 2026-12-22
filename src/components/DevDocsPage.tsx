@@ -234,12 +234,25 @@ function FieldRow({
 
 export function DevDocsPage({ onBackToMenu, onLaunchGame }: DevDocsPageProps) {
   const [copied, setCopied] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
 
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(EXAMPLE_MAP_JSON);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard API may be blocked in restricted iframes
+    }
+  };
+
+  const handleCopyCommand = async (cmd: string) => {
+    try {
+      await navigator.clipboard.writeText(cmd);
+      setCopiedCmd(cmd);
+      window.setTimeout(() => {
+        setCopiedCmd((cur) => (cur === cmd ? null : cur));
+      }, 1800);
     } catch {
       // Clipboard API may be blocked in restricted iframes
     }
@@ -290,6 +303,69 @@ export function DevDocsPage({ onBackToMenu, onLaunchGame }: DevDocsPageProps) {
             Load any map from the main menu with <strong className="text-white">Load Game</strong> or inside
             the simulator under <strong className="text-white">Presets → Import (.json)</strong>.
           </p>
+        </section>
+
+        {/* Enable Developer Mode */}
+        <section className="space-y-4 rounded-xl border border-slate-800 bg-[#0b0e17] p-5 sm:p-6">
+          <div className="space-y-1.5">
+            <h2 className="text-lg font-semibold text-white">Enable Developer Mode</h2>
+            <p className="text-sm leading-relaxed text-slate-300">
+              Developer mode unlocks the <strong className="text-white">Light Sensor</strong> tool
+              in the Builder and enables the on-screen developer overlay. The setting is saved in
+              your browser&apos;s <span className="font-mono-tabular text-amber-300">localStorage</span>{' '}
+              under <span className="font-mono-tabular text-amber-300">luminastreet-dev-mode</span>.
+            </p>
+          </div>
+
+          <ol className="space-y-2 text-xs leading-relaxed text-slate-300 list-decimal pl-5 sm:text-sm">
+            <li>
+              Open your browser&apos;s DevTools Console (<span className="font-mono-tabular text-slate-100">F12</span>,{' '}
+              <span className="font-mono-tabular text-slate-100">Ctrl+Shift+J</span> on Windows/Linux, or{' '}
+              <span className="font-mono-tabular text-slate-100">Cmd+Option+J</span> on Mac).
+            </li>
+            <li>Paste and run the enable command below, then return to the simulator.</li>
+          </ol>
+
+          <div className="space-y-2.5">
+            {[
+              {
+                cmd: 'window.Lumina.enableDev()',
+                label: 'Enable developer mode',
+              },
+              {
+                cmd: 'window.Lumina.disableDev()',
+                label: 'Disable developer mode',
+              },
+              {
+                cmd: 'window.Lumina.devEnabled',
+                label: 'Check current state (returns true / false)',
+              },
+            ].map(({ cmd, label }) => (
+              <div
+                key={cmd}
+                className="flex flex-col gap-2 rounded-lg border border-slate-800/90 bg-[#07090E] px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <code className="block font-mono-tabular text-xs font-medium text-amber-300 break-all">
+                    {cmd}
+                  </code>
+                  <span className="block text-[11px] text-slate-400">{label}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleCopyCommand(cmd)}
+                  className="flex min-h-[32px] w-fit items-center gap-1.5 rounded-md bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-100 transition-colors hover:bg-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {copiedCmd === cmd ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  <span>{copiedCmd === cmd ? 'Copied' : 'Copy'}</span>
+                </button>
+              </div>
+            ))}
+          </div>
         </section>
 
         {/* Example JSON */}

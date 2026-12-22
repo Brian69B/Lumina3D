@@ -141,6 +141,7 @@ interface ControlDockProps {
   onImportSceneFile: (file: File) => void;
   disabledUi?: UiElementId[];
   devMode?: boolean;
+  targetsLocked?: boolean;
 }
 
 const ANGLE_QUICK_STOPS = [
@@ -692,6 +693,7 @@ export const ControlDock = memo(function ControlDock({
   onImportSceneFile,
   disabledUi,
   devMode = false,
+  targetsLocked = false,
 }: ControlDockProps) {
   const [activeTab, setActiveTab] = useState<DockTab>('lighting');
   const [builderFilter, setBuilderFilter] = useState<'All' | BuilderCategory>('All');
@@ -1793,7 +1795,7 @@ export const ControlDock = memo(function ControlDock({
                       </span>
                     </button>
                     )}
-                    {!hideBuilderSidewalksButton && (
+                    {!targetsLocked && !hideBuilderSidewalksButton && (
                     <button
                       type="button"
                       disabled={!hasRemovableSidewalk}
@@ -1805,7 +1807,7 @@ export const ControlDock = memo(function ControlDock({
                       <span>No Sidewalks</span>
                     </button>
                     )}
-                    {!hideBuilderClearButton && (
+                    {!targetsLocked && !hideBuilderClearButton && (
                     <button
                       type="button"
                       disabled={targets.length === 0}
@@ -1951,6 +1953,7 @@ export const ControlDock = memo(function ControlDock({
                                   </button>
                                 )}
 
+                                {!targetsLocked && (
                                 <div className="flex items-center gap-1 shrink-0">
                                   <button
                                     type="button"
@@ -2034,6 +2037,7 @@ export const ControlDock = memo(function ControlDock({
                                     <Trash2 className="h-3.5 w-3.5" />
                                   </button>
                                 </div>
+                                )}
                               </div>
                             );
                           })}
@@ -2395,6 +2399,7 @@ export const ControlDock = memo(function ControlDock({
                             </button>
                           )}
 
+                          {!targetsLocked && (
                           <div className="flex items-center gap-1 shrink-0">
                             <button
                               type="button"
@@ -2472,6 +2477,7 @@ export const ControlDock = memo(function ControlDock({
                               <Trash2 className="h-4 w-4" />
                             </button>
                           </div>
+                          )}
                         </div>
                       );
                     })}
