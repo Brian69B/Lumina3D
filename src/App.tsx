@@ -5,6 +5,7 @@
 
 import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bike,
   DoorOpen,
   Eye,
   EyeOff,
@@ -90,6 +91,7 @@ import {
   generatePedestrianCrossingPath,
   SCENE_PRESETS,
 } from './utils/photometrics';
+import { autoJoinRoads, isLinearPathKind } from './utils/roadJunctions';
 import {
   exportPhotometricCsvFile,
   exportSceneAsJsonFile,
@@ -150,6 +152,7 @@ const TARGET_LABELS: Record<TargetKind, string> = {
   'road-culdesac': 'Mini Roundabout',
   'road-deadend': 'Cul-de-Sac End',
   'path-sidewalk': 'Concrete Path',
+  'path-raised-sidewalk': 'Sidewalk',
   'path-bike': 'Bike Lane',
   'path-cobble': 'Cobble Plaza',
   'path-gravel': 'Park Trail',
@@ -337,6 +340,7 @@ function SimulatorApp({
           ...parsed,
           moveSpeed: clamp(rawSpeed, MIN_MOVE_SPEED, MAX_MOVE_SPEED),
           maxFps: sanitizedMaxFps,
+          betterRoadBuilder: Boolean(parsed.betterRoadBuilder),
           keybinds: {
             ...DEFAULT_INPUT_CONTROLS.keybinds,
             ...(parsed.keybinds ?? {}),
@@ -417,7 +421,11 @@ function SimulatorApp({
               : t,
           );
         }
-        if (moved.kind === 'road-crosswalk' || moved.kind === 'path-sidewalk') {
+        if (
+          moved.kind === 'road-crosswalk' ||
+          moved.kind === 'path-sidewalk' ||
+          moved.kind === 'path-raised-sidewalk'
+        ) {
           return nextTargets.map((t) => {
             if (t.kind !== 'pedestrian' || t.motion !== 'walk') return t;
             const crossingPath = generatePedestrianCrossingPath(
@@ -501,6 +509,7 @@ function SimulatorApp({
       tool: Exclude<BuilderTool, null>,
       pos: { x: number; z: number },
       rotationY: number,
+      extraLength?: number,
     ) => {
       if (tool === 'light') {
         const newLightId = `fix-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
@@ -570,15 +579,34 @@ function SimulatorApp({
           position: newPos,
           rotationY,
           width: bDims?.width,
-          length: bDims?.length,
+          length: extraLength ?? bDims?.length,
           height: BUILDING_DEFAULT_HEIGHTS[tool],
           motion,
           routeId: crossingPath ? 'Crossing' : undefined,
           crossingPath: crossingPath ?? undefined,
           color,
         };
-        const updated = [...prev, newTarget];
-        if (tool === 'road-crosswalk' || tool === 'path-sidewalk') {
+        const updated =
+          tool === 'road-2lane' || isLinearPathKind(tool)
+            ? (() => {
+                const stamp = Date.now();
+                const joined = autoJoinRoads(
+                  prev,
+                  newTarget,
+                  (suffix) => `tgt-${stamp}-${suffix}-${Math.floor(Math.random() * 1000)}`,
+                );
+                if (joined.formedJunction) {
+                  const pid = joined.primaryId;
+                  queueMicrotask(() => setSelectedTargetId(pid));
+                }
+                return joined.targets;
+              })()
+            : [...prev, newTarget];
+        if (
+          tool === 'road-crosswalk' ||
+          tool === 'path-sidewalk' ||
+          tool === 'path-raised-sidewalk'
+        ) {
           return updated.map((t) => {
             if (t.kind !== 'pedestrian' || t.motion !== 'walk') return t;
             const cp = generatePedestrianCrossingPath(t.position, updated);
@@ -755,12 +783,26 @@ function SimulatorApp({
     );
   }, []);
 
+  const handleToggleRoadBikeLane = useCallback((id: string) => {
+    if (targetsLockedRef.current) return;
+    setTargets((prev) =>
+      prev.map((t) => {
+        if (t.id !== id || !isMultiLaneRoadKind(t.kind)) return t;
+        if (t.hasBikeLane) {
+          const { hasBikeLane: _omit, ...rest } = t;
+          return rest;
+        }
+        return { ...t, hasBikeLane: true };
+      }),
+    );
+  }, []);
+
   const handleRemoveAllSidewalks = useCallback(() => {
     if (targetsLockedRef.current) return;
     setTargets((prev) => {
       const next: StreetTarget[] = [];
       for (const t of prev) {
-        if (t.kind === 'path-sidewalk') {
+        if (t.kind === 'path-sidewalk' || t.kind === 'path-raised-sidewalk') {
           if (selectedTargetId === t.id) setSelectedTargetId(null);
           continue;
         }
@@ -899,8 +941,8 @@ function SimulatorApp({
       onSelectSidewalk: (info) => callbacksRef.current.onSelectSidewalk(info),
       onMoveTarget: (id, pos) => callbacksRef.current.onMoveTarget(id, pos),
       onMoveFixture: (id, pos) => callbacksRef.current.onMoveFixture(id, pos),
-      onPlaceBuilderItem: (tool, pos, rot) =>
-        callbacksRef.current.onPlaceBuilderItem(tool, pos, rot),
+      onPlaceBuilderItem: (tool, pos, rot, len) =>
+        callbacksRef.current.onPlaceBuilderItem(tool, pos, rot, len),
       onRotateBuilderTool: () => callbacksRef.current.onRotateBuilderTool(),
       onCancelBuilderTool: () => callbacksRef.current.onCancelBuilderTool(),
       onRotateSelected: (deltaRad) => callbacksRef.current.onRotateSelected(deltaRad),
@@ -1721,6 +1763,20 @@ function SimulatorApp({
                       title="Increase lanes per direction"
                     >
                       +
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={Boolean(selectedTarget.hasBikeLane)}
+                      onClick={() => handleToggleRoadBikeLane(selectedTarget.id)}
+                      className={`ml-1 flex h-8 items-center gap-1 rounded-md px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        selectedTarget.hasBikeLane
+                          ? 'bg-emerald-500/20 text-emerald-200 ring-1 ring-inset ring-emerald-400/50 hover:bg-emerald-500/30'
+                          : 'bg-slate-900/90 text-slate-300 hover:bg-slate-800 hover:text-white'
+                      }`}
+                      title="Toggle dedicated green bike lanes that bikes prioritize over normal roads"
+                    >
+                      <Bike className="h-3.5 w-3.5" />
+                      <span>Bike Lane</span>
                     </button>
                   </div>
                 );

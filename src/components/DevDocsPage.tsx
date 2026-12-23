@@ -123,6 +123,7 @@ const GROUPED_UI_IDS: ReadonlyArray<{ title: string; ids: string[] }> = [
         'tabBuilder',
         'tabScene',
         'tabPresets',
+        'tabSettings',
         'tabControls',
       ].includes(id),
     ),

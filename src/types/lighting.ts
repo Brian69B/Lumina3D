@@ -74,6 +74,7 @@ export type TargetKind =
   | 'road-culdesac'
   | 'road-deadend'
   | 'path-sidewalk'
+  | 'path-raised-sidewalk'
   | 'path-bike'
   | 'path-cobble'
   | 'path-gravel'
@@ -140,6 +141,7 @@ export const VALID_BUILDER_TOOLS: ReadonlySet<string> = new Set<BuilderItemId>([
   'road-culdesac',
   'road-deadend',
   'path-sidewalk',
+  'path-raised-sidewalk',
   'path-bike',
   'path-cobble',
   'path-gravel',
@@ -186,6 +188,7 @@ export type UiElementId =
   | 'tabBuilder'
   | 'tabScene'
   | 'tabPresets'
+  | 'tabSettings'
   | 'tabControls'
   | 'fixtureSwitcher'
   | 'geometryPanel'
@@ -232,6 +235,7 @@ export const VALID_UI_ELEMENTS: ReadonlySet<string> = new Set<UiElementId>([
   'tabBuilder',
   'tabScene',
   'tabPresets',
+  'tabSettings',
   'tabControls',
   'fixtureSwitcher',
   'geometryPanel',
@@ -428,8 +432,10 @@ export interface StreetTarget {
   rotationY: number; // Radians
   width?: number; // Custom width (X) in meters for building targets
   height?: number; // Custom height (Y) in meters for building targets
-  length?: number; // Custom depth (Z) for buildings or segment length (X) for modular roads
+  length?: number; // Custom depth (Z) for buildings or segment length (X) for modular roads/paths
+  junctionType?: 'cross' | 'tee' | 'corner'; // Square junction variant for modular paths/sidewalks
   lanesPerDirection?: number; // Straight road lanes per direction (1=2 lanes, 2=4 lanes, 3=6 lanes, 4=8 lanes)
+  hasBikeLane?: boolean; // Dedicated curb-side green bike lanes on both sides of straight/crosswalk roads
   hiddenSidewalks?: string[]; // Removed attached sidewalk part keys for road targets
   hidden?: boolean; // Per-object visibility toggle (e.g. light sensors)
   motion?: 'walk' | 'drive';
@@ -605,6 +611,7 @@ export interface InputControlsConfig {
   rotateSensitivity: number;
   zoomSensitivity: number;
   maxFps: number;
+  betterRoadBuilder: boolean;
   keybinds: Record<KeybindAction, string>;
 }
 
@@ -625,6 +632,7 @@ export const DEFAULT_INPUT_CONTROLS: InputControlsConfig = {
   rotateSensitivity: 1.0,
   zoomSensitivity: 1.0,
   maxFps: 0,
+  betterRoadBuilder: false,
   keybinds: {
     moveForward: 'KeyW',
     moveBackward: 'KeyS',

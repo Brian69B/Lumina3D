@@ -541,6 +541,7 @@ export function parseImportedSceneJson(rawText: string): {
       Math.round(t.lanesPerDirection) > 1
         ? { lanesPerDirection: clamp(Math.round(t.lanesPerDirection), 1, 4) }
         : {}),
+      ...(t.hasBikeLane === true ? { hasBikeLane: true } : {}),
       ...(Array.isArray(t.hiddenSidewalks)
         ? {
             hiddenSidewalks: t.hiddenSidewalks.filter(

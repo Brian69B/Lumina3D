@@ -297,12 +297,12 @@ export function getRoadPathTexture(
   kind: RoadPathTextureKind,
   maxAnisotropy: number,
   lanesPerDirection = 1,
+  hasBikeLane = false,
 ): THREE.CanvasTexture {
-  const lanes =
-    kind === 'road-2lane' || kind === 'road-crosswalk'
-      ? normalizeRoadLanesPerDirection(lanesPerDirection)
-      : 1;
-  const cacheKey = lanes > 1 ? `${kind}:l${lanes}` : kind;
+  const isStraight = kind === 'road-2lane' || kind === 'road-crosswalk';
+  const lanes = isStraight ? normalizeRoadLanesPerDirection(lanesPerDirection) : 1;
+  const bike = isStraight && Boolean(hasBikeLane);
+  const cacheKey = `${kind}${lanes > 1 ? `:l${lanes}` : ''}${bike ? ':bike' : ''}`;
   const existing = roadPathTextureCache.get(cacheKey);
   if (existing) return existing;
 
@@ -325,26 +325,68 @@ export function getRoadPathTexture(
     const specks = Math.round(9000 * (roadWidth / 9.0));
     paintAsphaltBase(ctx, w, h, specks);
 
+    const bikeOuterPad = bike ? Math.round(0.14 * pxPerM) : 0;
+    const bikeLanePx = bike ? Math.round(1.25 * pxPerM) : 0;
+    const innerEdgeY = bike ? bikeOuterPad + bikeLanePx : 0;
+
+    if (bike) {
+      // Rich green cycle-track shoulders along both curbs
+      ctx.fillStyle = 'rgba(23, 66, 52, 0.96)';
+      ctx.fillRect(0, bikeOuterPad, w, bikeLanePx);
+      ctx.fillRect(0, h - bikeOuterPad - bikeLanePx, w, bikeLanePx);
+
+      // Subtle painted white directional chevrons (RHT: top lane heads left, bottom lane heads right)
+      ctx.strokeStyle = 'rgba(241, 245, 249, 0.85)';
+      ctx.lineWidth = Math.max(3, Math.round(0.08 * pxPerM));
+      const drawBikeArrow = (cx: number, cy: number, dir: 1 | -1) => {
+        const aw = Math.max(12, Math.round(0.45 * pxPerM));
+        const ah = Math.max(8, Math.round(0.26 * pxPerM));
+        ctx.beginPath();
+        ctx.moveTo(cx - dir * aw, cy);
+        ctx.lineTo(cx + dir * aw, cy);
+        ctx.moveTo(cx + dir * (aw - ah), cy - ah * 0.85);
+        ctx.lineTo(cx + dir * aw, cy);
+        ctx.lineTo(cx + dir * (aw - ah), cy + ah * 0.85);
+        ctx.stroke();
+      };
+      const topCenterY = bikeOuterPad + bikeLanePx * 0.5;
+      const botCenterY = h - bikeOuterPad - bikeLanePx * 0.5;
+      for (const cx of [128, 384]) {
+        drawBikeArrow(cx, topCenterY, -1);
+        drawBikeArrow(cx, botCenterY, 1);
+      }
+
+      // Crisp white lane boundary lines separating bike lane from motor traffic
+      const sepThick = Math.max(5, Math.round(0.12 * pxPerM));
+      ctx.fillStyle = 'rgba(241, 245, 249, 0.92)';
+      ctx.fillRect(0, innerEdgeY - Math.round(sepThick * 0.5), w, sepThick);
+      ctx.fillRect(0, h - innerEdgeY - Math.round(sepThick * 0.5), w, sepThick);
+    }
+
     if (lanes <= 1) {
-      // White edge lines
-      ctx.fillStyle = 'rgba(226, 232, 240, 0.85)';
-      ctx.fillRect(0, 18, w, 7);
-      ctx.fillRect(0, h - 25, w, 7);
+      if (!bike) {
+        // White edge lines
+        ctx.fillStyle = 'rgba(226, 232, 240, 0.85)';
+        ctx.fillRect(0, 18, w, 7);
+        ctx.fillRect(0, h - 25, w, 7);
+      }
       // Double dashed amber center line
-      ctx.fillStyle = 'rgba(245, 158, 11, 0.88)';
+      ctx.fillStyle = 'rgba(245, 158, 11, 1)';
       for (let x = 18; x < w; x += 96) {
         ctx.fillRect(x, h / 2 - 8, 56, 5);
         ctx.fillRect(x, h / 2 + 3, 56, 5);
       }
     } else {
-      const edgeOffset = Math.round(0.32 * pxPerM);
-      const edgeThick = Math.max(4, Math.round(0.14 * pxPerM));
-      ctx.fillStyle = 'rgba(226, 232, 240, 0.86)';
-      ctx.fillRect(0, edgeOffset, w, edgeThick);
-      ctx.fillRect(0, h - edgeOffset - edgeThick, w, edgeThick);
+      if (!bike) {
+        const edgeOffset = Math.round(0.32 * pxPerM);
+        const edgeThick = Math.max(4, Math.round(0.14 * pxPerM));
+        ctx.fillStyle = 'rgba(226, 232, 240, 0.86)';
+        ctx.fillRect(0, edgeOffset, w, edgeThick);
+        ctx.fillRect(0, h - edgeOffset - edgeThick, w, edgeThick);
+      }
 
       // Dashed white lane dividers between same-direction lanes
-      const halfSpanM = roadWidth * 0.5 - 0.39;
+      const halfSpanM = roadWidth * 0.5 - (bike ? 1.45 : 0.39);
       const laneSpanM = halfSpanM / lanes;
       const dashThick = Math.max(3, Math.round(0.12 * pxPerM));
       ctx.fillStyle = 'rgba(226, 232, 240, 0.78)';
@@ -361,7 +403,7 @@ export function getRoadPathTexture(
       // Double amber center divider separating opposing directions
       const centerThick = Math.max(3, Math.round(0.1 * pxPerM));
       const centerGap = Math.max(3, Math.round(0.12 * pxPerM));
-      ctx.fillStyle = 'rgba(245, 158, 11, 0.9)';
+      ctx.fillStyle = 'rgba(245, 158, 11, 1)';
       ctx.fillRect(0, Math.round(h * 0.5 - centerGap * 0.5 - centerThick), w, centerThick);
       ctx.fillRect(0, Math.round(h * 0.5 + centerGap * 0.5), w, centerThick);
     }
@@ -414,7 +456,7 @@ export function getRoadPathTexture(
     ctx.fillRect(w - 25, h - 25, 7, 25);
 
     // Double dashed amber through-centerline
-    ctx.fillStyle = 'rgba(245, 158, 11, 0.88)';
+    ctx.fillStyle = 'rgba(245, 158, 11, 1)';
     for (let x = 14; x < w; x += 86) {
       ctx.fillRect(x, h / 2 - 8, 44, 5);
       ctx.fillRect(x, h / 2 + 3, 44, 5);
@@ -432,10 +474,24 @@ export function getRoadPathTexture(
     const specks = Math.round(9000 * (roadWidth / 9.0));
     paintAsphaltBase(ctx, w, h, specks);
 
+    if (bike) {
+      const bikeOuterPad = Math.round(0.14 * pxPerM);
+      const bikeLanePx = Math.round(1.25 * pxPerM);
+      ctx.fillStyle = 'rgba(23, 66, 52, 0.94)';
+      ctx.fillRect(0, bikeOuterPad, w, bikeLanePx);
+      ctx.fillRect(0, h - bikeOuterPad - bikeLanePx, w, bikeLanePx);
+      const sepThick = Math.max(5, Math.round(0.12 * pxPerM));
+      ctx.fillStyle = 'rgba(241, 245, 249, 0.9)';
+      ctx.fillRect(0, bikeOuterPad + bikeLanePx - Math.round(sepThick * 0.5), w, sepThick);
+      ctx.fillRect(0, h - bikeOuterPad - bikeLanePx - Math.round(sepThick * 0.5), w, sepThick);
+    }
+
     if (lanes <= 1) {
-      ctx.fillStyle = 'rgba(226, 232, 240, 0.82)';
-      ctx.fillRect(0, 18, w, 7);
-      ctx.fillRect(0, h - 25, w, 7);
+      if (!bike) {
+        ctx.fillStyle = 'rgba(226, 232, 240, 0.82)';
+        ctx.fillRect(0, 18, w, 7);
+        ctx.fillRect(0, h - 25, w, 7);
+      }
       // Bold zebra crosswalk bars + stop bars
       ctx.fillStyle = 'rgba(241, 245, 249, 0.92)';
       ctx.fillRect(72, 34, 10, h - 68);
@@ -444,11 +500,13 @@ export function getRoadPathTexture(
         ctx.fillRect(118, y, w - 236, 20);
       }
     } else {
-      const edgeOffset = Math.round(0.32 * pxPerM);
-      const edgeThick = Math.max(4, Math.round(0.14 * pxPerM));
-      ctx.fillStyle = 'rgba(226, 232, 240, 0.84)';
-      ctx.fillRect(0, edgeOffset, w, edgeThick);
-      ctx.fillRect(0, h - edgeOffset - edgeThick, w, edgeThick);
+      if (!bike) {
+        const edgeOffset = Math.round(0.32 * pxPerM);
+        const edgeThick = Math.max(4, Math.round(0.14 * pxPerM));
+        ctx.fillStyle = 'rgba(226, 232, 240, 0.84)';
+        ctx.fillRect(0, edgeOffset, w, edgeThick);
+        ctx.fillRect(0, h - edgeOffset - edgeThick, w, edgeThick);
+      }
 
       const padY = Math.round(0.62 * pxPerM);
       ctx.fillStyle = 'rgba(241, 245, 249, 0.92)';
@@ -476,7 +534,7 @@ export function getRoadPathTexture(
     ctx.stroke();
 
     // Dashed amber lane divider in middle of circulatory roadway
-    ctx.strokeStyle = 'rgba(245, 158, 11, 0.86)';
+    ctx.strokeStyle = 'rgba(245, 158, 11, 1)';
     ctx.lineWidth = 5;
     ctx.setLineDash([18, 16]);
     ctx.beginPath();
@@ -508,7 +566,7 @@ export function getRoadPathTexture(
     ctx.arc(w / 2, h / 2, 226, 0, Math.PI * 2);
     ctx.stroke();
 
-    ctx.strokeStyle = 'rgba(245, 158, 11, 0.85)';
+    ctx.strokeStyle = 'rgba(245, 158, 11, 1)';
     ctx.lineWidth = 5;
     ctx.setLineDash([20, 18]);
     ctx.beginPath();
@@ -523,7 +581,7 @@ export function getRoadPathTexture(
     ctx.arc(w / 2, h / 2, 224, 0, Math.PI * 2);
     ctx.stroke();
 
-    ctx.strokeStyle = 'rgba(245, 158, 11, 0.8)';
+    ctx.strokeStyle = 'rgba(245, 158, 11, 1)';
     ctx.lineWidth = 4;
     ctx.setLineDash([18, 16]);
     ctx.beginPath();
@@ -607,7 +665,11 @@ export function getRoadPathTexture(
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS =
-    kind === 'road-2lane' || kind === 'asphalt-plain'
+    kind === 'road-2lane' ||
+    kind === 'asphalt-plain' ||
+    kind === 'path-sidewalk' ||
+    kind === 'path-bike' ||
+    kind === 'path-gravel'
       ? THREE.RepeatWrapping
       : THREE.ClampToEdgeWrapping;
   tex.wrapT = kind === 'asphalt-plain' ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;

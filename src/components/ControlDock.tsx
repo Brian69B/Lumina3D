@@ -47,6 +47,7 @@ import {
   RotateCw,
   Route,
   Search,
+  Settings,
   ShieldPlus,
   Sliders,
   Sprout,
@@ -90,10 +91,10 @@ import {
   rgbToHex,
   SCENE_PRESETS,
 } from '../utils/photometrics';
-import { ControlsTabPanel } from './ControlsTabPanel';
+import { ControlsTabPanel, SettingsTabPanel } from './ControlsTabPanel';
 import { LightShieldDial } from './LightShieldDial';
 
-type DockTab = 'lighting' | 'builder' | 'fixtures' | 'presets' | 'controls';
+type DockTab = 'lighting' | 'builder' | 'fixtures' | 'presets' | 'settings' | 'controls';
 
 interface ControlDockProps {
   collapsed: boolean;
@@ -288,6 +289,13 @@ const BUILDER_CATALOG: Array<{
     detail: '12m turnaround bulb',
     category: 'Roads & Paths',
     icon: CircleDot,
+  },
+  {
+    id: 'path-raised-sidewalk',
+    label: 'Sidewalk',
+    detail: '8×2.5m raised curb',
+    category: 'Roads & Paths',
+    icon: Footprints,
   },
   {
     id: 'path-sidewalk',
@@ -709,6 +717,7 @@ export const ControlDock = memo(function ControlDock({
   const hideTabBuilder = isUiDisabled(disabledUi, 'tabBuilder');
   const hideTabScene = isUiDisabled(disabledUi, 'tabScene');
   const hideTabPresets = isUiDisabled(disabledUi, 'tabPresets');
+  const hideTabSettings = isUiDisabled(disabledUi, 'tabSettings');
   const hideTabControls = isUiDisabled(disabledUi, 'tabControls');
   const hideFixtureSwitcher = isUiDisabled(disabledUi, 'fixtureSwitcher');
   const hideAllOverlays = isUiDisabled(disabledUi, 'overlays');
@@ -764,6 +773,7 @@ export const ControlDock = memo(function ControlDock({
     ...(!hideTabBuilder ? [{ id: 'builder' as const, label: 'Builder', icon: Hammer }] : []),
     ...(!hideTabScene ? [{ id: 'fixtures' as const, label: 'Scene', icon: Lightbulb }] : []),
     ...(!hideTabPresets ? [{ id: 'presets' as const, label: 'Presets', icon: Camera }] : []),
+    ...(!hideTabSettings ? [{ id: 'settings' as const, label: 'Settings', icon: Settings }] : []),
     ...(!hideTabControls ? [{ id: 'controls' as const, label: 'Controls', icon: Keyboard }] : []),
   ];
 
@@ -787,6 +797,7 @@ export const ControlDock = memo(function ControlDock({
   const hasRemovableSidewalk = targets.some(
     (t) =>
       t.kind === 'path-sidewalk' ||
+      t.kind === 'path-raised-sidewalk' ||
       (getRoadSidewalkPartKeys(t.kind).length > 0 &&
         (t.hiddenSidewalks?.length ?? 0) < getRoadSidewalkPartKeys(t.kind).length),
   );
@@ -2635,6 +2646,14 @@ export const ControlDock = memo(function ControlDock({
                 </div>
                 )}
               </div>
+            )}
+
+            {effectiveTab === 'settings' && (
+              <SettingsTabPanel
+                controlsConfig={controlsConfig}
+                onUpdateControlsConfig={onUpdateControlsConfig}
+                onResetControlsConfig={onResetControlsConfig}
+              />
             )}
 
             {effectiveTab === 'controls' && (

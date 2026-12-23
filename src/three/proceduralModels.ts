@@ -133,14 +133,14 @@ function getSharedRoadSurfaceMat(
   roughness = 0.84,
   metalness = 0.04,
   lanesPerDirection = 1,
+  hasBikeLane = false,
 ): THREE.MeshStandardMaterial {
-  const lanes =
-    kind === 'road-2lane' || kind === 'road-crosswalk'
-      ? normalizeRoadLanesPerDirection(lanesPerDirection)
-      : 1;
-  const laneSuffix = lanes > 1 ? `:l${lanes}` : '';
+  const isStraight = kind === 'road-2lane' || kind === 'road-crosswalk';
+  const lanes = isStraight ? normalizeRoadLanesPerDirection(lanesPerDirection) : 1;
+  const bike = isStraight && Boolean(hasBikeLane);
+  const laneSuffix = `${lanes > 1 ? `:l${lanes}` : ''}${bike ? ':bike' : ''}`;
   return getSharedStdMat(`roadSurface:${kind}${laneSuffix}:${roughness}:${metalness}`, {
-    map: getRoadPathTexture(kind, maxAnisotropy, lanes),
+    map: getRoadPathTexture(kind, maxAnisotropy, lanes, bike),
     roughness,
     metalness,
     polygonOffset: true,
@@ -1373,6 +1373,8 @@ export function createStreetTargetGroup(
   customColor?: string,
   length?: number,
   lanesPerDirection?: number,
+  junctionType?: 'cross' | 'tee' | 'corner',
+  hasBikeLane?: boolean,
 ): THREE.Group {
   const group = new THREE.Group();
   group.userData.targetId = id;
@@ -1434,19 +1436,28 @@ export function createStreetTargetGroup(
     'road-culdesac': { sx: 12.0, sz: 12.0, ringR: 6.2 },
     'road-deadend': { sx: 12.0, sz: 12.0, ringR: 6.2 },
     'path-sidewalk': { sx: 8.0, sz: 3.0, ringR: 3.2 },
+    'path-raised-sidewalk': { sx: 8.0, sz: 2.5, ringR: 3.1 },
     'path-bike': { sx: 8.0, sz: 2.4, ringR: 3.0 },
     'path-cobble': { sx: 6.0, sz: 6.0, ringR: 3.6 },
     'path-gravel': { sx: 8.0, sz: 2.2, ringR: 2.9 },
     'parking-lot': { sx: 24.8, sz: 12.4, ringR: 13.8 },
   };
   const fp = footprintMap[kind];
+  const isLinearPath =
+    kind === 'path-sidewalk' ||
+    kind === 'path-raised-sidewalk' ||
+    kind === 'path-bike' ||
+    kind === 'path-gravel';
+  const segLenLinearPath = isLinearPath && length && length > 0 ? length : 8.0;
   const segLen2Lane = kind === 'road-2lane' && length && length > 0 ? length : 8.0;
   const ringRadius =
     kind === 'road-2lane'
       ? Math.max(4.6, segLen2Lane * 0.52, straightRoadHalfW + 0.35)
-      : kind === 'road-crosswalk'
-        ? Math.max(fp.ringR, straightRoadHalfW + 0.35)
-        : fp.ringR;
+      : isLinearPath
+        ? Math.max(fp.sz * 0.55 + 0.4, segLenLinearPath * 0.52)
+        : kind === 'road-crosswalk'
+          ? Math.max(fp.ringR, straightRoadHalfW + 0.35)
+          : fp.ringR;
 
   // Grounding contact shadow plane (disabled for flat modular road/path segments)
   const contactPlane = new THREE.Mesh(
@@ -5999,7 +6010,7 @@ export function createStreetTargetGroup(
     tactileStrip.position.set(0, 0.008, 0.48);
     group.add(tactileStrip);
   } else if (kind === 'road-2lane') {
-    const roadMat = getSharedRoadSurfaceMat('road-2lane', maxAnisotropy, 0.84, 0.04, roadLanes);
+    const roadMat = getSharedRoadSurfaceMat('road-2lane', maxAnisotropy, 0.84, 0.04, roadLanes, hasBikeLane);
     const curbMat = getSharedStdMat('road:curb', { color: 0x475569, roughness: 0.78, metalness: 0.06 });
 
     let deckGeo: THREE.PlaneGeometry;
@@ -6154,7 +6165,7 @@ export function createStreetTargetGroup(
       group.add(curb);
     }
   } else if (kind === 'road-crosswalk') {
-    const roadMat = getSharedRoadSurfaceMat('road-crosswalk', maxAnisotropy, 0.84, 0.04, roadLanes);
+    const roadMat = getSharedRoadSurfaceMat('road-crosswalk', maxAnisotropy, 0.84, 0.04, roadLanes, hasBikeLane);
     const curbMat = getSharedStdMat('road:curb', { color: 0x475569, roughness: 0.78, metalness: 0.06 });
     const stripMat = getSharedStdMat('road:tactile', { color: 0xf59e0b, roughness: 0.45, metalness: 0.12 });
 
@@ -6384,24 +6395,131 @@ export function createStreetTargetGroup(
     const walkMat = getSharedRoadSurfaceMat('path-sidewalk', maxAnisotropy, 0.86, 0.02);
     const edgeMat = getSharedStdMat('path:edge', { color: 0x475569, roughness: 0.76, metalness: 0.08 });
 
-    const baseSlab = new THREE.Mesh(getSharedBoxGeo(8.0, 0.05, 3.0), edgeMat);
-    baseSlab.position.y = 0.005;
-    baseSlab.receiveShadow = true;
-    group.add(baseSlab);
+    if (junctionType) {
+      const size = 3.0;
+      const baseSlab = new THREE.Mesh(getSharedBoxGeo(size, 0.05, size), edgeMat);
+      baseSlab.position.y = 0.005;
+      baseSlab.receiveShadow = true;
+      group.add(baseSlab);
 
-    const topSurface = new THREE.Mesh(getSharedPlaneGeo(7.92, 2.74), walkMat);
-    topSurface.rotation.x = -Math.PI / 2;
-    topSurface.position.y = 0.032;
-    topSurface.receiveShadow = true;
-    group.add(topSurface);
+      const topGeo = sharedGeo(`pathSidewalkJuncTop:${size}`, () => {
+        const g = new THREE.PlaneGeometry(size, size);
+        const uv = g.attributes.uv;
+        for (let i = 0; i < uv.count; i++) {
+          uv.setX(i, uv.getX(i) * (size / 8.0));
+        }
+        uv.needsUpdate = true;
+        return g;
+      });
+      const topSurface = new THREE.Mesh(topGeo, walkMat);
+      topSurface.rotation.x = -Math.PI / 2;
+      topSurface.position.y = 0.032;
+      topSurface.receiveShadow = true;
+      group.add(topSurface);
 
-    const borderGeo = getSharedBoxGeo(8.0, 0.06, 0.13);
-    for (const side of [-1, 1]) {
-      const border = new THREE.Mesh(borderGeo, edgeMat);
-      border.position.set(0, 0.03, side * 1.44);
-      border.receiveShadow = true;
-      group.add(border);
+      const capGeo = getSharedBoxGeo(0.14, 0.06, 0.14);
+      const addCap = (cx: number, cz: number) => {
+        const cap = new THREE.Mesh(capGeo, edgeMat);
+        cap.position.set(cx, 0.03, cz);
+        cap.receiveShadow = true;
+        group.add(cap);
+      };
+      if (junctionType === 'cross') {
+        addCap(-1.44, -1.44);
+        addCap(1.44, -1.44);
+        addCap(-1.44, 1.44);
+        addCap(1.44, 1.44);
+      } else if (junctionType === 'tee') {
+        const backBorder = new THREE.Mesh(getSharedBoxGeo(size, 0.06, 0.13), edgeMat);
+        backBorder.position.set(0, 0.03, -1.44);
+        backBorder.receiveShadow = true;
+        group.add(backBorder);
+        addCap(-1.44, 1.44);
+        addCap(1.44, 1.44);
+      } else {
+        // corner: open along -X and +Z, closed along -Z and +X
+        const backZ = new THREE.Mesh(getSharedBoxGeo(size, 0.06, 0.13), edgeMat);
+        backZ.position.set(0, 0.03, -1.44);
+        backZ.receiveShadow = true;
+        group.add(backZ);
+        const backX = new THREE.Mesh(getSharedBoxGeo(0.13, 0.06, size), edgeMat);
+        backX.position.set(1.44, 0.03, 0);
+        backX.receiveShadow = true;
+        group.add(backX);
+        addCap(-1.44, 1.44);
+      }
+    } else {
+      const segLen = length && length > 0 ? length : 8.0;
+      const baseSlab = new THREE.Mesh(getSharedBoxGeo(segLen, 0.05, 3.0), edgeMat);
+      baseSlab.position.y = 0.005;
+      baseSlab.receiveShadow = true;
+      group.add(baseSlab);
+
+      const topGeo =
+        segLen === 8.0
+          ? getSharedPlaneGeo(7.92, 2.74)
+          : sharedGeo(`pathSidewalkTop:${segLen}`, () => {
+              const g = new THREE.PlaneGeometry(segLen, 2.74);
+              const uv = g.attributes.uv;
+              const uScale = segLen / 8.0;
+              for (let i = 0; i < uv.count; i++) {
+                uv.setX(i, uv.getX(i) * uScale);
+              }
+              uv.needsUpdate = true;
+              return g;
+            });
+      const topSurface = new THREE.Mesh(topGeo, walkMat);
+      topSurface.rotation.x = -Math.PI / 2;
+      topSurface.position.y = 0.032;
+      topSurface.receiveShadow = true;
+      group.add(topSurface);
+
+      const borderGeo = getSharedBoxGeo(segLen, 0.06, 0.13);
+      for (const side of [-1, 1]) {
+        const border = new THREE.Mesh(borderGeo, edgeMat);
+        border.position.set(0, 0.03, side * 1.44);
+        border.receiveShadow = true;
+        group.add(border);
+      }
     }
+  } else if (kind === 'path-raised-sidewalk') {
+    const slabLen = length && length > 0 ? length : 8.0;
+    const slabW = 2.5;
+    const slabH = 0.122;
+    const swUScale = 36 / 176;
+    const swVScale = 3 / 6.2;
+    const sidewalkSlabMat = getSharedStdMat(`raisedSidewalk:slab:${maxAnisotropy}`, {
+      map: getSidewalkSlabTexture(maxAnisotropy),
+      roughness: 0.88,
+      metalness: 0.02,
+    });
+    const slabGeo = sharedGeo(`raisedSidewalk:slabGeo:${slabLen}`, () => {
+      const g = new THREE.BoxGeometry(slabLen, slabH, slabW);
+      const pos = g.attributes.position;
+      const norm = g.attributes.normal;
+      const uv = g.attributes.uv;
+      for (let i = 0; i < pos.count; i++) {
+        const vx = pos.getX(i);
+        const vy = pos.getY(i);
+        const vz = pos.getZ(i);
+        const ny = norm.getY(i);
+        const nz = norm.getZ(i);
+        if (Math.abs(ny) > 0.5) {
+          uv.setXY(i, vx * swUScale, -vz * swVScale);
+        } else if (Math.abs(nz) > 0.5) {
+          uv.setXY(i, vx * swUScale, vy * swVScale);
+        } else {
+          uv.setXY(i, vz * swVScale, vy * swVScale);
+        }
+      }
+      uv.needsUpdate = true;
+      return g;
+    });
+    const slab = new THREE.Mesh(slabGeo, sidewalkSlabMat);
+    slab.position.y = slabH * 0.5;
+    slab.receiveShadow = true;
+    slab.castShadow = true;
+    group.add(slab);
   } else if (kind === 'path-bike') {
     const bikeMat = getSharedRoadSurfaceMat('path-bike', maxAnisotropy, 0.8, 0.04);
     const curbMat = getSharedStdMat('bike:curb', { color: 0x334155, roughness: 0.72, metalness: 0.1 });
@@ -6412,24 +6530,88 @@ export function createStreetTargetGroup(
       roughness: 0.3,
     });
 
-    const deck = new THREE.Mesh(getSharedPlaneGeo(8.0, 2.4), bikeMat);
-    deck.rotation.x = -Math.PI / 2;
-    deck.position.y = 0.015;
-    deck.receiveShadow = true;
-    group.add(deck);
+    if (junctionType) {
+      const size = 2.4;
+      const plainBikeMat = getSharedStdMat('bike:junctionPad', {
+        color: 0x174234,
+        roughness: 0.8,
+        metalness: 0.04,
+      });
+      const deck = new THREE.Mesh(getSharedPlaneGeo(size, size), plainBikeMat);
+      deck.rotation.x = -Math.PI / 2;
+      deck.position.y = 0.015;
+      deck.receiveShadow = true;
+      group.add(deck);
 
-    const curbGeo = getSharedBoxGeo(8.0, 0.08, 0.14);
-    const studGeo = getSharedBoxGeo(0.18, 0.025, 0.08);
-    for (const side of [-1, 1]) {
-      const curb = new THREE.Mesh(curbGeo, curbMat);
-      curb.position.set(0, 0.04, side * 1.25);
-      curb.receiveShadow = true;
-      group.add(curb);
+      const capGeo = getSharedBoxGeo(0.14, 0.08, 0.14);
+      const addCap = (cx: number, cz: number) => {
+        const cap = new THREE.Mesh(capGeo, curbMat);
+        cap.position.set(cx, 0.04, cz);
+        cap.receiveShadow = true;
+        group.add(cap);
+      };
+      if (junctionType === 'cross') {
+        addCap(-1.25, -1.25);
+        addCap(1.25, -1.25);
+        addCap(-1.25, 1.25);
+        addCap(1.25, 1.25);
+      } else if (junctionType === 'tee') {
+        const backCurb = new THREE.Mesh(getSharedBoxGeo(size + 0.24, 0.08, 0.14), curbMat);
+        backCurb.position.set(0, 0.04, -1.25);
+        backCurb.receiveShadow = true;
+        group.add(backCurb);
+        addCap(-1.25, 1.25);
+        addCap(1.25, 1.25);
+      } else {
+        const backZ = new THREE.Mesh(getSharedBoxGeo(size + 0.24, 0.08, 0.14), curbMat);
+        backZ.position.set(0, 0.04, -1.25);
+        backZ.receiveShadow = true;
+        group.add(backZ);
+        const backX = new THREE.Mesh(getSharedBoxGeo(0.14, 0.08, size + 0.24), curbMat);
+        backX.position.set(1.25, 0.04, 0);
+        backX.receiveShadow = true;
+        group.add(backX);
+        addCap(-1.25, 1.25);
+      }
+    } else {
+      const segLen = length && length > 0 ? length : 8.0;
+      const deckGeo =
+        segLen === 8.0
+          ? getSharedPlaneGeo(8.0, 2.4)
+          : sharedGeo(`pathBikeDeck:${segLen}`, () => {
+              const g = new THREE.PlaneGeometry(segLen, 2.4);
+              const uv = g.attributes.uv;
+              const uScale = segLen / 8.0;
+              for (let i = 0; i < uv.count; i++) {
+                uv.setX(i, uv.getX(i) * uScale);
+              }
+              uv.needsUpdate = true;
+              return g;
+            });
+      const deck = new THREE.Mesh(deckGeo, bikeMat);
+      deck.rotation.x = -Math.PI / 2;
+      deck.position.y = 0.015;
+      deck.receiveShadow = true;
+      group.add(deck);
 
-      for (const sx of [-2.8, 0, 2.8]) {
-        const stud = new THREE.Mesh(studGeo, studMat);
-        stud.position.set(sx, 0.085, side * 1.25);
-        group.add(stud);
+      const curbGeo = getSharedBoxGeo(segLen, 0.08, 0.14);
+      const studGeo = getSharedBoxGeo(0.18, 0.025, 0.08);
+      const studCount = Math.max(1, Math.round(segLen / 2.8));
+      for (const side of [-1, 1]) {
+        const curb = new THREE.Mesh(curbGeo, curbMat);
+        curb.position.set(0, 0.04, side * 1.25);
+        curb.receiveShadow = true;
+        group.add(curb);
+
+        for (let si = 0; si < studCount; si++) {
+          const sx =
+            studCount === 1
+              ? 0
+              : -segLen * 0.35 + (si / (studCount - 1)) * (segLen * 0.7);
+          const stud = new THREE.Mesh(studGeo, studMat);
+          stud.position.set(sx, 0.085, side * 1.25);
+          group.add(stud);
+        }
       }
     }
   } else if (kind === 'path-cobble') {
@@ -6674,31 +6856,96 @@ export function createStreetTargetGroup(
     const timberMat = getSharedStdMat('gravel:timber', { color: 0x5c3d28, roughness: 0.88, metalness: 0.02 });
     const stoneMat = getSharedStdMat('gravel:stone', { color: 0x4b5563, roughness: 0.86, metalness: 0.04 });
 
-    const trail = new THREE.Mesh(getSharedPlaneGeo(8.0, 2.2), gravelMat);
-    trail.rotation.x = -Math.PI / 2;
-    trail.position.y = 0.012;
-    trail.receiveShadow = true;
-    group.add(trail);
+    if (junctionType) {
+      const size = 2.2;
+      const trailGeo = sharedGeo(`pathGravelJunc:${size}`, () => {
+        const g = new THREE.PlaneGeometry(size, size);
+        const uv = g.attributes.uv;
+        for (let i = 0; i < uv.count; i++) {
+          uv.setX(i, uv.getX(i) * (size / 8.0));
+        }
+        uv.needsUpdate = true;
+        return g;
+      });
+      const trail = new THREE.Mesh(trailGeo, gravelMat);
+      trail.rotation.x = -Math.PI / 2;
+      trail.position.y = 0.012;
+      trail.receiveShadow = true;
+      group.add(trail);
 
-    const beamGeo = getSharedBoxGeo(8.0, 0.08, 0.11);
-    for (const side of [-1, 1]) {
-      const beam = new THREE.Mesh(beamGeo, timberMat);
-      beam.position.set(0, 0.04, side * 1.14);
-      beam.receiveShadow = true;
-      group.add(beam);
-    }
+      const postGeo = getSharedBoxGeo(0.11, 0.08, 0.11);
+      const addPost = (px: number, pz: number) => {
+        const post = new THREE.Mesh(postGeo, timberMat);
+        post.position.set(px, 0.04, pz);
+        post.receiveShadow = true;
+        group.add(post);
+      };
+      if (junctionType === 'cross') {
+        addPost(-1.14, -1.14);
+        addPost(1.14, -1.14);
+        addPost(-1.14, 1.14);
+        addPost(1.14, 1.14);
+      } else if (junctionType === 'tee') {
+        const backBeam = new THREE.Mesh(getSharedBoxGeo(size + 0.18, 0.08, 0.11), timberMat);
+        backBeam.position.set(0, 0.04, -1.14);
+        backBeam.receiveShadow = true;
+        group.add(backBeam);
+        addPost(-1.14, 1.14);
+        addPost(1.14, 1.14);
+      } else {
+        const backZ = new THREE.Mesh(getSharedBoxGeo(size + 0.18, 0.08, 0.11), timberMat);
+        backZ.position.set(0, 0.04, -1.14);
+        backZ.receiveShadow = true;
+        group.add(backZ);
+        const backX = new THREE.Mesh(getSharedBoxGeo(0.11, 0.08, size + 0.18), timberMat);
+        backX.position.set(1.14, 0.04, 0);
+        backX.receiveShadow = true;
+        group.add(backX);
+        addPost(-1.14, 1.14);
+      }
+    } else {
+      const segLen = length && length > 0 ? length : 8.0;
+      const trailGeo =
+        segLen === 8.0
+          ? getSharedPlaneGeo(8.0, 2.2)
+          : sharedGeo(`pathGravelDeck:${segLen}`, () => {
+              const g = new THREE.PlaneGeometry(segLen, 2.2);
+              const uv = g.attributes.uv;
+              const uScale = segLen / 8.0;
+              for (let i = 0; i < uv.count; i++) {
+                uv.setX(i, uv.getX(i) * uScale);
+              }
+              uv.needsUpdate = true;
+              return g;
+            });
+      const trail = new THREE.Mesh(trailGeo, gravelMat);
+      trail.rotation.x = -Math.PI / 2;
+      trail.position.y = 0.012;
+      trail.receiveShadow = true;
+      group.add(trail);
 
-    const stoneGeo = sharedGeo('gravel:stoneGeo', () => new THREE.DodecahedronGeometry(0.14, 0));
-    for (const [sx, sz] of [
-      [-2.6, -0.92],
-      [0.4, 0.9],
-      [2.9, -0.9],
-    ] as [number, number][]) {
-      const stone = new THREE.Mesh(stoneGeo, stoneMat);
-      stone.scale.set(1.3, 0.55, 1.0);
-      stone.position.set(sx, 0.04, sz);
-      stone.receiveShadow = true;
-      group.add(stone);
+      const beamGeo = getSharedBoxGeo(segLen, 0.08, 0.11);
+      for (const side of [-1, 1]) {
+        const beam = new THREE.Mesh(beamGeo, timberMat);
+        beam.position.set(0, 0.04, side * 1.14);
+        beam.receiveShadow = true;
+        group.add(beam);
+      }
+
+      const stoneGeo = sharedGeo('gravel:stoneGeo', () => new THREE.DodecahedronGeometry(0.14, 0));
+      const scaleF = segLen / 8.0;
+      for (const [sx, sz] of [
+        [-2.6 * scaleF, -0.92],
+        [0.4 * scaleF, 0.9],
+        [2.9 * scaleF, -0.9],
+      ] as [number, number][]) {
+        if (Math.abs(sx) > segLen * 0.45) continue;
+        const stone = new THREE.Mesh(stoneGeo, stoneMat);
+        stone.scale.set(1.3, 0.55, 1.0);
+        stone.position.set(sx, 0.04, sz);
+        stone.receiveShadow = true;
+        group.add(stone);
+      }
     }
   }
 
@@ -6761,11 +7008,197 @@ function getDummyShadowTex(): THREE.DataTexture {
   return cachedDummyShadowTex;
 }
 
+const yellowLineOverlayCache = new WeakMap<THREE.Texture, THREE.CanvasTexture | null>();
+
+function getYellowLineOverlayTexture(
+  tex: THREE.Texture | null | undefined,
+): THREE.CanvasTexture | null {
+  if (!tex || typeof document === 'undefined') return null;
+  if (yellowLineOverlayCache.has(tex)) {
+    return yellowLineOverlayCache.get(tex) ?? null;
+  }
+  const img = tex.image as HTMLCanvasElement | undefined;
+  if (
+    !img ||
+    typeof img.width !== 'number' ||
+    typeof img.height !== 'number' ||
+    img.width <= 0 ||
+    img.height <= 0
+  ) {
+    yellowLineOverlayCache.set(tex, null);
+    return null;
+  }
+  const srcCanvas = document.createElement('canvas');
+  srcCanvas.width = img.width;
+  srcCanvas.height = img.height;
+  const sctx = srcCanvas.getContext('2d');
+  if (!sctx) {
+    yellowLineOverlayCache.set(tex, null);
+    return null;
+  }
+  sctx.drawImage(img as CanvasImageSource, 0, 0);
+  const imgData = sctx.getImageData(0, 0, srcCanvas.width, srcCanvas.height);
+  const d = imgData.data;
+  let foundAny = false;
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i];
+    const g = d[i + 1];
+    const b = d[i + 2];
+    const a = d[i + 3];
+    if (a > 64 && r > 155 && g > 100 && b < 95 && r - b > 75) {
+      d[i] = 245;
+      d[i + 1] = 158;
+      d[i + 2] = 11;
+      d[i + 3] = 255;
+      foundAny = true;
+    } else {
+      d[i + 3] = 0;
+    }
+  }
+  if (!foundAny) {
+    yellowLineOverlayCache.set(tex, null);
+    return null;
+  }
+  sctx.putImageData(imgData, 0, 0);
+  const overlay = new THREE.CanvasTexture(srcCanvas);
+  overlay.colorSpace = THREE.SRGBColorSpace;
+  overlay.wrapS = tex.wrapS;
+  overlay.wrapT = tex.wrapT;
+  overlay.repeat.copy(tex.repeat);
+  overlay.offset.copy(tex.offset);
+  overlay.anisotropy = tex.anisotropy;
+  overlay.needsUpdate = true;
+  yellowLineOverlayCache.set(tex, overlay);
+  return overlay;
+}
+
+function isYellowMarkingColor(c: THREE.Color): boolean {
+  return c.r > 0.72 && c.g > 0.45 && c.b < 0.25 && c.r - c.b > 0.5;
+}
+
 /**
  * Translucent preview mesh used while placing items in Builder Mode.
  */
 export function createBuilderGhostGroup(tool: Exclude<BuilderTool, null>): THREE.Group {
   const ghost = new THREE.Group();
+
+  if (tool !== 'light' && (isBuildingKind(tool) || isRoadOrPathKind(tool))) {
+    const isRoad = isRoadOrPathKind(tool);
+    const ghostOpacity = isRoad ? 0.75 : 0.5;
+    const realTarget = createStreetTargetGroup('__ghost__', tool, getDummyShadowTex());
+    const contactPlane = realTarget.userData.contactPlane as THREE.Object3D | undefined;
+    const selectRing = realTarget.userData.selectionRing as THREE.Object3D | undefined;
+    const toRemove: THREE.Object3D[] = [];
+    const yellowOverlays: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }> = [];
+    const matMap = new Map<THREE.Material, THREE.MeshBasicMaterial>();
+    const yellowMatMap = new Map<THREE.Texture, THREE.MeshBasicMaterial>();
+    const fallbackHoloMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: ghostOpacity,
+      depthWrite: !isRoad,
+    });
+
+    if (isRoad) {
+      realTarget.position.y += 0.005;
+    }
+
+    realTarget.traverse((obj) => {
+      if (obj === contactPlane || obj === selectRing || obj.name === 'targetHitbox') {
+        toRemove.push(obj);
+        return;
+      }
+      if (!(obj as THREE.Mesh).isMesh) return;
+      const mesh = obj as THREE.Mesh;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      mesh.raycast = () => {};
+      delete mesh.userData.selectTargetId;
+      delete mesh.userData.selectSidewalkKey;
+      delete mesh.userData.sidewalkInfo;
+
+      const mapMaterial = (src: THREE.Material): THREE.MeshBasicMaterial => {
+        const cached = matMap.get(src);
+        if (cached) return cached;
+        const std = src as THREE.MeshStandardMaterial & THREE.MeshBasicMaterial;
+        const color = new THREE.Color(0xffffff);
+        if (std.emissive && std.emissiveIntensity && std.emissiveIntensity > 0.25) {
+          color.copy(std.emissive);
+        } else if (std.color) {
+          color.copy(std.color);
+        }
+        const solidYellow = isRoad && !std.map && isYellowMarkingColor(color);
+        const baseOpacity = src.transparent && typeof src.opacity === 'number' ? src.opacity : 1;
+        const holo = new THREE.MeshBasicMaterial({
+          color,
+          map: std.map ?? null,
+          alphaMap: std.alphaMap ?? null,
+          vertexColors: Boolean(std.vertexColors),
+          transparent: !solidYellow,
+          opacity: solidYellow ? 1 : baseOpacity * ghostOpacity,
+          depthWrite: solidYellow || (!isRoad && !src.transparent),
+          side: std.side ?? THREE.FrontSide,
+          polygonOffset: Boolean(src.polygonOffset),
+          polygonOffsetFactor: src.polygonOffsetFactor ?? 0,
+          polygonOffsetUnits: src.polygonOffsetUnits ?? 0,
+        });
+        matMap.set(src, holo);
+        return holo;
+      };
+
+      const maybeAddYellowOverlay = (src: THREE.Material | undefined) => {
+        if (!isRoad || !src) return;
+        const std = src as THREE.MeshStandardMaterial & THREE.MeshBasicMaterial;
+        const overlayTex = getYellowLineOverlayTexture(std.map);
+        if (!overlayTex) return;
+        let overlayMat = yellowMatMap.get(overlayTex);
+        if (!overlayMat) {
+          overlayMat = new THREE.MeshBasicMaterial({
+            map: overlayTex,
+            transparent: true,
+            opacity: 1,
+            depthWrite: false,
+            side: std.side ?? THREE.FrontSide,
+            polygonOffset: true,
+            polygonOffsetFactor: -4,
+            polygonOffsetUnits: -4,
+          });
+          yellowMatMap.set(overlayTex, overlayMat);
+        }
+        yellowOverlays.push({ mesh, mat: overlayMat });
+      };
+
+      if (Array.isArray(mesh.material)) {
+        mesh.material = mesh.material.map((m) => {
+          maybeAddYellowOverlay(m);
+          return m ? mapMaterial(m) : fallbackHoloMat;
+        });
+      } else if (mesh.material) {
+        maybeAddYellowOverlay(mesh.material);
+        mesh.material = mapMaterial(mesh.material);
+      } else {
+        mesh.material = fallbackHoloMat;
+      }
+    });
+
+    for (const { mesh, mat } of yellowOverlays) {
+      if (!mesh.parent) continue;
+      const overlayMesh = new THREE.Mesh(mesh.geometry, mat);
+      overlayMesh.position.copy(mesh.position);
+      overlayMesh.rotation.copy(mesh.rotation);
+      overlayMesh.scale.copy(mesh.scale);
+      overlayMesh.renderOrder = 3;
+      overlayMesh.raycast = () => {};
+      mesh.parent.add(overlayMesh);
+    }
+
+    for (const rem of toRemove) {
+      rem.parent?.remove(rem);
+    }
+    ghost.add(realTarget);
+    return ghost;
+  }
+
   const ghostMat = new THREE.MeshBasicMaterial({
     color: 0x22d3ee,
     transparent: true,
@@ -6795,70 +7228,6 @@ export function createBuilderGhostGroup(tool: Exclude<BuilderTool, null>): THREE
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = 0.04;
     ghost.add(ring);
-  } else if (isBuildingKind(tool)) {
-    const realBuilding = createStreetTargetGroup('__ghost__', tool, getDummyShadowTex());
-    const contactPlane = realBuilding.userData.contactPlane as THREE.Object3D | undefined;
-    const selectRing = realBuilding.userData.selectionRing as THREE.Object3D | undefined;
-    const toRemove: THREE.Object3D[] = [];
-    const matMap = new Map<THREE.Material, THREE.MeshBasicMaterial>();
-    const fallbackHoloMat = new THREE.MeshBasicMaterial({
-      color: 0x67e8f9,
-      transparent: true,
-      opacity: 0.25,
-      depthWrite: false,
-    });
-
-    realBuilding.traverse((obj) => {
-      if (obj === contactPlane || obj === selectRing || obj.name === 'targetHitbox') {
-        toRemove.push(obj);
-        return;
-      }
-      if (!(obj as THREE.Mesh).isMesh) return;
-      const mesh = obj as THREE.Mesh;
-      mesh.castShadow = false;
-      mesh.receiveShadow = false;
-      mesh.raycast = () => {};
-      delete mesh.userData.selectTargetId;
-
-      const mapMaterial = (src: THREE.Material): THREE.MeshBasicMaterial => {
-        const cached = matMap.get(src);
-        if (cached) return cached;
-        const std = src as THREE.MeshStandardMaterial & THREE.MeshBasicMaterial;
-        const color = new THREE.Color(0x94e7fa);
-        if (std.emissive && std.emissiveIntensity && std.emissiveIntensity > 0.25) {
-          color.copy(std.emissive);
-        } else if (std.color) {
-          color.copy(std.color);
-          // Lift very dark materials slightly so the silhouette reads cleanly at night
-          if (color.r + color.g + color.b < 0.25) {
-            color.lerp(new THREE.Color(0x38bdf8), 0.35);
-          }
-        }
-        const holo = new THREE.MeshBasicMaterial({
-          color,
-          map: std.map ?? null,
-          transparent: true,
-          opacity: 0.25,
-          depthWrite: false,
-          side: std.side ?? THREE.FrontSide,
-        });
-        matMap.set(src, holo);
-        return holo;
-      };
-
-      if (Array.isArray(mesh.material)) {
-        mesh.material = mesh.material.map((m) => (m ? mapMaterial(m) : fallbackHoloMat));
-      } else if (mesh.material) {
-        mesh.material = mapMaterial(mesh.material);
-      } else {
-        mesh.material = fallbackHoloMat;
-      }
-    });
-
-    for (const rem of toRemove) {
-      rem.parent?.remove(rem);
-    }
-    ghost.add(realBuilding);
   } else if (tool === 'bike') {
     addBox(1.8, 1.62, 0.55);
   } else if (tool === 'motorcycle') {
@@ -6930,61 +7299,6 @@ export function createBuilderGhostGroup(tool: Exclude<BuilderTool, null>): THREE
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = 0.04;
     ghost.add(ring);
-  } else if (tool === 'road-2lane') {
-    addBox(8.0, 0.06, 9.0, 0, 0.03, 0);
-  } else if (tool === 'road-intersection') {
-    addBox(9.0, 0.06, 9.0, 0, 0.03, 0);
-    addBox(8.88, 0.05, 3.0, 0, 0.025, 6.0);
-    addBox(8.88, 0.05, 3.0, 0, 0.025, -6.0);
-    addBox(3.0, 0.05, 8.88, 6.0, 0.025, 0);
-    addBox(3.0, 0.05, 8.88, -6.0, 0.025, 0);
-  } else if (tool === 'road-t-junction') {
-    addBox(9.0, 0.06, 9.0, 0, 0.03, 0);
-  } else if (tool === 'road-turn-90') {
-    const curveGeo = createCurvedRoadStripGeometry(-6, 6, 1.5, 10.5, 0, Math.PI / 2, 20, 1);
-    const curveMesh = new THREE.Mesh(curveGeo, ghostMat);
-    curveMesh.position.y = 0.04;
-    ghost.add(curveMesh);
-  } else if (tool === 'road-curve-45') {
-    const curveGeo = createCurvedRoadStripGeometry(
-      -4.95,
-      11.95,
-      9.5,
-      18.5,
-      Math.PI / 4,
-      Math.PI / 2,
-      16,
-      1,
-    );
-    const curveMesh = new THREE.Mesh(curveGeo, ghostMat);
-    curveMesh.position.y = 0.04;
-    ghost.add(curveMesh);
-  } else if (tool === 'road-crosswalk') {
-    addBox(6.0, 0.06, 9.0, 0, 0.03, 0);
-  } else if (tool === 'road-roundabout') {
-    const disc = new THREE.Mesh(new THREE.CylinderGeometry(9.6, 9.6, 0.06, 36), ghostMat);
-    disc.position.y = 0.03;
-    ghost.add(disc);
-    addBox(20.0, 0.05, 9.0, 0, 0.025, 0);
-    addBox(9.0, 0.05, 20.0, 0, 0.025, 0);
-  } else if (tool === 'road-culdesac' || tool === 'road-deadend') {
-    const disc = new THREE.Mesh(new THREE.CylinderGeometry(6.0, 6.0, 0.06, 32), ghostMat);
-    disc.position.y = 0.03;
-    ghost.add(disc);
-    if (tool === 'road-deadend') {
-      addBox(6.0, 0.05, 9.0, -3.0, 0.025, 0);
-    }
-  } else if (tool === 'path-sidewalk') {
-    addBox(8.0, 0.06, 3.0, 0, 0.03, 0);
-  } else if (tool === 'path-bike') {
-    addBox(8.0, 0.06, 2.4, 0, 0.03, 0);
-  } else if (tool === 'path-cobble') {
-    addBox(6.0, 0.06, 6.0, 0, 0.03, 0);
-  } else if (tool === 'path-gravel') {
-    addBox(8.0, 0.06, 2.2, 0, 0.03, 0);
-  } else if (tool === 'parking-lot') {
-    addBox(24.4, 0.08, 12.0, 0, 0.04, 0);
-    addBox(5.0, 0.08, 3.0, 0, 0.04, 7.46);
   } else {
     addBox(1.2, 1.12, 1.2);
   }
