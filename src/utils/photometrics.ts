@@ -1,4 +1,4 @@
-import { CrossingWaypoint, getStraightRoadWidth, LightFixture, MAP_HALF_X, MAP_HALF_Z, ScenePreset, SHIELD_SECTORS, StreetTarget } from '../types/lighting';
+import { CrossingWaypoint, getAdaptiveTurnMetrics, getStraightRoadWidth, LightFixture, MAP_HALF_X, MAP_HALF_Z, ScenePreset, SHIELD_SECTORS, StreetTarget } from '../types/lighting';
 
 export interface RgbColor {
   r: number; // 0..1
@@ -867,11 +867,13 @@ function withCorridorScenery(targets: StreetTarget[]): StreetTarget[] {
       ...t,
       position: { ...t.position },
       hiddenSidewalks: t.hiddenSidewalks ? [...t.hiddenSidewalks] : undefined,
+      hiddenCrosswalks: t.hiddenCrosswalks ? [...t.hiddenCrosswalks] : undefined,
     })),
     ...CORRIDOR_SCENERY_TARGETS.map((t) => ({
       ...t,
       position: { ...t.position },
       hiddenSidewalks: t.hiddenSidewalks ? [...t.hiddenSidewalks] : undefined,
+      hiddenCrosswalks: t.hiddenCrosswalks ? [...t.hiddenCrosswalks] : undefined,
     })),
   ];
 }
@@ -1404,16 +1406,19 @@ function isPointInsideRoadAsphalt(
       return Math.abs(lx) <= halfL + 0.04 && Math.abs(lz) <= halfW + 0.04;
     }
     case 'road-intersection':
-    case 'road-t-junction':
       return Math.abs(lx) <= 4.54 && Math.abs(lz) <= 4.54;
     case 'road-crosswalk': {
       const halfW = getStraightRoadWidth(t.lanesPerDirection) * 0.5;
       return Math.abs(lx) <= 3.04 && Math.abs(lz) <= halfW + 0.04;
     }
     case 'road-turn-90': {
-      if (lx < -6.04 || lz > 6.04) return false;
-      const r = Math.hypot(lx + 6, lz - 6);
-      return r >= 1.46 && r <= 10.54;
+      const tm = getAdaptiveTurnMetrics(t.junctionAngle);
+      const cx = lx - tm.pivotX;
+      const cz = -(lz - tm.pivotZ);
+      const r = Math.hypot(cx, cz);
+      if (r < tm.rInner - 0.04 || r > tm.rOuter + 0.04) return false;
+      const ang = Math.atan2(cz, cx);
+      return ang >= tm.startAng - 0.02 && ang <= tm.endAng + 0.02;
     }
     case 'road-curve-45': {
       const cx = lx + 4.95;
@@ -1486,17 +1491,15 @@ export function isPointOnSidewalkSegment(
         const key = `${lz < 0 ? 'n' : 's'}${lx < 0 ? 'w' : 'e'}`;
         if (!hidden?.includes(key)) return true;
       }
-    } else if (t.kind === 'road-t-junction') {
-      if (ax <= 4.74 && lz >= -7.55 && lz <= -4.55 && !hidden?.includes('back')) return true;
-      if (ax >= 4.5 && ax <= 7.55 && lz >= 4.5 && lz <= 7.55 && !(ax < 4.74 && lz < 4.74)) {
-        const key = lx < 0 ? 'sw' : 'se';
-        if (!hidden?.includes(key)) return true;
-      }
     } else if (t.kind === 'road-turn-90') {
-      if (lx >= -6.2 && lz <= 6.2) {
-        const r = Math.hypot(lx + 6, lz - 6);
-        if (r >= 10.6 && r <= 13.45 && !hidden?.includes('outer')) return true;
-        if (r <= 1.38 && !hidden?.includes('inner')) return true;
+      const tm = getAdaptiveTurnMetrics(t.junctionAngle);
+      const cx = lx - tm.pivotX;
+      const cz = -(lz - tm.pivotZ);
+      const r = Math.hypot(cx, cz);
+      const ang = Math.atan2(cz, cx);
+      if (ang >= tm.startAng - 0.05 && ang <= tm.endAng + 0.05) {
+        if (r >= tm.rOuter + 0.1 && r <= tm.rOuter + 2.95 && !hidden?.includes('outer')) return true;
+        if (r >= Math.max(0, tm.rInner - 2.95) && r <= tm.rInner - 0.12 && !hidden?.includes('inner')) return true;
       }
     } else if (t.kind === 'road-curve-45') {
       const cx = lx + 4.95;

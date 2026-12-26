@@ -235,7 +235,7 @@ export const EXTRA_CHALLENGE_MAPS: ChallengeMap[] = [
         }),
       ],
       targets: [
-        { id: 'ch9-tj', kind: 'road-t-junction', label: 'Bakery Junction', position: { x: 0, z: 0 }, rotationY: 0 },
+        { id: 'ch9-tj', kind: 'road-intersection', label: 'Bakery Junction', position: { x: 0, z: 0 }, rotationY: 0 },
         { id: 'ch9-rw', kind: 'road-2lane', label: 'West Road', position: { x: -8.5, z: 0 }, rotationY: 0, length: 8 },
         { id: 'ch9-re', kind: 'road-2lane', label: 'East Road', position: { x: 8.5, z: 0 }, rotationY: 0, length: 8 },
         { id: 'ch9-rs', kind: 'road-2lane', label: 'South Road', position: { x: 0, z: 8.5 }, rotationY: Math.PI / 2, length: 8 },
@@ -597,9 +597,9 @@ export const EXTRA_CHALLENGE_MAPS: ChallengeMap[] = [
         makeFixture('ch16-fix-2', 'East Junction Pole', 10.5, -3.5, { height: 9.0, tiltAngle: 12, yawAngle: 0, angleRange: 72, lumens: 20000, kelvin: 3400 }),
       ],
       targets: [
-        { id: 'ch16-tjw', kind: 'road-t-junction', label: 'West T-Junction', position: { x: -10.5, z: 0 }, rotationY: 0 },
+        { id: 'ch16-tjw', kind: 'road-intersection', label: 'West Junction', position: { x: -10.5, z: 0 }, rotationY: 0 },
         { id: 'ch16-rmid', kind: 'road-2lane', label: 'Connector Street', position: { x: 0, z: 0 }, rotationY: 0, length: 12 },
-        { id: 'ch16-tje', kind: 'road-t-junction', label: 'East T-Junction', position: { x: 10.5, z: 0 }, rotationY: 0 },
+        { id: 'ch16-tje', kind: 'road-intersection', label: 'East Junction', position: { x: 10.5, z: 0 }, rotationY: 0 },
         { id: 'ch16-rw', kind: 'road-2lane', label: 'West Approach', position: { x: -19, z: 0 }, rotationY: 0, length: 8 },
         { id: 'ch16-re', kind: 'road-2lane', label: 'East Approach', position: { x: 19, z: 0 }, rotationY: 0, length: 8 },
         { id: 'ch16-rsw', kind: 'road-2lane', label: 'West Spur', position: { x: -10.5, z: 8.5 }, rotationY: Math.PI / 2, length: 8 },

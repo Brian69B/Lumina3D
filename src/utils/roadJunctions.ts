@@ -1,10 +1,21 @@
-import { StreetTarget, TargetKind } from '../types/lighting';
+import {
+  getAdaptiveTurnMetrics,
+  getJunctionGeometryMetrics,
+  MAX_TURN_ANGLE,
+  MIN_TURN_ANGLE,
+  StreetTarget,
+  TargetKind,
+} from '../types/lighting';
 
 export const JUNCTION_HALF = 4.5;
 export const TURN_90_TRIM = 6.0;
 export const CROSSWALK_HALF = 3.0;
 const MIN_ROAD_SPAN = 0.5;
-const PERP_DOT_LIMIT = 0.26; // ~15 deg tolerance around 90 deg
+const MIN_TURN_ARM = 2.0; // allow shorter road segments to form a clean corner when ends meet
+const END_OVERHANG_EPS = 2.0; // treat a road as ending at the meeting point if overhang <= 2m
+const PERP_DOT_LIMIT = 0.26; // ~15 deg tolerance around 90 deg (paths)
+const JUNCTION_DOT_LIMIT = 0.71; // ~45 deg tolerance around 90 deg (junctions)
+const TURN_DOT_LIMIT = 0.97; // ~14 deg from straight (allows adaptive bends from 15° to 135°)
 const END_TOUCH_EPS = 4.75; // allows snapping right to a perpendicular road's curb (4.5m)
 
 const PATH_HALF_WIDTH: Partial<Record<TargetKind, number>> = {
@@ -43,6 +54,29 @@ function getRoadAxes(rotationY: number): {
   const c = Math.cos(rotationY);
   const s = Math.sin(rotationY);
   return { tx: c, tz: -s, nx: s, nz: c };
+}
+
+/**
+ * Returns the junctionAngle (in degrees, 45..135) describing how branchDir meets
+ * a through road whose local +X/+Z axes are (tX,tZ)/(nX,nZ). Returns undefined
+ * when within 1 deg of 90 deg (default right-angle junction).
+ */
+function computeJunctionAngleDeg(
+  tX: number,
+  tZ: number,
+  nX: number,
+  nZ: number,
+  branchX: number,
+  branchZ: number,
+): number | undefined {
+  const sSign = branchX * nX + branchZ * nZ >= 0 ? 1 : -1;
+  const bx = branchX * sSign;
+  const bz = branchZ * sSign;
+  const cosTheta = bx * tX + bz * tZ;
+  const sinTheta = Math.max(0, bx * nX + bz * nZ);
+  const rawDeg = Math.round((Math.atan2(sinTheta, cosTheta) * 180) / Math.PI);
+  const clamped = Math.max(45, Math.min(135, rawDeg));
+  return Math.abs(clamped - 90) <= 1 ? undefined : clamped;
 }
 
 function getSegmentHalfLen(t: StreetTarget): number {
@@ -125,8 +159,8 @@ function makeCornerRotation(
   dirBx: number,
   dirBz: number,
 ): number {
-  // Both road-turn-90 and corner path junctions have open local ports (-1, 0) and (0, +1).
-  // Cross product of (-1, 0) x (0, +1) in XZ is -1.
+  // Adaptive road-turn-90 and corner path junctions have open local Port A (-trim, 0)
+  // and Port B with +Z component, so cross(PortA, PortB) < 0 for every bend in (0°, 180°).
   const cross = dirAx * dirBz - dirAz * dirBx;
   const negX = cross < 0 ? { x: dirAx, z: dirAz } : { x: dirBx, z: dirBz };
   return normalizeAngle(Math.atan2(negX.z, -negX.x));
@@ -186,32 +220,25 @@ export function autoJoinRoads(
   let jIdx = 0;
 
   if (newIsRoad) {
-    // 1) Upgrade any existing road T-junction hit on its closed back side
-    for (const t of existing) {
-      if (t.kind !== 'road-t-junction') continue;
-      const { nx: jNx, nz: jNz } = getRoadAxes(t.rotationY);
-      const closedX = -jNx;
-      const closedZ = -jNz;
-      const stemDot = tNx * closedX + tNz * closedZ;
-      if (Math.abs(stemDot) < 0.9) continue;
-
-      const dx = t.position.x - cN.x;
-      const dz = t.position.z - cN.z;
-      const perp = Math.abs(dx * nNx + dz * nNz);
+    // 0) Trim any new road touching or crossing an existing junction so its ports snap flush
+    for (const j of existing) {
+      if (j.kind !== 'road-intersection') continue;
+      const m = getJunctionGeometryMetrics(j.junctionAngle, JUNCTION_HALF);
+      const cosJ = Math.cos(j.rotationY);
+      const sinJ = Math.sin(j.rotationY);
+      const axes: Array<[number, number]> = [
+        [cosJ, -sinJ],
+        [cosJ * m.ux + sinJ * m.uz, -sinJ * m.ux + cosJ * m.uz],
+      ];
+      const dx = j.position.x - cN.x;
+      const dz = j.position.z - cN.z;
       const u = dx * tNx + dz * tNz;
-      if (perp > 1.2 || Math.abs(u) > halfLN + END_TOUCH_EPS) continue;
-
-      const s = stemDot > 0 ? 1 : -1;
-      const closedReach = Math.max((-halfLN - u) * s, (halfLN - u) * s);
-      if (closedReach < JUNCTION_HALF + 0.3) continue;
-
-      upgradedTargets.set(t.id, {
-        ...t,
-        kind: 'road-intersection',
-        label: '4-Way Junction',
-      });
-      newCuts.push({ lo: u - JUNCTION_HALF, hi: u + JUNCTION_HALF });
-      primaryId = t.id;
+      const perp = Math.abs(dx * nNx + dz * nNz);
+      if (perp > 2.2 || Math.abs(u) > halfLN + m.armDist + 0.65) continue;
+      const aligned = axes.some(([ax, az]) => Math.abs(tNx * ax + tNz * az) >= 0.94);
+      if (!aligned) continue;
+      newCuts.push({ lo: u - m.armDist, hi: u + m.armDist });
+      primaryId = j.id;
       formedJunction = true;
     }
 
@@ -220,7 +247,7 @@ export function autoJoinRoads(
       if (!isStandardStraightRoad(e)) continue;
       const { tx: tEx, tz: tEz, nx: nEx, nz: nEz } = getRoadAxes(e.rotationY);
       const dot = tNx * tEx + tNz * tEz;
-      if (Math.abs(dot) > PERP_DOT_LIMIT) continue;
+      if (Math.abs(dot) > TURN_DOT_LIMIT) continue;
 
       const cross = tNx * tEz - tNz * tEx;
       if (Math.abs(cross) < 1e-4) continue;
@@ -231,26 +258,76 @@ export function autoJoinRoads(
       const v = (dx * tNz - dz * tNx) / cross;
       const halfLE = getSegmentHalfLen(e);
 
-      if (
-        Math.abs(u) > halfLN + END_TOUCH_EPS ||
-        Math.abs(v) > halfLE + END_TOUCH_EPS
-      ) {
-        continue;
-      }
-
-      const px = round2(cN.x + u * tNx);
-      const pz = round2(cN.z + u * tNz);
-      if (isCoveredByJunction(px, pz, 5.5)) continue;
+      const estAngleDeg = computeJunctionAngleDeg(tEx, tEz, nEx, nEz, tNx, tNz);
+      const estMetrics = getJunctionGeometryMetrics(estAngleDeg, JUNCTION_HALF);
+      const touchEps = Math.max(END_TOUCH_EPS, estMetrics.armDist + 0.35);
 
       const extNPos = halfLN - u;
       const extNNeg = halfLN + u;
       const extEPos = halfLE - v;
       const extENeg = halfLE + v;
 
-      const hasNPos = extNPos > JUNCTION_HALF + 0.35;
-      const hasNNeg = extNNeg > JUNCTION_HALF + 0.35;
-      const hasEPos = extEPos > JUNCTION_HALF + 0.35;
-      const hasENeg = extENeg > JUNCTION_HALF + 0.35;
+      const px = round2(cN.x + u * tNx);
+      const pz = round2(cN.z + u * tNz);
+
+      // End-to-end adaptive road turn detection (exact bend angle from 15° to 135°)
+      const nearEndTouch =
+        Math.abs(u) <= halfLN + END_TOUCH_EPS && Math.abs(v) <= halfLE + END_TOUCH_EPS;
+      const minExtN = Math.min(extNPos, extNNeg);
+      const maxExtN = Math.max(extNPos, extNNeg);
+      const minExtE = Math.min(extEPos, extENeg);
+      const maxExtE = Math.max(extEPos, extENeg);
+      const isEndMeetingN = minExtN <= END_OVERHANG_EPS && maxExtN >= MIN_TURN_ARM;
+      const isEndMeetingE = minExtE <= END_OVERHANG_EPS && maxExtE >= MIN_TURN_ARM;
+
+      if (nearEndTouch && isEndMeetingN && isEndMeetingE && !isCoveredByJunction(px, pz, 5.5)) {
+        const dirNx = extNPos >= extNNeg ? tNx : -tNx;
+        const dirNz = extNPos >= extNNeg ? tNz : -tNz;
+        const dirEx = extEPos >= extENeg ? tEx : -tEx;
+        const dirEz = extEPos >= extENeg ? tEz : -tEz;
+        const outDot = Math.max(-1, Math.min(1, dirNx * dirEx + dirNz * dirEz));
+        const interiorDeg = (Math.acos(outDot) * 180) / Math.PI;
+        const rawBendDeg = Math.round(180 - interiorDeg);
+
+        if (rawBendDeg >= MIN_TURN_ANGLE && rawBendDeg <= MAX_TURN_ANGLE) {
+          const bendDeg = Math.abs(rawBendDeg - 90) <= 1 ? 90 : rawBendDeg;
+          const tm = getAdaptiveTurnMetrics(bendDeg);
+          const trim = round2(tm.trimDist);
+          const jId = makeId(`c${jIdx++}`);
+          addedJunctions.push({
+            id: jId,
+            kind: 'road-turn-90',
+            label: `${bendDeg}° Turn`,
+            position: { x: px, z: pz },
+            rotationY: makeCornerRotation(dirNx, dirNz, dirEx, dirEz),
+            ...(bendDeg !== 90 ? { junctionAngle: bendDeg } : {}),
+          });
+          newCuts.push({ lo: u - trim, hi: u + trim });
+          const cuts = existingCuts.get(e.id) ?? [];
+          cuts.push({ lo: v - trim, hi: v + trim });
+          existingCuts.set(e.id, cuts);
+          primaryId = jId;
+          formedJunction = true;
+          continue;
+        }
+      }
+
+      if (Math.abs(dot) > JUNCTION_DOT_LIMIT) continue;
+
+      if (
+        Math.abs(u) > halfLN + touchEps ||
+        Math.abs(v) > halfLE + touchEps
+      ) {
+        continue;
+      }
+
+      if (isCoveredByJunction(px, pz, Math.max(5.5, estMetrics.armDist + 1.0))) continue;
+
+      const armTrim = estMetrics.armDist;
+      const hasNPos = extNPos > armTrim + 0.35;
+      const hasNNeg = extNNeg > armTrim + 0.35;
+      const hasEPos = extEPos > armTrim + 0.35;
+      const hasENeg = extENeg > armTrim + 0.35;
 
       const nCount = (hasNPos ? 1 : 0) + (hasNNeg ? 1 : 0);
       const eCount = (hasEPos ? 1 : 0) + (hasENeg ? 1 : 0);
@@ -262,47 +339,56 @@ export function autoJoinRoads(
         addedJunctions.push({
           id: jId,
           kind: 'road-intersection',
-          label: '4-Way Junction',
+          label: 'Junction',
           position: { x: px, z: pz },
           rotationY: normalizeAngle(e.rotationY),
+          ...(estAngleDeg !== undefined ? { junctionAngle: estAngleDeg } : {}),
         });
-        newCuts.push({ lo: u - JUNCTION_HALF, hi: u + JUNCTION_HALF });
+        newCuts.push({ lo: u - armTrim, hi: u + armTrim });
         const cuts = existingCuts.get(e.id) ?? [];
-        cuts.push({ lo: v - JUNCTION_HALF, hi: v + JUNCTION_HALF });
+        cuts.push({ lo: v - armTrim, hi: v + armTrim });
         existingCuts.set(e.id, cuts);
         primaryId = jId;
         formedJunction = true;
       } else if (totalArms === 3) {
         const jId = makeId(`t${jIdx++}`);
         let jRot: number;
+        let tAngleDeg: number | undefined;
         if (eCount === 2) {
           const stemDirX = hasNPos ? tNx : -tNx;
           const stemDirZ = hasNPos ? tNz : -tNz;
           const sideDot = stemDirX * nEx + stemDirZ * nEz;
           jRot = normalizeAngle(sideDot >= 0 ? e.rotationY : e.rotationY + Math.PI);
+          const ja = getRoadAxes(jRot);
+          tAngleDeg = computeJunctionAngleDeg(ja.tx, ja.tz, ja.nx, ja.nz, stemDirX, stemDirZ);
         } else {
           const stemDirX = hasEPos ? tEx : -tEx;
           const stemDirZ = hasEPos ? tEz : -tEz;
           const sideDot = stemDirX * nNx + stemDirZ * nNz;
           jRot = normalizeAngle(sideDot >= 0 ? newSeg.rotationY : newSeg.rotationY + Math.PI);
+          const ja = getRoadAxes(jRot);
+          tAngleDeg = computeJunctionAngleDeg(ja.tx, ja.tz, ja.nx, ja.nz, stemDirX, stemDirZ);
         }
+        const tTrim = getJunctionGeometryMetrics(tAngleDeg, JUNCTION_HALF).armDist;
         addedJunctions.push({
           id: jId,
-          kind: 'road-t-junction',
-          label: 'T-Junction',
+          kind: 'road-intersection',
+          label: 'Junction',
           position: { x: px, z: pz },
           rotationY: jRot,
+          ...(tAngleDeg !== undefined ? { junctionAngle: tAngleDeg } : {}),
         });
-        newCuts.push({ lo: u - JUNCTION_HALF, hi: u + JUNCTION_HALF });
+        newCuts.push({ lo: u - tTrim, hi: u + tTrim });
         const cuts = existingCuts.get(e.id) ?? [];
-        cuts.push({ lo: v - JUNCTION_HALF, hi: v + JUNCTION_HALF });
+        cuts.push({ lo: v - tTrim, hi: v + tTrim });
         existingCuts.set(e.id, cuts);
         primaryId = jId;
         formedJunction = true;
       } else if (totalArms === 2 && nCount === 1 && eCount === 1) {
+        if (Math.abs(dot) > PERP_DOT_LIMIT) continue;
         const extN = hasNPos ? extNPos : extNNeg;
         const extE = hasEPos ? extEPos : extENeg;
-        if (extN <= TURN_90_TRIM + MIN_ROAD_SPAN || extE <= TURN_90_TRIM + MIN_ROAD_SPAN) {
+        if (extN < MIN_TURN_ARM || extE < MIN_TURN_ARM) {
           continue;
         }
         const dirNx = hasNPos ? tNx : -tNx;
@@ -495,9 +581,7 @@ export function autoJoinRoads(
       const pz = round2(cN.z + u * tNz);
       const hasNearbyCrosswalk = existing.some(
         (t) =>
-          (t.kind === 'road-crosswalk' ||
-            t.kind === 'road-intersection' ||
-            t.kind === 'road-t-junction') &&
+          (t.kind === 'road-crosswalk' || t.kind === 'road-intersection') &&
           Math.hypot(t.position.x - px, t.position.z - pz) < 4.2,
       );
       if (hasNearbyCrosswalk || isCoveredByJunction(px, pz, 4.2)) continue;
@@ -582,6 +666,90 @@ export function autoJoinRoads(
   return {
     targets: out,
     primaryId,
+    formedJunction: true,
+  };
+}
+
+/**
+ * Trims/splits existing standard 2-lane roads flush to a newly placed junction
+ * so every touching or overlapping road cleanly connects to its ports and spawns crosswalks.
+ */
+export function autoJoinIntersection(
+  existing: StreetTarget[],
+  newInter: StreetTarget,
+  makeId: (suffix: string) => string,
+): AutoJoinResult {
+  if (newInter.kind !== 'road-intersection') {
+    return {
+      targets: [...existing, newInter],
+      primaryId: newInter.id,
+      formedJunction: false,
+    };
+  }
+
+  const m = getJunctionGeometryMetrics(newInter.junctionAngle, JUNCTION_HALF);
+  const cosJ = Math.cos(newInter.rotationY);
+  const sinJ = Math.sin(newInter.rotationY);
+  const axes: Array<[number, number]> = [
+    [cosJ, -sinJ],
+    [cosJ * m.ux + sinJ * m.uz, -sinJ * m.ux + cosJ * m.uz],
+  ];
+
+  const replacedExisting = new Map<string, StreetTarget[]>();
+  let formedJunction = false;
+
+  for (const e of existing) {
+    if (!isStandardStraightRoad(e)) continue;
+    const { tx: tEx, tz: tEz, nx: nEx, nz: nEz } = getRoadAxes(e.rotationY);
+    const aligned = axes.some(([ax, az]) => Math.abs(tEx * ax + tEz * az) >= 0.94);
+    if (!aligned) continue;
+
+    const dx = newInter.position.x - e.position.x;
+    const dz = newInter.position.z - e.position.z;
+    const v = dx * tEx + dz * tEz;
+    const perp = Math.abs(dx * nEx + dz * nEz);
+    const halfLE = getSegmentHalfLen(e);
+    if (perp > 2.2 || Math.abs(v) > halfLE + m.armDist + 0.65) continue;
+
+    const spans = subtractIntervals(-halfLE, halfLE, [{ lo: v - m.armDist, hi: v + m.armDist }]);
+    let longestIdx = 0;
+    for (let i = 1; i < spans.length; i++) {
+      if (spans[i][1] - spans[i][0] > spans[longestIdx][1] - spans[longestIdx][0]) {
+        longestIdx = i;
+      }
+    }
+    const pieces: StreetTarget[] = [];
+    spans.forEach(([lo, hi], idx) => {
+      const pieceId = idx === longestIdx ? e.id : makeId(`${e.id}-s${idx}`);
+      const p = makeTrimmedSegment(e, pieceId, e.position.x, e.position.z, lo, hi, tEx, tEz);
+      if (p) pieces.push(p);
+    });
+    replacedExisting.set(e.id, pieces);
+    formedJunction = true;
+  }
+
+  if (!formedJunction) {
+    return {
+      targets: [...existing, newInter],
+      primaryId: newInter.id,
+      formedJunction: false,
+    };
+  }
+
+  const out: StreetTarget[] = [];
+  for (const t of existing) {
+    const replaced = replacedExisting.get(t.id);
+    if (replaced) {
+      out.push(...replaced);
+    } else {
+      out.push(t);
+    }
+  }
+  out.push(newInter);
+
+  return {
+    targets: out,
+    primaryId: newInter.id,
     formedJunction: true,
   };
 }

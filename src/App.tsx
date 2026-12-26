@@ -45,6 +45,7 @@ import {
   CameraPresetId,
   canPlaceBuilderItem,
   DEFAULT_INPUT_CONTROLS,
+  DEFAULT_JUNCTION_ANGLE,
   FIXTURE_MAX_X,
   FIXTURE_MAX_Z,
   formatKeyCode,
@@ -53,14 +54,20 @@ import {
   getRoadSidewalkPartKeys,
   getTimeOfDayFromAmbientMode,
   InputControlsConfig,
+  isAngledJunctionKind,
   isBuildingKind,
   isMovableKind,
   isMultiLaneRoadKind,
   isRoadOrPathKind,
   isUiDisabled,
   isVehicleKind,
+  JUNCTION_ANGLE_STEP,
+  MAX_JUNCTION_ANGLE,
   MAX_MAX_FPS,
+  MAX_SIMULATION_DISTANCE,
+  MIN_JUNCTION_ANGLE,
   MIN_MAX_FPS,
+  MIN_SIMULATION_DISTANCE,
   LIGHT_SENSOR_HEAD_HEIGHT,
   LightFixture,
   MAP_HALF_X,
@@ -70,6 +77,7 @@ import {
   MIN_MOVE_SPEED,
   MIN_ROAD_LANES_PER_DIRECTION,
   MOVE_SPEED_PRESETS,
+  normalizeJunctionAngle,
   normalizeRoadLanesPerDirection,
   PhotometricStats,
   SelectedSidewalkInfo,
@@ -91,7 +99,7 @@ import {
   generatePedestrianCrossingPath,
   SCENE_PRESETS,
 } from './utils/photometrics';
-import { autoJoinRoads, isLinearPathKind } from './utils/roadJunctions';
+import { autoJoinIntersection, autoJoinRoads, isLinearPathKind } from './utils/roadJunctions';
 import {
   exportPhotometricCsvFile,
   exportSceneAsJsonFile,
@@ -142,9 +150,8 @@ const TARGET_LABELS: Record<TargetKind, string> = {
   hedge: 'Hedge',
   bench: 'Park Bench',
   'bus-stop': 'Bus Stop',
-  'road-2lane': '2-Lane Street',
-  'road-intersection': '4-Way Junction',
-  'road-t-junction': 'T-Junction',
+  'road-2lane': 'Road',
+  'road-intersection': 'Junction',
   'road-turn-90': '90° Road Turn',
   'road-curve-45': '45° Gentle Curve',
   'road-crosswalk': 'Crosswalk Road',
@@ -184,6 +191,7 @@ function clonePresetData(presetId: string) {
       ...t,
       position: { ...t.position },
       hiddenSidewalks: t.hiddenSidewalks ? [...t.hiddenSidewalks] : undefined,
+      hiddenCrosswalks: t.hiddenCrosswalks ? [...t.hiddenCrosswalks] : undefined,
     })),
   };
 }
@@ -224,6 +232,7 @@ function SimulatorApp({
       ...t,
       position: { ...t.position },
       hiddenSidewalks: t.hiddenSidewalks ? [...t.hiddenSidewalks] : undefined,
+      hiddenCrosswalks: t.hiddenCrosswalks ? [...t.hiddenCrosswalks] : undefined,
     })),
   );
   const [activeFixtureId, setActiveFixtureId] = useState<string>(
@@ -335,12 +344,30 @@ function SimulatorApp({
             : DEFAULT_INPUT_CONTROLS.maxFps;
         const sanitizedMaxFps =
           rawMaxFps <= 0 ? 0 : Math.round(clamp(rawMaxFps, MIN_MAX_FPS, MAX_MAX_FPS));
+        const rawSimDist =
+          typeof parsed.simulationDistance === 'number' &&
+          Number.isFinite(parsed.simulationDistance)
+            ? parsed.simulationDistance
+            : DEFAULT_INPUT_CONTROLS.simulationDistance;
+        const { betterRoadBuilder: oldBetterRoadBuilder, ...restParsed } = parsed as typeof parsed & {
+          betterRoadBuilder?: boolean;
+          legacyRoadBuilder?: boolean;
+        };
         return {
           ...DEFAULT_INPUT_CONTROLS,
-          ...parsed,
+          ...restParsed,
           moveSpeed: clamp(rawSpeed, MIN_MOVE_SPEED, MAX_MOVE_SPEED),
           maxFps: sanitizedMaxFps,
-          betterRoadBuilder: Boolean(parsed.betterRoadBuilder),
+          simulationDistance: Math.round(
+            clamp(rawSimDist, MIN_SIMULATION_DISTANCE, MAX_SIMULATION_DISTANCE),
+          ),
+          legacyRoadBuilder:
+            typeof restParsed.legacyRoadBuilder === 'boolean'
+              ? restParsed.legacyRoadBuilder
+              : typeof oldBetterRoadBuilder === 'boolean'
+                ? !oldBetterRoadBuilder
+                : DEFAULT_INPUT_CONTROLS.legacyRoadBuilder,
+          clearRemovesStreetlights: Boolean(parsed.clearRemovesStreetlights),
           keybinds: {
             ...DEFAULT_INPUT_CONTROLS.keybinds,
             ...(parsed.keybinds ?? {}),
@@ -350,8 +377,17 @@ function SimulatorApp({
     } catch {
       // Ignore storage errors
     }
+    const isMobileUa =
+      typeof navigator !== 'undefined' &&
+      (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
+        navigator.userAgent || '',
+      ) ||
+        (/Macintosh/i.test(navigator.userAgent || '') &&
+          typeof navigator.maxTouchPoints === 'number' &&
+          navigator.maxTouchPoints > 1));
     return {
       ...DEFAULT_INPUT_CONTROLS,
+      simulationDistance: isMobileUa ? 90 : DEFAULT_INPUT_CONTROLS.simulationDistance,
       keybinds: { ...DEFAULT_INPUT_CONTROLS.keybinds },
     };
   });
@@ -601,7 +637,13 @@ function SimulatorApp({
                 }
                 return joined.targets;
               })()
-            : [...prev, newTarget];
+            : tool === 'road-intersection'
+              ? autoJoinIntersection(
+                  prev,
+                  newTarget,
+                  (suffix) => `tgt-${Date.now()}-${suffix}-${Math.floor(Math.random() * 1000)}`,
+                ).targets
+              : [...prev, newTarget];
         if (
           tool === 'road-crosswalk' ||
           tool === 'path-sidewalk' ||
@@ -766,6 +808,44 @@ function SimulatorApp({
     setSelectedSidewalk((cur) => (cur?.targetId === id ? null : cur));
   }, []);
 
+  const handleToggleIntersectionCrosswalk = useCallback(
+    (id: string, dir: 'N' | 'E' | 'S' | 'W') => {
+      if (targetsLockedRef.current) return;
+      setTargets((prev) =>
+        prev.map((t) => {
+          if (t.id !== id || t.kind !== 'road-intersection') return t;
+          const existing = new Set(t.hiddenCrosswalks ?? []);
+          if (existing.has(dir)) {
+            existing.delete(dir);
+          } else {
+            existing.add(dir);
+          }
+          if (existing.size === 0) {
+            const { hiddenCrosswalks: _omit, ...rest } = t;
+            return rest;
+          }
+          return { ...t, hiddenCrosswalks: Array.from(existing) };
+        }),
+      );
+    },
+    [],
+  );
+
+  const handleToggleAllIntersectionCrosswalks = useCallback((id: string) => {
+    if (targetsLockedRef.current) return;
+    setTargets((prev) =>
+      prev.map((t) => {
+        if (t.id !== id || t.kind !== 'road-intersection') return t;
+        const hasHidden = (t.hiddenCrosswalks?.length ?? 0) > 0;
+        if (hasHidden) {
+          const { hiddenCrosswalks: _omit, ...rest } = t;
+          return rest;
+        }
+        return { ...t, hiddenCrosswalks: ['N', 'E', 'S', 'W'] };
+      }),
+    );
+  }, []);
+
   const handleSetRoadLanes = useCallback((id: string, nextLanes: number) => {
     if (targetsLockedRef.current) return;
     const clamped = normalizeRoadLanesPerDirection(nextLanes);
@@ -793,6 +873,23 @@ function SimulatorApp({
           return rest;
         }
         return { ...t, hasBikeLane: true };
+      }),
+    );
+  }, []);
+
+  const handleSetJunctionAngle = useCallback((id: string, nextAngle: number) => {
+    if (targetsLockedRef.current) return;
+    const clamped = normalizeJunctionAngle(nextAngle);
+    setTargets((prev) =>
+      prev.map((t) => {
+        if (t.id !== id || !isAngledJunctionKind(t.kind)) return t;
+        const current = normalizeJunctionAngle(t.junctionAngle);
+        if (current === clamped) return t;
+        if (clamped === DEFAULT_JUNCTION_ANGLE) {
+          const { junctionAngle: _omit, ...rest } = t;
+          return rest;
+        }
+        return { ...t, junctionAngle: clamped };
       }),
     );
   }, []);
@@ -1261,7 +1358,7 @@ function SimulatorApp({
         [5.01, -5.01, Math.PI / 2],
       ];
       outer: for (const inter of targets) {
-        if (inter.kind !== 'road-intersection' && inter.kind !== 'road-t-junction') continue;
+        if (inter.kind !== 'road-intersection') continue;
         const cosT = Math.cos(inter.rotationY);
         const sinT = Math.sin(inter.rotationY);
         for (const [lx, lz, localRotY] of cornerSlots) {
@@ -1309,12 +1406,13 @@ function SimulatorApp({
 
   const handleClearTargets = useCallback(() => {
     if (targetsLockedRef.current) return;
+    const clearLights = controlsConfig.clearRemovesStreetlights;
     const cur = builderLimitsRef.current;
     if (cur) {
       const nextLimits: BuilderLimits = { ...cur };
       let changed = false;
       for (const [placedId, itemId] of Array.from(playerPlacedIdsRef.current.entries())) {
-        if (itemId === 'light') continue;
+        if (!clearLights && itemId === 'light') continue;
         playerPlacedIdsRef.current.delete(placedId);
         if (
           Object.prototype.hasOwnProperty.call(nextLimits, itemId) &&
@@ -1330,13 +1428,20 @@ function SimulatorApp({
       }
     } else {
       for (const [placedId, itemId] of Array.from(playerPlacedIdsRef.current.entries())) {
-        if (itemId !== 'light') playerPlacedIdsRef.current.delete(placedId);
+        if (clearLights || itemId !== 'light') {
+          playerPlacedIdsRef.current.delete(placedId);
+        }
       }
     }
     setTargets([]);
     setSelectedTargetId(null);
     setSelectedSidewalk(null);
-  }, []);
+    if (clearLights) {
+      setFixtures([]);
+      setActiveFixtureId('');
+      setCanvasSelectedFixtureId(null);
+    }
+  }, [controlsConfig.clearRemovesStreetlights]);
 
   const handleApplyPreset = useCallback((presetId: string) => {
     const data = clonePresetData(presetId);
@@ -1782,6 +1887,54 @@ function SimulatorApp({
                 );
               })()}
 
+            {!targetsLocked &&
+              selectedTarget &&
+              isAngledJunctionKind(selectedTarget.kind) && (() => {
+                const angleDeg = normalizeJunctionAngle(selectedTarget.junctionAngle);
+                return (
+                  <div
+                    className="flex items-center gap-1 border-l border-slate-800/80 pl-2"
+                    title="Adjust the angle between the main road and the crossing/branch road (45° to 135°)"
+                  >
+                    <span className="text-[11px] font-medium text-slate-400 pr-0.5 whitespace-nowrap">
+                      Angle
+                    </span>
+                    <button
+                      type="button"
+                      disabled={angleDeg <= MIN_JUNCTION_ANGLE}
+                      onClick={() =>
+                        handleSetJunctionAngle(selectedTarget.id, angleDeg - JUNCTION_ANGLE_STEP)
+                      }
+                      className="flex h-8 min-w-[30px] items-center justify-center rounded-md bg-slate-900/90 text-xs font-semibold text-slate-300 hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                      title={`Decrease angle by ${JUNCTION_ANGLE_STEP}°`}
+                    >
+                      −
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleSetJunctionAngle(selectedTarget.id, DEFAULT_JUNCTION_ANGLE)
+                      }
+                      className="flex h-8 items-center justify-center rounded-md px-1.5 font-mono-tabular text-xs text-cyan-300 hover:bg-slate-800/80 whitespace-nowrap"
+                      title="Click to reset angle to 90°"
+                    >
+                      {angleDeg}°
+                    </button>
+                    <button
+                      type="button"
+                      disabled={angleDeg >= MAX_JUNCTION_ANGLE}
+                      onClick={() =>
+                        handleSetJunctionAngle(selectedTarget.id, angleDeg + JUNCTION_ANGLE_STEP)
+                      }
+                      className="flex h-8 min-w-[30px] items-center justify-center rounded-md bg-slate-900/90 text-xs font-semibold text-slate-300 hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                      title={`Increase angle by ${JUNCTION_ANGLE_STEP}°`}
+                    >
+                      +
+                    </button>
+                  </div>
+                );
+              })()}
+
             {!targetsLocked && selectedTarget && getRoadSidewalkPartKeys(selectedTarget.kind).length > 0 && (
               <div className="flex items-center border-l border-slate-800/80 pl-2">
                 <button
@@ -1793,6 +1946,41 @@ function SimulatorApp({
                   {(selectedTarget.hiddenSidewalks?.length ?? 0) > 0
                     ? 'Restore Sidewalks'
                     : 'Remove Sidewalks'}
+                </button>
+              </div>
+            )}
+
+            {!targetsLocked && selectedTarget && selectedTarget.kind === 'road-intersection' && (
+              <div className="flex items-center gap-1 border-l border-slate-800/80 pl-2">
+                <span className="hidden sm:inline pr-1 text-[10px] font-medium uppercase tracking-wide text-slate-400">
+                  Crosswalks
+                </span>
+                {(['N', 'E', 'S', 'W'] as const).map((dir) => {
+                  const isHidden = (selectedTarget.hiddenCrosswalks ?? []).includes(dir);
+                  return (
+                    <button
+                      key={dir}
+                      type="button"
+                      aria-pressed={!isHidden}
+                      onClick={() => handleToggleIntersectionCrosswalk(selectedTarget.id, dir)}
+                      className={`flex h-8 min-w-[26px] items-center justify-center rounded-md px-1.5 text-[11px] font-semibold transition-colors ${
+                        isHidden
+                          ? 'bg-slate-900/60 text-slate-500 line-through hover:bg-slate-800 hover:text-slate-300'
+                          : 'bg-cyan-500/15 text-cyan-200 ring-1 ring-inset ring-cyan-500/45 hover:bg-cyan-500/25'
+                      }`}
+                      title={isHidden ? `Restore ${dir} crosswalk` : `Remove ${dir} crosswalk`}
+                    >
+                      {dir}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => handleToggleAllIntersectionCrosswalks(selectedTarget.id)}
+                  className="min-h-[32px] rounded-md bg-slate-900/90 px-2 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0"
+                  title="Toggle all crosswalks on this junction"
+                >
+                  {(selectedTarget.hiddenCrosswalks?.length ?? 0) > 0 ? 'Restore All' : 'Remove All'}
                 </button>
               </div>
             )}

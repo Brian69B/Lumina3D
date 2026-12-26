@@ -66,7 +66,6 @@ export type TargetKind =
   | 'bus-stop'
   | 'road-2lane'
   | 'road-intersection'
-  | 'road-t-junction'
   | 'road-turn-90'
   | 'road-curve-45'
   | 'road-crosswalk'
@@ -133,7 +132,6 @@ export const VALID_BUILDER_TOOLS: ReadonlySet<string> = new Set<BuilderItemId>([
   'bus-stop',
   'road-2lane',
   'road-intersection',
-  'road-t-junction',
   'road-turn-90',
   'road-curve-45',
   'road-crosswalk',
@@ -395,8 +393,6 @@ export function getRoadSidewalkPartKeys(kind: TargetKind): string[] {
       return ['north', 'south'];
     case 'road-intersection':
       return ['nw', 'ne', 'sw', 'se'];
-    case 'road-t-junction':
-      return ['back', 'sw', 'se'];
     case 'road-turn-90':
     case 'road-curve-45':
       return ['inner', 'outer'];
@@ -434,9 +430,11 @@ export interface StreetTarget {
   height?: number; // Custom height (Y) in meters for building targets
   length?: number; // Custom depth (Z) for buildings or segment length (X) for modular roads/paths
   junctionType?: 'cross' | 'tee' | 'corner'; // Square junction variant for modular paths/sidewalks
+  junctionAngle?: number; // Crossing/branch road angle in degrees (45..135, default 90) for junctions
   lanesPerDirection?: number; // Straight road lanes per direction (1=2 lanes, 2=4 lanes, 3=6 lanes, 4=8 lanes)
   hasBikeLane?: boolean; // Dedicated curb-side green bike lanes on both sides of straight/crosswalk roads
   hiddenSidewalks?: string[]; // Removed attached sidewalk part keys for road targets
+  hiddenCrosswalks?: string[]; // Removed crosswalk leg keys ('E','W','S','N') for junctions
   hidden?: boolean; // Per-object visibility toggle (e.g. light sensors)
   motion?: 'walk' | 'drive';
   routeId?: StreetRouteId;
@@ -611,7 +609,9 @@ export interface InputControlsConfig {
   rotateSensitivity: number;
   zoomSensitivity: number;
   maxFps: number;
-  betterRoadBuilder: boolean;
+  simulationDistance: number;
+  legacyRoadBuilder: boolean;
+  clearRemovesStreetlights: boolean;
   keybinds: Record<KeybindAction, string>;
 }
 
@@ -625,6 +625,124 @@ export const MIN_MAX_FPS = 15;
 export const MAX_MAX_FPS = 240;
 export const MAX_FPS_PRESETS: readonly number[] = [30, 45, 60, 90, 120, 0];
 
+export const MIN_SIMULATION_DISTANCE = 25;
+export const MAX_SIMULATION_DISTANCE = 250;
+export const DEFAULT_SIMULATION_DISTANCE = 250;
+export const SIMULATION_DISTANCE_PRESETS: readonly number[] = [
+  25, 50, 75, 100, 150, 250,
+];
+
+export const MIN_JUNCTION_ANGLE = 45;
+export const MAX_JUNCTION_ANGLE = 135;
+export const JUNCTION_ANGLE_STEP = 15;
+export const DEFAULT_JUNCTION_ANGLE = 90;
+
+export function isAngledJunctionKind(kind: TargetKind): boolean {
+  return kind === 'road-intersection';
+}
+
+export function normalizeJunctionAngle(angle?: number): number {
+  if (angle === undefined || !Number.isFinite(angle)) return DEFAULT_JUNCTION_ANGLE;
+  return Math.round(
+    Math.max(MIN_JUNCTION_ANGLE, Math.min(MAX_JUNCTION_ANGLE, angle)),
+  );
+}
+
+export interface JunctionGeometryMetrics {
+  angleDeg: number;
+  theta: number;
+  ux: number;
+  uz: number;
+  armDist: number;
+  corners: {
+    nw: [number, number];
+    ne: [number, number];
+    sw: [number, number];
+    se: [number, number];
+  };
+}
+
+export function getJunctionGeometryMetrics(
+  angleDeg?: number,
+  halfW = 4.5,
+): JunctionGeometryMetrics {
+  const a = normalizeJunctionAngle(angleDeg);
+  const theta = (a * Math.PI) / 180;
+  const cosT = Math.cos(theta);
+  const sinT = Math.sin(theta);
+  const cornerX = (sm: number, sc: number): number =>
+    (sm * halfW * cosT - sc * halfW) / sinT;
+  const armDist = (halfW * (1 + Math.abs(cosT))) / sinT;
+  return {
+    angleDeg: a,
+    theta,
+    ux: cosT,
+    uz: sinT,
+    armDist,
+    corners: {
+      nw: [cornerX(-1, 1), -halfW],
+      ne: [cornerX(-1, -1), -halfW],
+      sw: [cornerX(1, 1), halfW],
+      se: [cornerX(1, -1), halfW],
+    },
+  };
+}
+
+export const MIN_TURN_ANGLE = 15;
+export const MAX_TURN_ANGLE = 135;
+export const DEFAULT_TURN_ANGLE = 90;
+
+export function normalizeTurnAngle(angle?: number): number {
+  if (angle === undefined || !Number.isFinite(angle)) return DEFAULT_TURN_ANGLE;
+  return Math.round(
+    Math.max(MIN_TURN_ANGLE, Math.min(MAX_TURN_ANGLE, angle)),
+  );
+}
+
+export interface AdaptiveTurnMetrics {
+  bendDeg: number; // Turn deflection angle in degrees (15..135; 90 = right-angle corner)
+  phi: number; // Deflection angle in radians
+  radius: number; // Centerline arc radius (>= 6.0m so inner curb never folds)
+  rInner: number; // Inner road edge radius (radius - 4.5)
+  rOuter: number; // Outer road edge radius (radius + 4.5)
+  trimDist: number; // Distance from tangent corner vertex to either port
+  pivotX: number; // Arc center X in local space (-trimDist)
+  pivotZ: number; // Arc center Z in local space (+radius)
+  startAng: number; // Polar start angle (PI/2 - phi)
+  endAng: number; // Polar end angle (PI/2)
+  portBx: number; // Port B X in local space (trimDist * cos(phi))
+  portBz: number; // Port B Z in local space (trimDist * sin(phi))
+  normBx: number; // Port B outward normal X (cos(phi))
+  normBz: number; // Port B outward normal Z (sin(phi))
+}
+
+export function getAdaptiveTurnMetrics(angleDeg?: number): AdaptiveTurnMetrics {
+  const bendDeg = normalizeTurnAngle(angleDeg);
+  const phi = (bendDeg * Math.PI) / 180;
+  const tanHalf = Math.tan(phi * 0.5);
+  const baseTrim = 6.0;
+  const radius = Math.max(6.0, baseTrim / tanHalf);
+  const trimDist = radius * tanHalf;
+  const cosPhi = Math.cos(phi);
+  const sinPhi = Math.sin(phi);
+  return {
+    bendDeg,
+    phi,
+    radius,
+    rInner: radius - 4.5,
+    rOuter: radius + 4.5,
+    trimDist,
+    pivotX: -trimDist,
+    pivotZ: radius,
+    startAng: Math.PI * 0.5 - phi,
+    endAng: Math.PI * 0.5,
+    portBx: trimDist * cosPhi,
+    portBz: trimDist * sinPhi,
+    normBx: cosPhi,
+    normBz: sinPhi,
+  };
+}
+
 export const DEFAULT_INPUT_CONTROLS: InputControlsConfig = {
   rotateMouseButton: 'right',
   panMouseButton: 'left',
@@ -632,7 +750,9 @@ export const DEFAULT_INPUT_CONTROLS: InputControlsConfig = {
   rotateSensitivity: 1.0,
   zoomSensitivity: 1.0,
   maxFps: 0,
-  betterRoadBuilder: false,
+  simulationDistance: DEFAULT_SIMULATION_DISTANCE,
+  legacyRoadBuilder: false,
+  clearRemovesStreetlights: false,
   keybinds: {
     moveForward: 'KeyW',
     moveBackward: 'KeyS',

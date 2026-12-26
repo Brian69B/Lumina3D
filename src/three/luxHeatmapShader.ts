@@ -12,7 +12,7 @@ import {
 } from '../utils/photometrics';
 
 const INITIAL_HEATMAP_CAPACITY = 32;
-const MAX_HEATMAP_SHADER_ITERATIONS = 512;
+const MAX_HEATMAP_SHADER_ITERATIONS = 64;
 const SHIELD_LUT_WIDTH = 256;
 const LIGHT_DATA_WIDTH = 4;
 

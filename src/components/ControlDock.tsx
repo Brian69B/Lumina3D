@@ -28,12 +28,10 @@ import {
   Footprints,
   Fuel,
   Gauge,
-  GitFork,
   GraduationCap,
   Hammer,
   Home,
   Hotel,
-  Keyboard,
   Landmark,
   LayoutGrid,
   Lightbulb,
@@ -91,10 +89,10 @@ import {
   rgbToHex,
   SCENE_PRESETS,
 } from '../utils/photometrics';
-import { ControlsTabPanel, SettingsTabPanel } from './ControlsTabPanel';
+import { SettingsTabPanel } from './ControlsTabPanel';
 import { LightShieldDial } from './LightShieldDial';
 
-type DockTab = 'lighting' | 'builder' | 'fixtures' | 'presets' | 'settings' | 'controls';
+type DockTab = 'lighting' | 'builder' | 'fixtures' | 'presets' | 'settings';
 
 interface ControlDockProps {
   collapsed: boolean;
@@ -229,24 +227,17 @@ const BUILDER_CATALOG: Array<{
 }> = [
   {
     id: 'road-2lane',
-    label: '2-Lane Street',
+    label: 'Road',
     detail: '8×9m asphalt',
     category: 'Roads & Paths',
     icon: Route,
   },
   {
     id: 'road-intersection',
-    label: '4-Way Junction',
+    label: 'Junction',
     detail: '9×9m intersection',
     category: 'Roads & Paths',
     icon: LayoutGrid,
-  },
-  {
-    id: 'road-t-junction',
-    label: 'T-Junction',
-    detail: '9×9m 3-way branch',
-    category: 'Roads & Paths',
-    icon: GitFork,
   },
   {
     id: 'road-turn-90',
@@ -774,7 +765,6 @@ export const ControlDock = memo(function ControlDock({
     ...(!hideTabScene ? [{ id: 'fixtures' as const, label: 'Scene', icon: Lightbulb }] : []),
     ...(!hideTabPresets ? [{ id: 'presets' as const, label: 'Presets', icon: Camera }] : []),
     ...(!hideTabSettings ? [{ id: 'settings' as const, label: 'Settings', icon: Settings }] : []),
-    ...(!hideTabControls ? [{ id: 'controls' as const, label: 'Controls', icon: Keyboard }] : []),
   ];
 
   useEffect(() => {
@@ -1818,18 +1808,27 @@ export const ControlDock = memo(function ControlDock({
                       <span>No Sidewalks</span>
                     </button>
                     )}
-                    {!targetsLocked && !hideBuilderClearButton && (
-                    <button
-                      type="button"
-                      disabled={targets.length === 0}
-                      onClick={onClearTargets}
-                      className="flex min-h-[36px] items-center gap-1.5 rounded-md bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-400 hover:bg-rose-500/15 hover:text-rose-300 disabled:opacity-40 whitespace-nowrap shrink-0"
-                      title="Clear all placed targets"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      <span>Clear ({targets.length})</span>
-                    </button>
-                    )}
+                    {!targetsLocked && !hideBuilderClearButton && (() => {
+                      const clearCount = controlsConfig.clearRemovesStreetlights
+                        ? targets.length + fixtures.length
+                        : targets.length;
+                      return (
+                        <button
+                          type="button"
+                          disabled={clearCount === 0}
+                          onClick={onClearTargets}
+                          className="flex min-h-[36px] items-center gap-1.5 rounded-md bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-400 hover:bg-rose-500/15 hover:text-rose-300 disabled:opacity-40 whitespace-nowrap shrink-0"
+                          title={
+                            controlsConfig.clearRemovesStreetlights
+                              ? 'Clear all placed objects and streetlights'
+                              : 'Clear all placed targets'
+                          }
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>Clear ({clearCount})</span>
+                        </button>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -2653,14 +2652,7 @@ export const ControlDock = memo(function ControlDock({
                 controlsConfig={controlsConfig}
                 onUpdateControlsConfig={onUpdateControlsConfig}
                 onResetControlsConfig={onResetControlsConfig}
-              />
-            )}
-
-            {effectiveTab === 'controls' && (
-              <ControlsTabPanel
-                controlsConfig={controlsConfig}
-                onUpdateControlsConfig={onUpdateControlsConfig}
-                onResetControlsConfig={onResetControlsConfig}
+                hideControlsSubTab={hideTabControls}
               />
             )}
           </div>

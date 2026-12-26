@@ -17,6 +17,11 @@ import {
   getTimeOfDayKelvin,
   InputControlsConfig,
   isBuildingKind,
+  DEFAULT_JUNCTION_ANGLE,
+  getAdaptiveTurnMetrics,
+  getJunctionGeometryMetrics,
+  isAngledJunctionKind,
+  normalizeTurnAngle,
   isMultiLaneRoadKind,
   isRoadOrPathKind,
   isVehicleKind,
@@ -27,6 +32,7 @@ import {
   MAX_TIME_OF_DAY,
   MIN_TIME_OF_DAY,
   MouseDragButton,
+  normalizeJunctionAngle,
   normalizeRoadLanesPerDirection,
   PhotometricStats,
   SelectedSidewalkInfo,
@@ -808,20 +814,15 @@ function buildRoadLaneGraph(roadEntries: RoadSpatialEntry[]): RoadLaneGraph {
         pushWorldEdge(pW.inId, pE.outId, [{ x: nodes[pE.outId].x, z: nodes[pE.outId].z }]);
         pushWorldEdge(pE.inId, pW.outId, [{ x: nodes[pW.outId].x, z: nodes[pW.outId].z }]);
       }
-    } else if (kind === 'road-intersection' || kind === 'road-t-junction') {
-      const portSpecs: Array<[number, number, number, number]> =
-        kind === 'road-t-junction'
-          ? [
-              [4.5, 0, 1, 0],
-              [-4.5, 0, -1, 0],
-              [0, 4.5, 0, 1],
-            ]
-          : [
-              [4.5, 0, 1, 0],
-              [0, -4.5, 0, -1],
-              [-4.5, 0, -1, 0],
-              [0, 4.5, 0, 1],
-            ];
+    } else if (kind === 'road-intersection') {
+      const metrics = getJunctionGeometryMetrics(target.junctionAngle, 4.5);
+      const d = metrics.armDist;
+      const portSpecs: Array<[number, number, number, number]> = [
+        [d, 0, 1, 0],
+        [-metrics.ux * d, -metrics.uz * d, -metrics.ux, -metrics.uz],
+        [-d, 0, -1, 0],
+        [metrics.ux * d, metrics.uz * d, metrics.ux, metrics.uz],
+      ];
       const localPorts = portSpecs.map(([lx, lz, nx, nz]) => addLocalPort(lx, lz, nx, nz));
       for (let i = 0; i < localPorts.length; i++) {
         for (let j = 0; j < localPorts.length; j++) {
@@ -870,22 +871,26 @@ function buildRoadLaneGraph(roadEntries: RoadSpatialEntry[]): RoadLaneGraph {
         }
       }
     } else if (kind === 'road-turn-90') {
-      const pW = addLocalPort(-6.0, 0, -1, 0);
-      const pS = addLocalPort(0, 6.0, 0, 1);
+      const tm = getAdaptiveTurnMetrics(target.junctionAngle);
+      const pW = addLocalPort(-tm.trimDist, 0, -1, 0);
+      const pS = addLocalPort(tm.portBx, tm.portBz, tm.normBx, tm.normBz);
+      const steps = Math.max(4, Math.round(6 * (tm.bendDeg / 90)));
 
       const innerPts: Array<{ x: number; z: number }> = [];
-      const rInner = 6.0 - ROAD_LANE_OFFSET;
-      for (const u of [0.25, 0.5, 0.75, 1.0]) {
-        const ang = (1 - u) * (Math.PI / 2);
-        innerPts.push(toW(-6 + rInner * Math.cos(ang), 6 - rInner * Math.sin(ang)));
+      const rInner = tm.radius - ROAD_LANE_OFFSET;
+      for (let i = 1; i <= steps; i++) {
+        const u = i / steps;
+        const ang = tm.endAng - u * tm.phi;
+        innerPts.push(toW(tm.pivotX + rInner * Math.cos(ang), tm.pivotZ - rInner * Math.sin(ang)));
       }
       pushWorldEdge(pW.inId, pS.outId, innerPts);
 
       const outerPts: Array<{ x: number; z: number }> = [];
-      const rOuter = 6.0 + ROAD_LANE_OFFSET;
-      for (const u of [0.25, 0.5, 0.75, 1.0]) {
-        const ang = u * (Math.PI / 2);
-        outerPts.push(toW(-6 + rOuter * Math.cos(ang), 6 - rOuter * Math.sin(ang)));
+      const rOuter = tm.radius + ROAD_LANE_OFFSET;
+      for (let i = 1; i <= steps; i++) {
+        const u = i / steps;
+        const ang = tm.startAng + u * tm.phi;
+        outerPts.push(toW(tm.pivotX + rOuter * Math.cos(ang), tm.pivotZ - rOuter * Math.sin(ang)));
       }
       pushWorldEdge(pS.inId, pW.outId, outerPts);
     } else if (kind === 'road-curve-45') {
@@ -1228,20 +1233,22 @@ function buildWalkGraph(
         addEdge(nMid, sMid, true);
       }
     } else if (kind === 'road-intersection') {
+      const armMask = entry.armMask ?? 0;
+      const hiddenCrosswalks = new Set(entry.target.hiddenCrosswalks ?? []);
       const corners: Record<'nw' | 'ne' | 'sw' | 'se', number> = {
         nw: -1,
         ne: -1,
         sw: -1,
         se: -1,
       };
-      const specs: Array<['nw' | 'ne' | 'sw' | 'se', number, number]> = [
-        ['nw', -5.95, -5.95],
-        ['ne', 5.95, -5.95],
-        ['sw', -5.95, 5.95],
-        ['se', 5.95, 5.95],
+      const specs: Array<['nw' | 'ne' | 'sw' | 'se', number, number, number]> = [
+        ['nw', -5.95, -5.95, 2 | 8],
+        ['ne', 5.95, -5.95, 1 | 8],
+        ['sw', -5.95, 5.95, 2 | 4],
+        ['se', 5.95, 5.95, 1 | 4],
       ];
-      for (const [key, lx, lz] of specs) {
-        if (hiddenSet.has(key)) continue;
+      for (const [key, lx, lz, adjMask] of specs) {
+        if (hiddenSet.has(key) || (armMask & adjMask) === 0) continue;
         const cId = addLocal(lx, lz, true);
         corners[key] = cId;
         const sx = Math.sign(lx);
@@ -1249,28 +1256,17 @@ function buildWalkGraph(
         addEdge(cId, addLocal(sx * 4.5, lz, false, sx, 0), false);
         addEdge(cId, addLocal(lx, sz * 4.5, false, 0, sz), false);
       }
-      if (corners.nw >= 0 && corners.ne >= 0) addEdge(corners.nw, corners.ne, true);
-      if (corners.sw >= 0 && corners.se >= 0) addEdge(corners.sw, corners.se, true);
-      if (corners.nw >= 0 && corners.sw >= 0) addEdge(corners.nw, corners.sw, true);
-      if (corners.ne >= 0 && corners.se >= 0) addEdge(corners.ne, corners.se, true);
-    } else if (kind === 'road-t-junction') {
-      // Sidewalks only (no unmarked crosswalks across T-junction legs)
-      if (!hiddenSet.has('back')) {
-        const bW = addLocal(-4.5, -5.95, false, -1, 0);
-        const bM = addLocal(0, -5.95, true);
-        const bE = addLocal(4.5, -5.95, false, 1, 0);
-        addEdge(bW, bM, false);
-        addEdge(bM, bE, false);
+      if (corners.nw >= 0 && corners.ne >= 0 && (armMask & 8) !== 0 && !hiddenCrosswalks.has('N')) {
+        addEdge(corners.nw, corners.ne, true);
       }
-      if (!hiddenSet.has('sw')) {
-        const swC = addLocal(-5.95, 5.95, true);
-        addEdge(swC, addLocal(-4.5, 5.95, false, -1, 0), false);
-        addEdge(swC, addLocal(-5.95, 4.5, false, 0, 1), false);
+      if (corners.sw >= 0 && corners.se >= 0 && (armMask & 4) !== 0 && !hiddenCrosswalks.has('S')) {
+        addEdge(corners.sw, corners.se, true);
       }
-      if (!hiddenSet.has('se')) {
-        const seC = addLocal(5.95, 5.95, true);
-        addEdge(seC, addLocal(4.5, 5.95, false, 1, 0), false);
-        addEdge(seC, addLocal(5.95, 4.5, false, 0, 1), false);
+      if (corners.nw >= 0 && corners.sw >= 0 && (armMask & 2) !== 0 && !hiddenCrosswalks.has('W')) {
+        addEdge(corners.nw, corners.sw, true);
+      }
+      if (corners.ne >= 0 && corners.se >= 0 && (armMask & 1) !== 0 && !hiddenCrosswalks.has('E')) {
+        addEdge(corners.ne, corners.se, true);
       }
     } else if (kind === 'road-roundabout') {
       const armMask = entry.armMask ?? 15;
@@ -1327,10 +1323,24 @@ function buildWalkGraph(
       }
     } else if (kind === 'road-turn-90') {
       if (!hiddenSet.has('outer')) {
-        const r = 12.0;
-        const a = addLocal(-6.0 + r * Math.cos(Math.PI / 2), 6.0 - r * Math.sin(Math.PI / 2), false, -1, 0);
-        const m = addLocal(-6.0 + r * Math.cos(Math.PI / 4), 6.0 - r * Math.sin(Math.PI / 4), true);
-        const b = addLocal(-6.0 + r * Math.cos(0), 6.0 - r * Math.sin(0), false, 0, 1);
+        const tm = getAdaptiveTurnMetrics(entry.target.junctionAngle);
+        const r = tm.rOuter + 1.5;
+        const midAng = (tm.startAng + tm.endAng) * 0.5;
+        const a = addLocal(
+          tm.pivotX + r * Math.cos(tm.endAng),
+          tm.pivotZ - r * Math.sin(tm.endAng),
+          false,
+          -1,
+          0,
+        );
+        const m = addLocal(tm.pivotX + r * Math.cos(midAng), tm.pivotZ - r * Math.sin(midAng), true);
+        const b = addLocal(
+          tm.pivotX + r * Math.cos(tm.startAng),
+          tm.pivotZ - r * Math.sin(tm.startAng),
+          false,
+          tm.normBx,
+          tm.normBz,
+        );
         addEdge(a, m, false);
         addEdge(m, b, false);
       }
@@ -1534,7 +1544,6 @@ function getActorBaseSpeed(kind: TargetKind, rotY: number): number {
 const ROAD_PORT_DIMS: Partial<Record<TargetKind, { halfL: number; halfW: number }>> = {
   'road-2lane': { halfL: 4.0, halfW: 4.5 },
   'road-intersection': { halfL: 4.5, halfW: 4.5 },
-  'road-t-junction': { halfL: 4.5, halfW: 4.5 },
   'road-turn-90': { halfL: 6.0, halfW: 6.0 },
   'road-curve-45': { halfL: 7.5, halfW: 5.5 },
   'road-crosswalk': { halfL: 3.0, halfW: 4.5 },
@@ -1560,6 +1569,7 @@ function getSegmentLocalPorts(
   rotY: number,
   length?: number,
   junctionType?: 'cross' | 'tee' | 'corner',
+  junctionAngle?: number,
 ): SegmentPort[] {
   const dims = ROAD_PORT_DIMS[kind];
   if (!dims) return [];
@@ -1574,16 +1584,20 @@ function getSegmentLocalPorts(
   const halfL = isCustomLenKind && length && length > 0 ? length * 0.5 : dims.halfL;
 
   let raw: Array<[number, number, number, number]>;
-  if (kind === 'road-t-junction') {
+  if (kind === 'road-intersection') {
+    const m = getJunctionGeometryMetrics(junctionAngle, 4.5);
+    const d = m.armDist;
     raw = [
-      [4.5, 0, 1, 0],
-      [-4.5, 0, -1, 0],
-      [0, 4.5, 0, 1],
+      [d, 0, 1, 0],
+      [-d, 0, -1, 0],
+      [m.ux * d, m.uz * d, m.ux, m.uz],
+      [-m.ux * d, -m.uz * d, -m.ux, -m.uz],
     ];
   } else if (kind === 'road-turn-90') {
+    const tm = getAdaptiveTurnMetrics(junctionAngle);
     raw = [
-      [-6.0, 0, -1, 0],
-      [0, 6.0, 0, 1],
+      [-tm.trimDist, 0, -1, 0],
+      [tm.portBx, tm.portBz, tm.normBx, tm.normBz],
     ];
   } else if (kind === 'road-curve-45') {
     raw = [
@@ -1633,6 +1647,7 @@ interface RoadSpatialEntry {
   sin: number;
   maxRadiusSq: number;
   armMask?: number;
+  intersectionLegYaws?: Partial<Record<'E' | 'W' | 'S' | 'N', number>>;
   hiddenSet: Set<string>;
 }
 
@@ -1658,7 +1673,13 @@ function getRoundaboutArmMask(rbTarget: StreetTarget, allTargets: StreetTarget[]
     let connected = false;
     for (const other of allTargets) {
       if (other.id === rbTarget.id || !ROAD_PORT_DIMS[other.kind]) continue;
-      const otherPorts = getSegmentLocalPorts(other.kind, other.rotationY, other.length);
+      const otherPorts = getSegmentLocalPorts(
+        other.kind,
+        other.rotationY,
+        other.length,
+        other.junctionType,
+        other.junctionAngle,
+      );
       for (const tp of otherPorts) {
         if (tp.nx * nx + tp.nz * nz > -0.7) continue;
         const ox = other.position.x + tp.ox;
@@ -1680,10 +1701,73 @@ function getRoundaboutArmMask(rbTarget: StreetTarget, allTargets: StreetTarget[]
   return connectedCount >= 2 ? mask : 15;
 }
 
+function getIntersectionConnectionInfo(
+  intTarget: StreetTarget,
+  allTargets: StreetTarget[],
+): { armMask: number; legYaws: Partial<Record<'E' | 'W' | 'S' | 'N', number>> } {
+  const m = getJunctionGeometryMetrics(intTarget.junctionAngle, 4.5);
+  const d = m.armDist;
+  const cos = Math.cos(intTarget.rotationY);
+  const sin = Math.sin(intTarget.rotationY);
+  const armSpecs: Array<[number, 'E' | 'W' | 'S' | 'N', number, number, number, number]> = [
+    [1, 'E', d, 0, 1, 0],
+    [2, 'W', -d, 0, -1, 0],
+    [4, 'S', m.ux * d, m.uz * d, m.ux, m.uz],
+    [8, 'N', -m.ux * d, -m.uz * d, -m.ux, -m.uz],
+  ];
+
+  let armMask = 0;
+  const legYaws: Partial<Record<'E' | 'W' | 'S' | 'N', number>> = {};
+  for (const [bit, dir, lx, lz, lnx, lnz] of armSpecs) {
+    const px = intTarget.position.x + lx * cos + lz * sin;
+    const pz = intTarget.position.z - lx * sin + lz * cos;
+    const nx = lnx * cos + lnz * sin;
+    const nz = -lnx * sin + lnz * cos;
+
+    let bestDist = Infinity;
+    let bestYaw: number | undefined;
+    for (const other of allTargets) {
+      if (other.id === intTarget.id || !other.kind.startsWith('road-') || !ROAD_PORT_DIMS[other.kind]) {
+        continue;
+      }
+      const otherPorts = getSegmentLocalPorts(
+        other.kind,
+        other.rotationY,
+        other.length,
+        other.junctionType,
+        other.junctionAngle,
+      );
+      for (const tp of otherPorts) {
+        if (tp.nx * nx + tp.nz * nz > -0.7) continue;
+        const ox = other.position.x + tp.ox;
+        const oz = other.position.z + tp.oz;
+        const dist = Math.hypot(ox - px, oz - pz);
+        if (dist <= 0.9 && dist < bestDist) {
+          bestDist = dist;
+          // Convert connected road's outward direction (-tp.nx, -tp.nz) into junction local space
+          const outX = -tp.nx;
+          const outZ = -tp.nz;
+          const ldx = outX * cos - outZ * sin;
+          const ldz = outX * sin + outZ * cos;
+          bestYaw = Math.atan2(ldx, ldz);
+        }
+      }
+    }
+
+    if (bestYaw !== undefined) {
+      armMask |= bit;
+      legYaws[dir] = bestYaw;
+    }
+  }
+
+  return { armMask, legYaws };
+}
+
 function getRoadSpatialRadius(
   kind: TargetKind,
   length?: number,
   lanesPerDirection?: number,
+  junctionAngle?: number,
 ): number {
   switch (kind) {
     case 'road-2lane': {
@@ -1698,8 +1782,10 @@ function getRoadSpatialRadius(
       return 15.0;
     case 'road-curve-45':
       return 18.0;
-    case 'road-turn-90':
-      return 15.0;
+    case 'road-turn-90': {
+      const tm = getAdaptiveTurnMetrics(junctionAngle);
+      return Math.max(15.0, tm.trimDist + 9.0);
+    }
     case 'road-deadend':
     case 'road-culdesac':
       return 11.5;
@@ -1728,6 +1814,7 @@ function isPointInsideRoadTargetLocal(
   armMask = 15,
   length?: number,
   lanesPerDirection?: number,
+  junctionAngle?: number,
 ): boolean {
   switch (kind) {
     case 'road-2lane': {
@@ -1735,22 +1822,40 @@ function isPointInsideRoadTargetLocal(
       const halfW = getStraightRoadWidth(lanesPerDirection) * 0.5;
       return Math.abs(lx) <= halfL + 0.04 && Math.abs(lz) <= halfW + 0.04;
     }
-    case 'road-intersection':
+    case 'road-intersection': {
+      if (normalizeJunctionAngle(junctionAngle) === DEFAULT_JUNCTION_ANGLE) {
+        return (
+          Math.hypot(lx, lz) <= 4.54 ||
+          ((armMask & 1) !== 0 && lx >= 0 && lx <= 7.92 && Math.abs(lz) <= 4.54) ||
+          ((armMask & 2) !== 0 && lx <= 0 && lx >= -7.92 && Math.abs(lz) <= 4.54) ||
+          ((armMask & 4) !== 0 && lz >= 0 && lz <= 7.92 && Math.abs(lx) <= 4.54) ||
+          ((armMask & 8) !== 0 && lz <= 0 && lz >= -7.92 && Math.abs(lx) <= 4.54)
+        );
+      }
+      const m = getJunctionGeometryMetrics(junctionAngle, 4.5);
+      const maxArm = m.armDist + 0.04;
+      const along = lx * m.ux + lz * m.uz;
+      const across = Math.abs(lx * m.uz - lz * m.ux);
       return (
-        (Math.abs(lx) <= 4.54 && Math.abs(lz) <= 4.54) ||
-        (Math.abs(lx) <= 4.44 && Math.abs(lz) <= 7.92) ||
-        (Math.abs(lz) <= 4.44 && Math.abs(lx) <= 7.92)
+        Math.hypot(lx, lz) <= 4.54 ||
+        ((armMask & 1) !== 0 && lx >= 0 && lx <= maxArm && Math.abs(lz) <= 4.54) ||
+        ((armMask & 2) !== 0 && lx <= 0 && lx >= -maxArm && Math.abs(lz) <= 4.54) ||
+        ((armMask & 4) !== 0 && along >= 0 && along <= maxArm && across <= 4.54) ||
+        ((armMask & 8) !== 0 && along <= 0 && along >= -maxArm && across <= 4.54)
       );
-    case 'road-t-junction':
-      return Math.abs(lx) <= 4.54 && Math.abs(lz) <= 4.54;
+    }
     case 'road-crosswalk': {
       const halfW = getStraightRoadWidth(lanesPerDirection) * 0.5;
       return Math.abs(lx) <= 3.04 && Math.abs(lz) <= halfW + 0.04;
     }
     case 'road-turn-90': {
-      if (lx < -6.04 || lz > 6.04) return false;
-      const r = Math.hypot(lx + 6, lz - 6);
-      return r >= 1.46 && r <= 10.54;
+      const tm = getAdaptiveTurnMetrics(junctionAngle);
+      const dx = lx - tm.pivotX;
+      const dz = -(lz - tm.pivotZ);
+      const r = Math.hypot(dx, dz);
+      if (r < tm.rInner - 0.04 || r > tm.rOuter + 0.04) return false;
+      const ang = Math.atan2(dz, dx);
+      return ang >= tm.startAng - 0.02 && ang <= tm.endAng + 0.02;
     }
     case 'road-curve-45': {
       const dx = lx + 4.95;
@@ -1786,6 +1891,7 @@ function getSidewalkPartKeyLocal(
   armMask = 15,
   length?: number,
   lanesPerDirection?: number,
+  junctionAngle?: number,
 ): string | null {
   const ax = Math.abs(lx);
   const az = Math.abs(lz);
@@ -1803,20 +1909,20 @@ function getSidewalkPartKeyLocal(
     }
     case 'road-intersection':
       if (ax >= 4.5 && ax <= 7.24 && az >= 4.5 && az <= 7.24 && !(ax < 4.74 && az < 4.74)) {
+        const adjMask = (lx < 0 ? 2 : 1) | (lz < 0 ? 8 : 4);
+        if ((armMask & adjMask) === 0) return null;
         return `${lz < 0 ? 'n' : 's'}${lx < 0 ? 'w' : 'e'}`;
       }
       return null;
-    case 'road-t-junction':
-      if (ax <= 4.5 && lz >= -7.24 && lz <= -4.74) return 'back';
-      if (ax >= 4.5 && ax <= 7.24 && lz >= 4.5 && lz <= 7.24 && !(ax < 4.74 && lz < 4.74)) {
-        return lx < 0 ? 'sw' : 'se';
-      }
-      return null;
     case 'road-turn-90': {
-      if (lx < -6.0 || lz > 6.0) return null;
-      const r = Math.hypot(lx + 6, lz - 6);
-      if (r >= 10.74 && r <= 13.24) return 'outer';
-      if (r <= 1.26) return 'inner';
+      const tm = getAdaptiveTurnMetrics(junctionAngle);
+      const dx = lx - tm.pivotX;
+      const dz = -(lz - tm.pivotZ);
+      const r = Math.hypot(dx, dz);
+      const ang = Math.atan2(dz, dx);
+      if (ang < tm.startAng || ang > tm.endAng) return null;
+      if (r >= tm.rOuter + 0.24 && r <= tm.rOuter + 2.74) return 'outer';
+      if (r >= Math.max(0, tm.rInner - 2.74) && r <= tm.rInner - 0.24) return 'inner';
       return null;
     }
     case 'road-curve-45': {
@@ -1875,8 +1981,17 @@ function isPointInsideTargetSidewalkLocal(
   length?: number,
   hiddenSet?: Set<string>,
   lanesPerDirection?: number,
+  junctionAngle?: number,
 ): boolean {
-  const partKey = getSidewalkPartKeyLocal(kind, lx, lz, armMask, length, lanesPerDirection);
+  const partKey = getSidewalkPartKeyLocal(
+    kind,
+    lx,
+    lz,
+    armMask,
+    length,
+    lanesPerDirection,
+    junctionAngle,
+  );
   if (!partKey) return false;
   return !hiddenSet || !hiddenSet.has(partKey);
 }
@@ -1916,6 +2031,7 @@ function isPointInsideModularRoadway(
         entry.armMask,
         entry.target.length,
         entry.target.lanesPerDirection,
+        entry.target.junctionAngle,
       )
     ) {
       return true;
@@ -2181,6 +2297,7 @@ function classifySidewalkAtPoint(
         entry.target.length,
         entry.hiddenSet,
         entry.target.lanesPerDirection,
+        entry.target.junctionAngle,
       )
     ) {
       return 'road';
@@ -2280,10 +2397,25 @@ function detectSoftwareGl(): boolean {
   }
 }
 
+function detectMobileDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isTouchMac =
+    /Macintosh/i.test(ua) &&
+    typeof navigator.maxTouchPoints === 'number' &&
+    navigator.maxTouchPoints > 1;
+  return (
+    /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua) ||
+    isTouchMac
+  );
+}
+
 export class StreetSimulatorScene {
   private container: HTMLElement;
   private callbacks: SceneCallbacks;
   private isSoftwareGl: boolean;
+  private isMobile: boolean;
+  private contextLost = false;
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
@@ -2345,9 +2477,18 @@ export class StreetSimulatorScene {
   private sidewalkTex: THREE.CanvasTexture;
   private curbMat: THREE.MeshStandardMaterial;
   private sidewalkMat: THREE.MeshStandardMaterial;
+  private sidewalkPickerMat: THREE.MeshBasicMaterial;
   private selectedSidewalkMat: THREE.MeshStandardMaterial;
   private gasStationRoadMat: THREE.MeshStandardMaterial;
+  private sidewalkMaskCanvas: HTMLCanvasElement;
+  private sidewalkMaskCtx: CanvasRenderingContext2D | null;
+  private sidewalkMaskTex: THREE.CanvasTexture;
+  private concretePlane: THREE.Mesh | null = null;
+  private roadSidewalkQuads: number[] = [];
+  private gasStationSidewalkQuads: number[] = [];
+  private doorConnectorSidewalkQuads: number[] = [];
   private sidewalkGroup = new THREE.Group();
+  private sidewalkCurbMesh: THREE.Mesh | null = null;
   private sidewalkMeshes: THREE.Mesh[] = [];
   private gasStationConnectorMesh: THREE.Mesh | null = null;
   private gasStationConnectorCurbMesh: THREE.Mesh | null = null;
@@ -2356,6 +2497,7 @@ export class StreetSimulatorScene {
   private hiddenGasStationSideCurbs = new Map<string, Set<number>>();
   private roadConnectorEntries: RoadConnectorEntry[] = [];
   private doorConnectorMesh: THREE.Mesh | null = null;
+  private doorConnectorCurbMesh: THREE.Mesh | null = null;
   private doorConnectorBoxes: Array<{
     ox: number;
     oz: number;
@@ -2453,6 +2595,7 @@ export class StreetSimulatorScene {
   private stormFlashIntensity = 0;
   private baseSkyColor = new THREE.Color(0x070a12);
   private baseFogColor = new THREE.Color(0x070a12);
+  private baseFogDensity = 0.0075;
   private baseExposure = 1.15;
   private prevShowLuxHeatmap: boolean | null = null;
   private prevLuxThreshold: number | null = null;
@@ -2544,17 +2687,20 @@ export class StreetSimulatorScene {
     this.container = container;
     this.callbacks = callbacks;
     this.isSoftwareGl = detectSoftwareGl();
+    this.isMobile = detectMobileDevice();
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
-      powerPreference: 'high-performance',
+      antialias: !this.isSoftwareGl && !this.isMobile,
+      powerPreference: this.isMobile ? 'default' : 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.15;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
+    this.renderer.setPixelRatio(
+      this.isSoftwareGl || this.isMobile ? 1 : Math.min(window.devicePixelRatio, 1.25),
+    );
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     const rect = container.getBoundingClientRect();
     const width = Math.max(rect.width, 320);
@@ -2565,11 +2711,16 @@ export class StreetSimulatorScene {
     this.renderer.domElement.style.height = '100%';
     this.renderer.domElement.style.touchAction = 'none';
     this.renderer.domElement.style.userSelect = 'none';
+    this.renderer.domElement.addEventListener('webglcontextlost', this.handleWebGLContextLost);
+    this.renderer.domElement.addEventListener(
+      'webglcontextrestored',
+      this.handleWebGLContextRestored,
+    );
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x070a12);
-    this.scene.fog = new THREE.FogExp2(0x070a12, 0.0075);
+    this.scene.fog = new THREE.Fog(0x070a12, 140, 250);
 
     // Procedural Studio Environment Map for metallic & clearcoat reflections
     const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
@@ -2618,7 +2769,8 @@ export class StreetSimulatorScene {
     this.moonLight = new THREE.DirectionalLight(0x9ab8e8, 0.26);
     this.moonLight.position.set(-16, 22, 14);
     this.moonLight.castShadow = false;
-    this.moonLight.shadow.mapSize.set(1024, 1024);
+    const moonShadowSize = this.isMobile ? 512 : 1024;
+    this.moonLight.shadow.mapSize.set(moonShadowSize, moonShadowSize);
     this.moonLight.shadow.camera.near = 1;
     this.moonLight.shadow.camera.far = 160;
     this.moonLight.shadow.camera.left = -48;
@@ -2630,13 +2782,33 @@ export class StreetSimulatorScene {
     this.scene.add(this.moonLight);
 
     // Procedural textures & shared sidewalk materials
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = this.getMaxAnisotropy();
     this.asphaltTex = createAsphaltTexture(maxAniso);
     this.sidewalkTex = createSidewalkTexture(maxAniso);
     this.sidewalkTex.repeat.set(1, 1);
     this.contactShadowTex = createContactShadowTexture();
 
     this.luxOverlayState = createLuxOverlayUniformState();
+
+    const maskW = this.isMobile || this.isSoftwareGl ? 1024 : 2048;
+    const maskH = this.isMobile || this.isSoftwareGl ? 704 : 1408;
+    this.sidewalkMaskCanvas = document.createElement('canvas');
+    this.sidewalkMaskCanvas.width = maskW;
+    this.sidewalkMaskCanvas.height = maskH;
+    this.sidewalkMaskCtx = this.sidewalkMaskCanvas.getContext('2d');
+    if (this.sidewalkMaskCtx) {
+      this.sidewalkMaskCtx.fillStyle = '#000000';
+      this.sidewalkMaskCtx.fillRect(0, 0, maskW, maskH);
+    }
+    this.sidewalkMaskTex = new THREE.CanvasTexture(this.sidewalkMaskCanvas);
+    this.sidewalkMaskTex.colorSpace = THREE.NoColorSpace;
+    this.sidewalkMaskTex.wrapS = THREE.ClampToEdgeWrapping;
+    this.sidewalkMaskTex.wrapT = THREE.ClampToEdgeWrapping;
+    this.sidewalkMaskTex.minFilter = THREE.LinearFilter;
+    this.sidewalkMaskTex.magFilter = THREE.LinearFilter;
+    this.sidewalkMaskTex.generateMipmaps = false;
+    this.sidewalkMaskTex.channel = 1;
+    this.sidewalkMaskTex.needsUpdate = true;
 
     this.curbMat = new THREE.MeshStandardMaterial({
       color: 0x475569,
@@ -2645,8 +2817,15 @@ export class StreetSimulatorScene {
     });
     this.sidewalkMat = new THREE.MeshStandardMaterial({
       map: this.sidewalkTex,
+      alphaMap: this.sidewalkMaskTex,
+      alphaTest: 0.5,
       roughness: 0.88,
       metalness: 0.02,
+    });
+    this.sidewalkPickerMat = new THREE.MeshBasicMaterial({
+      colorWrite: false,
+      depthWrite: false,
+      fog: false,
     });
     this.selectedSidewalkMat = new THREE.MeshStandardMaterial({
       map: this.sidewalkTex,
@@ -2655,6 +2834,9 @@ export class StreetSimulatorScene {
       emissiveIntensity: 0.45,
       roughness: 0.84,
       metalness: 0.04,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
     });
     this.gasStationRoadMat = new THREE.MeshStandardMaterial({
       map: getRoadPathTexture('asphalt-plain', maxAniso),
@@ -2746,13 +2928,98 @@ export class StreetSimulatorScene {
     this.scene.add(terrain);
     this.baseGroundMeshes.push(terrain);
 
+    const swW = MAP_HALF_X * 2;
+    const swD = MAP_HALF_Z * 2;
+    const concreteGeo = new THREE.PlaneGeometry(swW, swD, 1, 1);
+    const baseUv = concreteGeo.getAttribute('uv');
+    const maskUvArr = new Float32Array(baseUv.count * 2);
+    const posAttr = concreteGeo.getAttribute('position');
+    const uScale = 36 / swW;
+    const vScale = 3 / 6.2;
+    for (let i = 0; i < baseUv.count; i++) {
+      maskUvArr[i * 2] = baseUv.getX(i);
+      maskUvArr[i * 2 + 1] = baseUv.getY(i);
+      const wx = posAttr.getX(i);
+      const wz = -posAttr.getY(i);
+      baseUv.setXY(i, (wx + MAP_HALF_X) * uScale, (wz - 4.76) * vScale);
+    }
+    baseUv.needsUpdate = true;
+    concreteGeo.setAttribute('uv1', new THREE.BufferAttribute(maskUvArr, 2));
+    this.concretePlane = new THREE.Mesh(concreteGeo, this.sidewalkMat);
+    this.concretePlane.rotation.x = -Math.PI / 2;
+    this.concretePlane.position.y = 0.12;
+    this.concretePlane.receiveShadow = true;
+    this.concretePlane.visible = false;
+    this.scene.add(this.concretePlane);
+
     this.scene.add(this.sidewalkGroup);
     this.rebuildSidewalks([]);
   }
 
+  private updateConcreteMask(): void {
+    const ctx = this.sidewalkMaskCtx;
+    if (!ctx) return;
+    const w = this.sidewalkMaskCanvas.width;
+    const h = this.sidewalkMaskCanvas.height;
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, w, h);
+
+    const invW = w / (MAP_HALF_X * 2);
+    const invH = h / (MAP_HALF_Z * 2);
+    const sources = [
+      this.roadSidewalkQuads,
+      this.gasStationSidewalkQuads,
+      this.doorConnectorSidewalkQuads,
+    ];
+    let hasAny = false;
+    ctx.beginPath();
+    for (const quads of sources) {
+      if (quads.length === 0) continue;
+      hasAny = true;
+      for (let i = 0; i < quads.length; i += 8) {
+        const x0 = (quads[i] + MAP_HALF_X) * invW;
+        const y0 = (quads[i + 1] + MAP_HALF_Z) * invH;
+        const x1 = (quads[i + 2] + MAP_HALF_X) * invW;
+        const y1 = (quads[i + 3] + MAP_HALF_Z) * invH;
+        const x2 = (quads[i + 4] + MAP_HALF_X) * invW;
+        const y2 = (quads[i + 5] + MAP_HALF_Z) * invH;
+        const x3 = (quads[i + 6] + MAP_HALF_X) * invW;
+        const y3 = (quads[i + 7] + MAP_HALF_Z) * invH;
+        const area2 =
+          (x1 - x0) * (y2 - y0) -
+          (y1 - y0) * (x2 - x0) +
+          (x2 - x0) * (y3 - y0) -
+          (y2 - y0) * (x3 - x0);
+        ctx.moveTo(x0, y0);
+        if (area2 >= 0) {
+          ctx.lineTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.lineTo(x3, y3);
+        } else {
+          ctx.lineTo(x3, y3);
+          ctx.lineTo(x2, y2);
+          ctx.lineTo(x1, y1);
+        }
+        ctx.closePath();
+      }
+    }
+    if (hasAny) {
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 0.45;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+    }
+    this.sidewalkMaskTex.needsUpdate = true;
+    if (this.concretePlane) {
+      this.concretePlane.visible = hasAny;
+    }
+  }
+
   private buildWeatherAtmosphereSystems(): void {
     // 1. Clear-night starfield dome
-    const starCount = this.isSoftwareGl ? 220 : 480;
+    const starCount = this.isSoftwareGl || this.isMobile ? 180 : 420;
     const starPos = new Float32Array(starCount * 3);
     for (let i = 0; i < starCount; i++) {
       const theta = Math.random() * Math.PI * 2;
@@ -2851,7 +3118,7 @@ export class StreetSimulatorScene {
     this.scene.add(this.sunGroup);
 
     // 2. Camera-centered falling rain streaks
-    const rainCount = this.isSoftwareGl ? 480 : 1500;
+    const rainCount = this.isSoftwareGl || this.isMobile ? 420 : 1200;
     const positions = new Float32Array(rainCount * 6);
     const offsets = new Float32Array(rainCount * 3);
     const speeds = new Float32Array(rainCount);
@@ -2878,7 +3145,7 @@ export class StreetSimulatorScene {
     this.scene.add(this.rainLines);
 
     // 3. Expanding rain splash ripples on wet pavement
-    const rippleCount = this.isSoftwareGl ? 18 : 42;
+    const rippleCount = this.isSoftwareGl || this.isMobile ? 16 : 36;
     const rippleGeo = new THREE.RingGeometry(0.11, 0.145, 16);
     rippleGeo.rotateX(-Math.PI / 2);
     const rippleMat = new THREE.MeshBasicMaterial({
@@ -2925,7 +3192,7 @@ export class StreetSimulatorScene {
     this.fogMistTex = new THREE.CanvasTexture(mistCanvas);
     this.fogWispsGroup = new THREE.Group();
     this.fogWispsGroup.visible = false;
-    const wispCount = this.isSoftwareGl ? 10 : 18;
+    const wispCount = this.isSoftwareGl || this.isMobile ? 8 : 16;
     this.fogWispData = [];
     for (let i = 0; i < wispCount; i++) {
       const baseOpacity = 0.08 + Math.random() * 0.06;
@@ -2971,7 +3238,7 @@ export class StreetSimulatorScene {
       sCtx.fillRect(0, 0, 32, 32);
     }
     this.snowTex = new THREE.CanvasTexture(snowCanvas);
-    const snowCount = this.isSoftwareGl ? 360 : 1200;
+    const snowCount = this.isSoftwareGl || this.isMobile ? 320 : 1000;
     const snowPos = new Float32Array(snowCount * 3);
     const snowOffsets = new Float32Array(snowCount * 3);
     const snowSpeeds = new Float32Array(snowCount);
@@ -3020,6 +3287,10 @@ export class StreetSimulatorScene {
       vVals: number[];
       localPoint: (u: number, v: number) => [number, number];
     }>,
+    skirtPositions: number[],
+    skirtNormals: number[],
+    skirtIndices: number[],
+    topQuads: number[],
   ): { geometry: THREE.BufferGeometry; centerX: number; centerZ: number } {
     const positions: number[] = [];
     const normals: number[] = [];
@@ -3060,6 +3331,7 @@ export class StreetSimulatorScene {
       } else {
         indices.push(base, base + 2, base + 1, base, base + 3, base + 2);
       }
+      topQuads.push(x0, z0, x1, z1, x2, z2, x3, z3);
     };
 
     const pushSkirtQuad = (
@@ -3088,16 +3360,15 @@ export class StreetSimulatorScene {
       }
       const unx = (p1z - p0z) / len;
       const unz = -(p1x - p0x) / len;
-      const base = positions.length / 3;
-      positions.push(
+      const base = skirtPositions.length / 3;
+      skirtPositions.push(
         p0x, topY, p0z,
         p1x, topY, p1z,
         p1x, 0, p1z,
         p0x, 0, p0z,
       );
-      for (let k = 0; k < 4; k++) normals.push(unx, 0, unz);
-      uvs.push(0, 0.1, len * uScale, 0.1, len * uScale, 0, 0, 0);
-      indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+      for (let k = 0; k < 4; k++) skirtNormals.push(unx, 0, unz);
+      skirtIndices.push(base, base + 1, base + 2, base, base + 2, base + 3);
     };
 
     const isClaimedEarlier = (wx: number, wz: number): boolean => {
@@ -3116,6 +3387,7 @@ export class StreetSimulatorScene {
             prev.target.length,
             prev.hiddenSet,
             prev.target.lanesPerDirection,
+            prev.target.junctionAngle,
           )
         ) {
           return true;
@@ -3241,14 +3513,20 @@ export class StreetSimulatorScene {
     const roadEntries: RoadSpatialEntry[] = [];
     for (const t of targets) {
       if (!t.kind.startsWith('road-')) continue;
-      const r = getRoadSpatialRadius(t.kind, t.length, t.lanesPerDirection);
-      const armMask = t.kind === 'road-roundabout' ? getRoundaboutArmMask(t, targets) : undefined;
+      const r = getRoadSpatialRadius(t.kind, t.length, t.lanesPerDirection, t.junctionAngle);
+      const interInfo =
+        t.kind === 'road-intersection' ? getIntersectionConnectionInfo(t, targets) : undefined;
+      const armMask =
+        t.kind === 'road-roundabout'
+          ? getRoundaboutArmMask(t, targets)
+          : interInfo?.armMask;
       roadEntries.push({
         target: t,
         cos: Math.cos(t.rotationY),
         sin: Math.sin(t.rotationY),
         maxRadiusSq: r * r,
         armMask,
+        intersectionLegYaws: interInfo?.legYaws,
         hiddenSet: new Set(t.hiddenSidewalks ?? []),
       });
     }
@@ -3258,7 +3536,9 @@ export class StreetSimulatorScene {
       const mesh = child as THREE.Mesh;
       if (mesh.geometry) mesh.geometry.dispose();
     }
+    this.sidewalkCurbMesh = null;
     this.sidewalkMeshes = [];
+    this.roadSidewalkQuads = [];
     this.modularRoadEntries = roadEntries;
     this.rebuildRoadConnectors(roadEntries, targets);
     this.roundaboutEntries = [];
@@ -3276,14 +3556,11 @@ export class StreetSimulatorScene {
           yieldLineR: isMini ? 6.25 : 10.1,
           approachMaxR: isMini ? 16.0 : 23.5,
         });
-      } else if (
-        entry.target.kind === 'road-intersection' ||
-        entry.target.kind === 'road-t-junction'
-      ) {
+      } else if (entry.target.kind === 'road-intersection') {
         this.intersectionEntries.push({
           x: entry.target.position.x,
           z: entry.target.position.z,
-          stopBarDist: entry.target.kind === 'road-t-junction' ? 3.05 : 7.72,
+          stopBarDist: 7.72,
         });
       } else if (entry.target.kind === 'road-crosswalk') {
         this.crosswalkEntries.push({
@@ -3327,9 +3604,15 @@ export class StreetSimulatorScene {
     }
 
     if (roadEntries.length === 0) {
+      this.updateConcreteMask();
       this.refreshGroundPickMeshes();
       return;
     }
+
+    const skirtPositions: number[] = [];
+    const skirtNormals: number[] = [];
+    const skirtIndices: number[] = [];
+    const roadTopQuads: number[] = [];
 
     const lin = (a: number, b: number, segs: number): number[] => {
       const arr: number[] = [];
@@ -3362,6 +3645,10 @@ export class StreetSimulatorScene {
         roadEntries,
         targets,
         patches,
+        skirtPositions,
+        skirtNormals,
+        skirtIndices,
+        roadTopQuads,
       );
       if (!geometry.index || geometry.index.count === 0) {
         geometry.dispose();
@@ -3383,10 +3670,12 @@ export class StreetSimulatorScene {
           z: Math.round(centerZ * 10) / 10,
         },
       };
+      const isSelected = key === this.selectedSidewalkKey;
       const mesh = new THREE.Mesh(
         geometry,
-        key === this.selectedSidewalkKey ? this.selectedSidewalkMat : this.sidewalkMat,
+        isSelected ? this.selectedSidewalkMat : this.sidewalkPickerMat,
       );
+      mesh.position.y = isSelected ? 0.002 : 0;
       mesh.receiveShadow = true;
       mesh.userData.selectSidewalkKey = key;
       mesh.userData.sidewalkInfo = info;
@@ -3424,51 +3713,126 @@ export class StreetSimulatorScene {
           { uVals: lin(-3, 3, 12), vVals: lin(swIn, swOut, 4), localPoint: (lx, lz) => [lx, lz] },
         ]);
       } else if (kind === 'road-intersection') {
-        for (const sx of [-1, 1]) {
-          for (const sz of [-1, 1]) {
-            const partKey = `${sz < 0 ? 'n' : 's'}${sx < 0 ? 'w' : 'e'}`;
-            const ax0 = sx < 0 ? sx * 4.74 : sx * 4.5;
-            const ax1 = sx < 0 ? sx * 4.5 : sx * 4.74;
-            const bx0 = sx < 0 ? sx * 7.24 : sx * 4.74;
-            const bx1 = sx < 0 ? sx * 4.74 : sx * 7.24;
-            const az0 = sz < 0 ? sz * 7.24 : sz * 4.74;
-            const az1 = sz < 0 ? sz * 4.74 : sz * 7.24;
-            const bz0 = sz < 0 ? sz * 7.24 : sz * 4.5;
-            const bz1 = sz < 0 ? sz * 4.5 : sz * 7.24;
-            emitSidewalkPart(entry, idx, partKey, [
-              { uVals: [ax0, ax1], vVals: lin(az0, az1, 4), localPoint: (lx, lz) => [lx, lz] },
-              { uVals: lin(bx0, bx1, 5), vVals: lin(bz0, bz1, 5), localPoint: (lx, lz) => [lx, lz] },
-            ]);
+        const armMask = entry.armMask ?? 0;
+        const angleDeg = normalizeJunctionAngle(entry.target.junctionAngle);
+        if (angleDeg === DEFAULT_JUNCTION_ANGLE) {
+          for (const sx of [-1, 1]) {
+            for (const sz of [-1, 1]) {
+              const adjMask = (sx < 0 ? 2 : 1) | (sz < 0 ? 8 : 4);
+              if ((armMask & adjMask) === 0) continue;
+              const partKey = `${sz < 0 ? 'n' : 's'}${sx < 0 ? 'w' : 'e'}`;
+              const ax0 = sx < 0 ? sx * 4.74 : sx * 4.5;
+              const ax1 = sx < 0 ? sx * 4.5 : sx * 4.74;
+              const bx0 = sx < 0 ? sx * 7.24 : sx * 4.74;
+              const bx1 = sx < 0 ? sx * 4.74 : sx * 7.24;
+              const az0 = sz < 0 ? sz * 7.24 : sz * 4.74;
+              const az1 = sz < 0 ? sz * 4.74 : sz * 7.24;
+              const bz0 = sz < 0 ? sz * 7.24 : sz * 4.5;
+              const bz1 = sz < 0 ? sz * 4.5 : sz * 7.24;
+              emitSidewalkPart(entry, idx, partKey, [
+                { uVals: [ax0, ax1], vVals: lin(az0, az1, 4), localPoint: (lx, lz) => [lx, lz] },
+                { uVals: lin(bx0, bx1, 5), vVals: lin(bz0, bz1, 5), localPoint: (lx, lz) => [lx, lz] },
+              ]);
+            }
+          }
+        } else {
+          const m = getJunctionGeometryMetrics(angleDeg, 4.5);
+          const mIn = getJunctionGeometryMetrics(angleDeg, 4.74);
+          const mOut = getJunctionGeometryMetrics(angleDeg, 7.24);
+          const bPerpX = m.uz;
+          const bPerpZ = -m.ux;
+          const cornerSpecs: Array<{
+            key: 'nw' | 'ne' | 'sw' | 'se';
+            adjMask: number;
+            hSign: 1 | -1;
+            bSign: 1 | -1;
+            hPerp: -1 | 1;
+            bPerp: -1 | 1;
+          }> = [
+            { key: 'nw', adjMask: 2 | 8, hSign: -1, bSign: -1, hPerp: -1, bPerp: -1 },
+            { key: 'ne', adjMask: 1 | 8, hSign: 1, bSign: -1, hPerp: -1, bPerp: 1 },
+            { key: 'sw', adjMask: 2 | 4, hSign: -1, bSign: 1, hPerp: 1, bPerp: -1 },
+            { key: 'se', adjMask: 1 | 4, hSign: 1, bSign: 1, hPerp: 1, bPerp: 1 },
+          ];
+          for (const cs of cornerSpecs) {
+            if ((armMask & cs.adjMask) === 0) continue;
+            const cIn = mIn.corners[cs.key];
+            const cOut = mOut.corners[cs.key];
+            const hBit = cs.hSign > 0 ? 1 : 2;
+            const bBit = cs.bSign > 0 ? 4 : 8;
+            const patches: Array<{
+              uVals: number[];
+              vVals: number[];
+              localPoint: (u: number, v: number) => [number, number];
+            }> = [];
+            if ((armMask & hBit) !== 0 && cs.hSign * (m.armDist * cs.hSign - cIn[0]) > 0.05) {
+              const xEnd = cs.hSign * m.armDist;
+              const u0 = Math.min(cIn[0], xEnd);
+              const u1 = Math.max(cIn[0], xEnd);
+              const z0 = cs.hPerp > 0 ? 4.74 : -7.24;
+              const z1 = cs.hPerp > 0 ? 7.24 : -4.74;
+              patches.push({
+                uVals: lin(u0, u1, 6),
+                vVals: lin(z0, z1, 4),
+                localPoint: (u, v) => [u, v],
+              });
+            }
+            if ((armMask & bBit) !== 0) {
+              const cAlong = cIn[0] * (m.ux * cs.bSign) + cIn[1] * (m.uz * cs.bSign);
+              const gap = m.armDist - cAlong;
+              if (gap > 0.05) {
+                const bx = m.ux * cs.bSign;
+                const bz = m.uz * cs.bSign;
+                const px = bPerpX * cs.bPerp;
+                const pz = bPerpZ * cs.bPerp;
+                patches.push({
+                  uVals: lin(cAlong, m.armDist, 6),
+                  vVals: lin(4.74, 7.24, 4),
+                  localPoint: (u, v) => [bx * u + px * v, bz * u + pz * v],
+                });
+              }
+            }
+            if ((armMask & cs.adjMask) === cs.adjMask) {
+              patches.push({
+                uVals: lin(0, 1, 3),
+                vVals: lin(0, 1, 3),
+                localPoint: (u, v) => {
+                  const p0x = cIn[0] + (cOut[0] - cIn[0]) * v;
+                  const p0z = cIn[1] + (cOut[1] - cIn[1]) * v;
+                  const xEdge = cs.hSign * Math.max(Math.abs(cIn[0]), Math.abs(cOut[0]));
+                  const p1x = xEdge;
+                  const p1z = cIn[1] + (cOut[1] - cIn[1]) * v;
+                  return [p0x + (p1x - p0x) * u, p0z + (p1z - p0z) * u];
+                },
+              });
+            }
+            if (patches.length > 0) {
+              emitSidewalkPart(entry, idx, cs.key, patches);
+            }
           }
         }
-      } else if (kind === 'road-t-junction') {
-        emitSidewalkPart(entry, idx, 'back', [
-          { uVals: lin(-4.5, 4.5, 18), vVals: lin(-7.24, -4.74, 4), localPoint: (lx, lz) => [lx, lz] },
-        ]);
-        for (const sx of [-1, 1]) {
-          const partKey = sx < 0 ? 'sw' : 'se';
-          const ax0 = sx < 0 ? sx * 4.74 : sx * 4.5;
-          const ax1 = sx < 0 ? sx * 4.5 : sx * 4.74;
-          const bx0 = sx < 0 ? sx * 7.24 : sx * 4.74;
-          const bx1 = sx < 0 ? sx * 4.74 : sx * 7.24;
-          emitSidewalkPart(entry, idx, partKey, [
-            { uVals: [ax0, ax1], vVals: lin(4.74, 7.24, 4), localPoint: (lx, lz) => [lx, lz] },
-            { uVals: lin(bx0, bx1, 5), vVals: lin(4.5, 7.24, 5), localPoint: (lx, lz) => [lx, lz] },
-          ]);
-        }
       } else if (kind === 'road-turn-90') {
+        const tm = getAdaptiveTurnMetrics(entry.target.junctionAngle);
+        const outerSegs = Math.max(12, Math.round(24 * (tm.bendDeg / 90)));
+        const innerSegs = Math.max(10, Math.round(14 * (tm.bendDeg / 90)));
         emitSidewalkPart(entry, idx, 'outer', [
           {
-            uVals: lin(0, Math.PI / 2, 24),
-            vVals: lin(10.74, 13.24, 4),
-            localPoint: (ang, r) => [-6 + r * Math.cos(ang), 6 - r * Math.sin(ang)],
+            uVals: lin(tm.startAng, tm.endAng, outerSegs),
+            vVals: lin(tm.rOuter + 0.24, tm.rOuter + 2.74, 4),
+            localPoint: (ang, r) => [
+              tm.pivotX + r * Math.cos(ang),
+              tm.pivotZ - r * Math.sin(ang),
+            ],
           },
         ]);
         emitSidewalkPart(entry, idx, 'inner', [
           {
-            uVals: lin(0, Math.PI / 2, 14),
-            vVals: lin(0.02, 1.26, 3),
-            localPoint: (ang, r) => [-6 + r * Math.cos(ang), 6 - r * Math.sin(ang)],
+            uVals: lin(tm.startAng, tm.endAng, innerSegs),
+            vVals: lin(Math.max(0.02, tm.rInner - 2.74), tm.rInner - 0.24, 3),
+            localPoint: (ang, r) => [
+              tm.pivotX + r * Math.cos(ang),
+              tm.pivotZ - r * Math.sin(ang),
+            ],
           },
         ]);
       } else if (kind === 'road-curve-45') {
@@ -3576,6 +3940,20 @@ export class StreetSimulatorScene {
       }
     }
 
+    if (skirtIndices.length > 0) {
+      const curbGeo = new THREE.BufferGeometry();
+      curbGeo.setAttribute('position', new THREE.Float32BufferAttribute(skirtPositions, 3));
+      curbGeo.setAttribute('normal', new THREE.Float32BufferAttribute(skirtNormals, 3));
+      curbGeo.setIndex(skirtIndices);
+      curbGeo.computeBoundingSphere();
+      const curbMesh = new THREE.Mesh(curbGeo, this.curbMat);
+      curbMesh.receiveShadow = true;
+      this.sidewalkGroup.add(curbMesh);
+      this.sidewalkCurbMesh = curbMesh;
+    }
+
+    this.roadSidewalkQuads = roadTopQuads;
+    this.updateConcreteMask();
     this.refreshGroundPickMeshes();
   }
 
@@ -3599,6 +3977,7 @@ export class StreetSimulatorScene {
       this.gasStationSidewalkMesh = null;
     }
     this.gasStationSidewalkIds.clear();
+    this.gasStationSidewalkQuads = [];
     this.hiddenGasStationSideCurbs.clear();
 
     const nextConnectors: RoadConnectorEntry[] = [];
@@ -4225,6 +4604,7 @@ export class StreetSimulatorScene {
                 } else {
                   swIndices.push(swBase, swBase + 2, swBase + 1, swBase, swBase + 3, swBase + 2);
                 }
+                this.gasStationSidewalkQuads.push(x00, z00, x10, z10, x11, z11, x01, z01);
 
                 // Inner curb lip separating the side sidewalk from the asphalt forecourt
                 const innerCurbLen = swEndDir - swStartDir;
@@ -4340,8 +4720,8 @@ export class StreetSimulatorScene {
         swGeo.setAttribute('uv', new THREE.Float32BufferAttribute(swUvs, 2));
         swGeo.setIndex(swIndices);
         swGeo.computeBoundingSphere();
-        const mesh = new THREE.Mesh(swGeo, this.sidewalkMat);
-        mesh.receiveShadow = true;
+        const mesh = new THREE.Mesh(swGeo, this.sidewalkPickerMat);
+        mesh.receiveShadow = false;
         this.scene.add(mesh);
         this.gasStationSidewalkMesh = mesh;
       }
@@ -4380,6 +4760,12 @@ export class StreetSimulatorScene {
       this.doorConnectorMesh.geometry.dispose();
       this.doorConnectorMesh = null;
     }
+    if (this.doorConnectorCurbMesh) {
+      this.scene.remove(this.doorConnectorCurbMesh);
+      this.doorConnectorCurbMesh.geometry.dispose();
+      this.doorConnectorCurbMesh = null;
+    }
+    this.doorConnectorSidewalkQuads = [];
     this.doorConnectorBoxes = [];
     this.buildingEntrances = [];
 
@@ -4401,6 +4787,7 @@ export class StreetSimulatorScene {
       });
 
     if (roadEntries.length === 0 && pathSidewalks.length === 0) {
+      this.updateConcreteMask();
       this.refreshGroundPickMeshes();
       return;
     }
@@ -4480,6 +4867,10 @@ export class StreetSimulatorScene {
     const normals: number[] = [];
     const uvs: number[] = [];
     const indices: number[] = [];
+    const skirtPositions: number[] = [];
+    const skirtNormals: number[] = [];
+    const skirtIndices: number[] = [];
+    const doorTopQuads: number[] = [];
     const uScale = 36 / (MAP_HALF_X * 2);
     const vScale = 3 / 6.2;
     const topY = 0.12;
@@ -4512,6 +4903,7 @@ export class StreetSimulatorScene {
       } else {
         indices.push(base, base + 2, base + 1, base, base + 3, base + 2);
       }
+      doorTopQuads.push(x0, z0, x1, z1, x2, z2, x3, z3);
     };
 
     const pushSkirtQuad = (
@@ -4540,16 +4932,15 @@ export class StreetSimulatorScene {
       }
       const unx = (p1z - p0z) / len;
       const unz = -(p1x - p0x) / len;
-      const base = positions.length / 3;
-      positions.push(
+      const base = skirtPositions.length / 3;
+      skirtPositions.push(
         p0x, topY, p0z,
         p1x, topY, p1z,
         p1x, 0, p1z,
         p0x, 0, p0z,
       );
-      for (let k = 0; k < 4; k++) normals.push(unx, 0, unz);
-      uvs.push(0, 0.1, len * uScale, 0.1, len * uScale, 0, 0, 0);
-      indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+      for (let k = 0; k < 4; k++) skirtNormals.push(unx, 0, unz);
+      skirtIndices.push(base, base + 1, base + 2, base, base + 2, base + 3);
     };
 
     const MAX_WALKWAY_DIST = 11.0;
@@ -4917,12 +5308,26 @@ export class StreetSimulatorScene {
       geo.setIndex(indices);
       geo.computeBoundingSphere();
 
-      const mesh = new THREE.Mesh(geo, this.sidewalkMat);
-      mesh.receiveShadow = true;
+      const mesh = new THREE.Mesh(geo, this.sidewalkPickerMat);
+      mesh.receiveShadow = false;
       this.scene.add(mesh);
       this.doorConnectorMesh = mesh;
     }
 
+    if (skirtIndices.length > 0) {
+      const curbGeo = new THREE.BufferGeometry();
+      curbGeo.setAttribute('position', new THREE.Float32BufferAttribute(skirtPositions, 3));
+      curbGeo.setAttribute('normal', new THREE.Float32BufferAttribute(skirtNormals, 3));
+      curbGeo.setIndex(skirtIndices);
+      curbGeo.computeBoundingSphere();
+      const curbMesh = new THREE.Mesh(curbGeo, this.curbMat);
+      curbMesh.receiveShadow = true;
+      this.scene.add(curbMesh);
+      this.doorConnectorCurbMesh = curbMesh;
+    }
+
+    this.doorConnectorSidewalkQuads = doorTopQuads;
+    this.updateConcreteMask();
     this.refreshGroundPickMeshes();
   }
 
@@ -5002,7 +5407,7 @@ export class StreetSimulatorScene {
     };
     this.applyControlsConfig();
     this.controls.update();
-    if (!config.betterRoadBuilder) {
+    if (config.legacyRoadBuilder) {
       this.clearRoadLinkAnchor();
     }
     if (prevMaxFps !== config.maxFps && this.fpsTimerId) {
@@ -5280,7 +5685,7 @@ export class StreetSimulatorScene {
   }
 
   private isTwoPointRoadTool(tool: BuilderTool): boolean {
-    if (!this.controlsConfig.betterRoadBuilder) return false;
+    if (this.controlsConfig.legacyRoadBuilder) return false;
     return (
       tool === 'road-2lane' ||
       tool === 'path-sidewalk' ||
@@ -5340,6 +5745,7 @@ export class StreetSimulatorScene {
         target.rotationY,
         target.length,
         target.junctionType,
+        target.junctionAngle,
       );
       const dirX = Math.cos(target.rotationY);
       const dirZ = -Math.sin(target.rotationY);
@@ -5459,7 +5865,13 @@ export class StreetSimulatorScene {
     for (const target of this.currentTargets) {
       if (target.id === excludeTargetId) continue;
       if (!ROAD_PORT_DIMS[target.kind]) continue;
-      const tPorts = getSegmentLocalPorts(target.kind, target.rotationY, target.length);
+      const tPorts = getSegmentLocalPorts(
+        target.kind,
+        target.rotationY,
+        target.length,
+        target.junctionType,
+        target.junctionAngle,
+      );
       for (const tp of tPorts) {
         const px = target.position.x + tp.ox;
         const pz = target.position.z + tp.oz;
@@ -5555,7 +5967,7 @@ export class StreetSimulatorScene {
     let foundSnap = false;
 
     for (const target of this.currentTargets) {
-      if (target.kind !== 'road-intersection' && target.kind !== 'road-t-junction') {
+      if (target.kind !== 'road-intersection') {
         continue;
       }
       const cosT = Math.cos(target.rotationY);
@@ -5674,6 +6086,7 @@ export class StreetSimulatorScene {
           entry.target.length,
           entry.hiddenSet,
           entry.target.lanesPerDirection,
+          entry.target.junctionAngle,
         )
       ) {
         return true;
@@ -6628,6 +7041,27 @@ export class StreetSimulatorScene {
     this.pendingSidewalkClick = null;
   };
 
+  private getMaxAnisotropy(): number {
+    const raw = this.renderer.capabilities.getMaxAnisotropy();
+    return this.isMobile ? Math.min(2, raw) : Math.min(8, raw);
+  }
+
+  private handleWebGLContextLost = (event: Event): void => {
+    event.preventDefault();
+    this.contextLost = true;
+    cancelAnimationFrame(this.frameId);
+    if (this.fpsTimerId) {
+      clearTimeout(this.fpsTimerId);
+      this.fpsTimerId = 0;
+    }
+    this.renderBusy = false;
+  };
+
+  private handleWebGLContextRestored = (): void => {
+    this.contextLost = false;
+    this.requestRender();
+  };
+
   public onResize = () => {
     if (this.disposed) return;
     const rect = this.container.getBoundingClientRect();
@@ -7025,9 +7459,10 @@ export class StreetSimulatorScene {
       }
 
       (this.scene.background as THREE.Color).copy(skyCol);
-      const fog = this.scene.fog as THREE.FogExp2;
+      this.baseFogDensity = fogDensity;
+      const fog = this.scene.fog as THREE.Fog;
       fog.color.copy(fogCol);
-      fog.density = fogDensity;
+      this.updateSimulationFog();
 
       this.hemiLight.color.copy(hemiSkyCol);
       this.hemiLight.groundColor.copy(hemiGroundCol);
@@ -7169,7 +7604,7 @@ export class StreetSimulatorScene {
         )
         .map(
           (t) =>
-            `${t.id}:${t.kind}:${t.position.x.toFixed(2)},${t.position.z.toFixed(2)},${t.rotationY.toFixed(3)},${t.width ?? 0},${t.length ?? 0},${t.lanesPerDirection ?? 1},${t.hasBikeLane ? 1 : 0},${(t.hiddenSidewalks ?? []).join(',')}`,
+            `${t.id}:${t.kind}:${t.position.x.toFixed(2)},${t.position.z.toFixed(2)},${t.rotationY.toFixed(3)},${t.width ?? 0},${t.length ?? 0},${t.lanesPerDirection ?? 1},${t.junctionAngle ?? 90},${t.hasBikeLane ? 1 : 0},${(t.hiddenSidewalks ?? []).join(',')},${(t.hiddenCrosswalks ?? []).join(',')}`,
         )
         .join('|');
       if (roadSig !== this.lastRoadSignature) {
@@ -7191,7 +7626,7 @@ export class StreetSimulatorScene {
         )
         .map(
           (t) =>
-            `${t.id}:${t.kind}:${t.position.x.toFixed(2)},${t.position.z.toFixed(2)},${t.rotationY.toFixed(3)},${t.width ?? 0},${t.length ?? 0},${t.lanesPerDirection ?? 1},${t.hasBikeLane ? 1 : 0},${(t.hiddenSidewalks ?? []).join(',')}`,
+            `${t.id}:${t.kind}:${t.position.x.toFixed(2)},${t.position.z.toFixed(2)},${t.rotationY.toFixed(3)},${t.width ?? 0},${t.length ?? 0},${t.lanesPerDirection ?? 1},${t.junctionAngle ?? 90},${t.hasBikeLane ? 1 : 0},${(t.hiddenSidewalks ?? []).join(',')},${(t.hiddenCrosswalks ?? []).join(',')}`,
         )
         .join('|');
       if (roadLayoutChanged || doorLayoutSig !== this.lastDoorLayoutSignature) {
@@ -7200,13 +7635,12 @@ export class StreetSimulatorScene {
       }
     }
     for (const mesh of this.sidewalkMeshes) {
-      const wantMat =
-        mesh.userData.selectSidewalkKey === selectedSidewalkKey
-          ? this.selectedSidewalkMat
-          : this.sidewalkMat;
+      const isSelected = mesh.userData.selectSidewalkKey === selectedSidewalkKey;
+      const wantMat = isSelected ? this.selectedSidewalkMat : this.sidewalkPickerMat;
       if (mesh.material !== wantMat) {
         mesh.material = wantMat;
       }
+      mesh.position.y = isSelected ? 0.002 : 0;
     }
 
     // 2. Sync Light Fixtures (only when fixtures, selected fixture, or beam toggle changed)
@@ -7229,7 +7663,10 @@ export class StreetSimulatorScene {
       }
 
       let enabledShadowCount = 0;
+      let enabledPointShadowCount = 0;
       let activeGoboCount = 0;
+      const maxShadowLights = this.isMobile ? 1 : 2;
+      const maxGoboLights = this.isMobile ? 2 : 4;
       const orderedFixtures = [...fixtures].sort((a, b) =>
         a.id === selectedFixtureId ? -1 : b.id === selectedFixtureId ? 1 : 0,
       );
@@ -7237,7 +7674,7 @@ export class StreetSimulatorScene {
         let entry = this.lightEntries.get(f.id);
         if (!entry) {
           const spotLight = new THREE.SpotLight(0xffffff, 0, 55, Math.PI / 4, 0.32, 2);
-          spotLight.shadow.mapSize.set(1024, 1024);
+          spotLight.shadow.mapSize.set(512, 512);
           spotLight.shadow.camera.near = 0.35;
           spotLight.shadow.camera.far = 42;
           spotLight.shadow.bias = -0.0005;
@@ -7247,7 +7684,7 @@ export class StreetSimulatorScene {
           spotLight.target = spotTarget;
 
           const pointLight = new THREE.PointLight(0xffffff, 0, 48, 2);
-          pointLight.shadow.mapSize.set(512, 512);
+          pointLight.shadow.mapSize.set(256, 256);
           pointLight.shadow.camera.near = 0.08;
           pointLight.shadow.camera.far = 36;
           pointLight.shadow.bias = -0.004;
@@ -7327,7 +7764,7 @@ export class StreetSimulatorScene {
         const maxHalfRad = getEffectiveHalfAngleRad(maxEffectiveAngle);
         const solidAngle = Math.max(2 * Math.PI * (1 - Math.cos(halfRad)), 0.008);
         const baseIntensity = f.enabled ? (f.lumens / solidAngle) * 0.042 : 0;
-        const canShadow = !this.isSoftwareGl && f.enabled && enabledShadowCount < 3;
+        const canShadow = !this.isSoftwareGl && f.enabled && enabledShadowCount < maxShadowLights;
         if (canShadow) enabledShadowCount++;
 
         let openSectorCount = 0;
@@ -7363,17 +7800,28 @@ export class StreetSimulatorScene {
           entry.pointLight.intensity = pointBase * openRatio * (0.25 + 0.75 * blend);
 
           entry.spotLight.castShadow = canShadow && blend < 0.35;
-          entry.pointLight.castShadow = canShadow && blend >= 0.35 && openRatio > 0.05;
+          const allowPointShadow =
+            !this.isMobile &&
+            canShadow &&
+            blend >= 0.35 &&
+            openRatio > 0.05 &&
+            enabledPointShadowCount < 1;
+          entry.pointLight.castShadow = allowPointShadow;
+          if (allowPointShadow) enabledPointShadowCount++;
         }
 
-        entry.spotLight.visible = f.enabled && entry.spotLight.intensity > 0.001;
-        entry.pointLight.visible = f.enabled && entry.pointLight.intensity > 0.001;
+        const spotDesiredVisible = f.enabled && entry.spotLight.intensity > 0.001;
+        const pointDesiredVisible = f.enabled && entry.pointLight.intensity > 0.001;
+        entry.spotLight.userData.simDesiredVisible = spotDesiredVisible;
+        entry.pointLight.userData.simDesiredVisible = pointDesiredVisible;
+        entry.spotLight.visible = !entry.poleRefs.root.userData.simCulled && spotDesiredVisible;
+        entry.pointLight.visible = !entry.poleRefs.root.userData.simCulled && pointDesiredVisible;
 
         if (
           (shieldMask === 0 && !hasCustomAngles) ||
           !f.enabled ||
           entry.spotLight.intensity <= 0.001 ||
-          activeGoboCount >= 6
+          activeGoboCount >= maxGoboLights
         ) {
           if (entry.spotLight.map !== null) {
             entry.spotLight.map = null;
@@ -7445,7 +7893,7 @@ export class StreetSimulatorScene {
         }
       }
 
-      const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+      const maxAniso = this.getMaxAnisotropy();
       const nextVehicles: StreetTarget[] = [];
       const nextPedestrians: StreetTarget[] = [];
 
@@ -7457,6 +7905,11 @@ export class StreetSimulatorScene {
         const colorKey = t.color ?? '';
         const lenKey = isRoadOrPathKind(t.kind) ? (t.length ?? 0) : 0;
         const juncKey = t.junctionType ?? '';
+        const juncAngleKey = isAngledJunctionKind(t.kind)
+          ? normalizeJunctionAngle(t.junctionAngle)
+          : t.kind === 'road-turn-90'
+            ? normalizeTurnAngle(t.junctionAngle)
+            : DEFAULT_JUNCTION_ANGLE;
         const lanesKey = isMultiLaneRoadKind(t.kind)
           ? normalizeRoadLanesPerDirection(t.lanesPerDirection)
           : 1;
@@ -7467,6 +7920,7 @@ export class StreetSimulatorScene {
             group.userData.targetColor !== colorKey ||
             group.userData.targetLength !== lenKey ||
             group.userData.targetJunctionType !== juncKey ||
+            group.userData.targetJunctionAngle !== juncAngleKey ||
             group.userData.targetLanes !== lanesKey ||
             group.userData.targetBikeLane !== bikeLaneKey)
         ) {
@@ -7488,11 +7942,13 @@ export class StreetSimulatorScene {
             t.lanesPerDirection,
             t.junctionType,
             t.hasBikeLane,
+            juncAngleKey,
           );
           group.userData.targetKind = t.kind;
           group.userData.targetColor = colorKey;
           group.userData.targetLength = lenKey;
           group.userData.targetJunctionType = juncKey;
+          group.userData.targetJunctionAngle = juncAngleKey;
           group.userData.targetLanes = lanesKey;
           group.userData.targetBikeLane = bikeLaneKey;
           attachLuxOverlayToObject(group, this.luxOverlayState);
@@ -7711,7 +8167,31 @@ export class StreetSimulatorScene {
         const groundY = this.getGroundPlacementHeight(liveX, liveZ, t.kind);
         group.position.set(liveX, groundY, liveZ);
         group.rotation.y = liveRotY;
+        group.userData.simDesiredHidden = Boolean(t.hidden);
+        group.userData.simRadius =
+          t.kind === 'road-2lane' ||
+          t.kind === 'road-crosswalk' ||
+          t.kind === 'path-sidewalk' ||
+          t.kind === 'path-raised-sidewalk' ||
+          t.kind === 'path-bike' ||
+          t.kind === 'path-gravel'
+            ? Math.max(4, (t.length ?? 8) * 0.5 + 2)
+            : t.kind === 'road-intersection'
+              ? Math.max(6.5, getJunctionGeometryMetrics(t.junctionAngle, 4.5).armDist + 2)
+              : t.kind === 'road-turn-90'
+                ? Math.max(6.4, getAdaptiveTurnMetrics(t.junctionAngle).trimDist + 7.5)
+              : t.kind === 'parking-lot'
+                ? 6.5
+              : t.width !== undefined || t.length !== undefined
+                ? Math.max(4, Math.hypot(t.width ?? 8, t.length ?? 8) * 0.5)
+                : t.kind === 'bus'
+                  ? 5.5
+                  : t.kind === 'truck'
+                    ? 4.5
+                    : 2.0;
         if (t.hidden) {
+          group.visible = false;
+        } else if (group.userData.simCulled) {
           group.visible = false;
         } else if (syncedActor && syncedActor.motion === 'walk') {
           group.visible = syncedActor.buildingVisitPhase !== 'inside';
@@ -7794,6 +8274,50 @@ export class StreetSimulatorScene {
             if (armGrp) armGrp.visible = open;
             const capMesh = capCurbs ? capCurbs[dir] : group.getObjectByName(`capCurb_${dir}`);
             if (capMesh) capMesh.visible = !open;
+          }
+        } else if (t.kind === 'road-intersection') {
+          const roadEntry = this.modularRoadEntries.find((e) => e.target.id === t.id);
+          const armMask = roadEntry?.armMask ?? 0;
+          const legYaws = roadEntry?.intersectionLegYaws;
+          const hiddenCrosswalks = new Set(t.hiddenCrosswalks ?? []);
+          const stubGroups = group.userData.intersectionStubGroups as
+            | Record<string, THREE.Object3D>
+            | undefined;
+          const cwGroups = group.userData.intersectionCrosswalkGroups as
+            | Record<string, THREE.Object3D>
+            | undefined;
+          for (const [bit, dir] of [
+            [1, 'E'],
+            [2, 'W'],
+            [4, 'S'],
+            [8, 'N'],
+          ] as const) {
+            const open = (armMask & bit) !== 0;
+            const legYaw = legYaws?.[dir];
+            const stubGrp = stubGroups ? stubGroups[dir] : group.getObjectByName(`stubGroup_${dir}`);
+            if (stubGrp) {
+              stubGrp.visible = open;
+              if (open && legYaw !== undefined) stubGrp.rotation.y = legYaw;
+            }
+            const cwGrp = cwGroups ? cwGroups[dir] : group.getObjectByName(`cwGroup_${dir}`);
+            if (cwGrp) {
+              cwGrp.visible = open && !hiddenCrosswalks.has(dir);
+              if (open && legYaw !== undefined) cwGrp.rotation.y = legYaw;
+            }
+          }
+          const cornerCurbs = group.userData.intersectionCornerCurbs as
+            | Record<string, THREE.Object3D>
+            | undefined;
+          for (const [adjMask, key] of [
+            [2 | 8, 'nw'],
+            [1 | 8, 'ne'],
+            [2 | 4, 'sw'],
+            [1 | 4, 'se'],
+          ] as const) {
+            const cap = cornerCurbs
+              ? cornerCurbs[key]
+              : group.getObjectByName(`cornerCurb_${key}`);
+            if (cap) cap.visible = (armMask & adjMask) === adjMask;
           }
         }
       }
@@ -7999,9 +8523,7 @@ export class StreetSimulatorScene {
   private rebuildTrafficControllers(targets: StreetTarget[]): void {
     const controllerByKey = new Map<string, TrafficController>();
     const visuals: TrafficSignalVisualBinding[] = [];
-    const intersections = targets.filter(
-      (t) => t.kind === 'road-intersection' || t.kind === 'road-t-junction',
-    );
+    const intersections = targets.filter((t) => t.kind === 'road-intersection');
 
     for (const tl of targets) {
       if (tl.kind !== 'traffic-light') continue;
@@ -8036,11 +8558,7 @@ export class StreetSimulatorScene {
           axisZZ: cos,
           axisXX: cos,
           axisXZ: -sin,
-          stopBarDist: bestInt
-            ? bestInt.kind === 'road-t-junction'
-              ? 3.05
-              : 7.72
-            : 3.2,
+          stopBarDist: bestInt ? 7.72 : 3.2,
           cycleOffset: offset,
         };
         controllerByKey.set(key, ctrl);
@@ -8801,7 +9319,7 @@ export class StreetSimulatorScene {
             : 1;
 
     const firstSide: -1 | 1 = Math.random() < 0.5 ? 1 : -1;
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = this.getMaxAnisotropy();
 
     const cosL = Math.cos(lot.rotationY);
     const sinL = Math.sin(lot.rotationY);
@@ -9207,6 +9725,7 @@ export class StreetSimulatorScene {
 
     for (let i = this.spawnedLotPedestrians.length - 1; i >= 0; i--) {
       const ped = this.spawnedLotPedestrians[i];
+      if (ped.group.userData.simCulled) continue;
       ped.spawnAge += stepDelta;
       ped.idleTime += stepDelta;
 
@@ -9859,7 +10378,7 @@ export class StreetSimulatorScene {
   private spawnBusStopRider(stop: StreetTarget, slotIdx: number): void {
     const list = this.busStopWaitingRiders.get(stop.id) ?? [];
     const slotPos = this.getBusStopSlotWorldPos(stop, slotIdx);
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = this.getMaxAnisotropy();
     const id = `bs-rider-${++this.busStopRiderSeq}`;
     const group = createStreetTargetGroup(id, 'pedestrian', this.contactShadowTex, maxAniso);
     group.traverse((child) => {
@@ -9907,9 +10426,9 @@ export class StreetSimulatorScene {
     const activeOutside = this.spawnedLotPedestrians.filter(
       (p) => p.phase !== 'inside-building',
     ).length;
-    if (activeOutside >= 34) return;
+    if (activeOutside >= (this.isMobile ? 18 : 34)) return;
 
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = this.getMaxAnisotropy();
     const busFwdX = Math.cos(busRotY);
     const busFwdZ = -Math.sin(busRotY);
     const busRightX = -busFwdZ;
@@ -10024,6 +10543,7 @@ export class StreetSimulatorScene {
       active = true;
       for (let i = riders.length - 1; i >= 0; i--) {
         const rider = riders[i];
+        if (rider.group.userData.simCulled && rider.state === 'waiting') continue;
         rider.spawnAge += stepDelta;
         rider.idleTime += stepDelta;
 
@@ -13135,7 +13655,7 @@ export class StreetSimulatorScene {
   }
 
   public requestRender(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.contextLost) return;
     if (this.renderBusy) {
       this.renderDirty = true;
       return;
@@ -13351,6 +13871,7 @@ export class StreetSimulatorScene {
         for (const [id, actor] of this.animatedActors.entries()) {
           const group = this.targetGroups.get(id);
           if (!group) continue;
+          if (group.userData.simCulled && this.draggingTargetId !== id) continue;
 
           if (this.draggingTargetId === id && this.targetDragActivated) {
             actor.x = group.position.x;
@@ -15878,6 +16399,7 @@ export class StreetSimulatorScene {
       }
 
       this.updateSunSkyPosition();
+      this.applySimulationDistanceCulling();
       this.camera.layers.mask = (1 << 0) | (1 << 2);
       this.renderer.render(this.scene, this.camera);
 
@@ -15894,6 +16416,115 @@ export class StreetSimulatorScene {
         done();
       }
     });
+  }
+
+  private updateSimulationFog(): void {
+    const fog = this.scene.fog as THREE.Fog | null;
+    if (!fog || !fog.isFog) return;
+    const simDist = clamp(
+      this.controlsConfig.simulationDistance ?? 250,
+      25,
+      250,
+    );
+    const weatherFar = this.baseFogDensity > 0.0005 ? 2.0 / this.baseFogDensity : 600;
+    const effectiveFar = Math.min(simDist, weatherFar);
+    const nearRatio = this.baseFogDensity > 0.016 ? 0.18 : 0.6;
+    const effectiveNear = Math.min(
+      effectiveFar - 2,
+      Math.max(2, effectiveFar * nearRatio),
+    );
+    fog.near = effectiveNear;
+    fog.far = effectiveFar;
+  }
+
+  private applySimulationDistanceCulling(): void {
+    this.updateSimulationFog();
+    const simDist = clamp(
+      this.controlsConfig.simulationDistance ?? 250,
+      25,
+      250,
+    );
+    const camX = this.camera.position.x;
+    const camY = this.camera.position.y;
+    const camZ = this.camera.position.z;
+    const hysteresis = 2.0;
+
+    // 1. Street targets (buildings, roads, paths, props, vehicles, placed pedestrians)
+    for (const [id, group] of this.targetGroups.entries()) {
+      const keepLoaded = id === this.draggingTargetId;
+      const radius = (group.userData.simRadius as number | undefined) ?? 2.0;
+      const wasCulled = Boolean(group.userData.simCulled);
+      const threshold = simDist + radius + (wasCulled ? 0 : hysteresis);
+      const dx = group.position.x - camX;
+      const dy = group.position.y - camY;
+      const dz = group.position.z - camZ;
+      const simCulled = !keepLoaded && dx * dx + dy * dy + dz * dz > threshold * threshold;
+      group.userData.simCulled = simCulled;
+
+      if (simCulled || group.userData.simDesiredHidden) {
+        group.visible = false;
+      } else {
+        const actor = this.animatedActors.get(id);
+        group.visible =
+          actor && actor.motion === 'walk' ? actor.buildingVisitPhase !== 'inside' : true;
+      }
+    }
+
+    // 2. Lighting poles & dynamic lights
+    const fog = this.scene.fog as THREE.Fog | null;
+    const beamFogNear = fog && fog.isFog ? fog.near : 140;
+    const beamFogFar = fog && fog.isFog ? fog.far : 250;
+    for (const [id, entry] of this.lightEntries.entries()) {
+      const keepLoaded = id === this.draggingFixtureId;
+      const root = entry.poleRefs.root;
+      const beamUniforms = entry.poleRefs.beamMaterial.uniforms;
+      if (beamUniforms.uFogNear) beamUniforms.uFogNear.value = beamFogNear;
+      if (beamUniforms.uFogFar) beamUniforms.uFogFar.value = beamFogFar;
+      const wasCulled = Boolean(root.userData.simCulled);
+      const threshold = simDist + 2.0 + (wasCulled ? 0 : hysteresis);
+      const dx = root.position.x - camX;
+      const dy = root.position.y - camY;
+      const dz = root.position.z - camZ;
+      const simCulled = !keepLoaded && dx * dx + dy * dy + dz * dz > threshold * threshold;
+      root.userData.simCulled = simCulled;
+      root.visible = !simCulled;
+      const spotDesired = Boolean(
+        entry.spotLight.userData.simDesiredVisible ?? entry.spotLight.intensity > 0.001,
+      );
+      const pointDesired = Boolean(
+        entry.pointLight.userData.simDesiredVisible ?? entry.pointLight.intensity > 0.001,
+      );
+      entry.spotLight.visible = !simCulled && spotDesired;
+      entry.pointLight.visible = !simCulled && pointDesired;
+    }
+
+    // 3. Spawned parking-lot and bus-alighting pedestrians
+    for (let i = 0; i < this.spawnedLotPedestrians.length; i++) {
+      const ped = this.spawnedLotPedestrians[i];
+      const wasCulled = Boolean(ped.group.userData.simCulled);
+      const threshold = simDist + 1.5 + (wasCulled ? 0 : hysteresis);
+      const dx = ped.x - camX;
+      const dy = ped.group.position.y - camY;
+      const dz = ped.z - camZ;
+      const simCulled = dx * dx + dy * dy + dz * dz > threshold * threshold;
+      ped.group.userData.simCulled = simCulled;
+      ped.group.visible = !simCulled && ped.phase !== 'inside-building';
+    }
+
+    // 4. Waiting & boarding riders at bus stops
+    for (const riders of this.busStopWaitingRiders.values()) {
+      for (let i = 0; i < riders.length; i++) {
+        const rider = riders[i];
+        const wasCulled = Boolean(rider.group.userData.simCulled);
+        const threshold = simDist + 1.5 + (wasCulled ? 0 : hysteresis);
+        const dx = rider.x - camX;
+        const dy = rider.group.position.y - camY;
+        const dz = rider.z - camZ;
+        const simCulled = dx * dx + dy * dy + dz * dz > threshold * threshold;
+        rider.group.userData.simCulled = simCulled;
+        rider.group.visible = !simCulled;
+      }
+    }
   }
 
   private updateSunSkyPosition(): void {
@@ -15915,6 +16546,14 @@ export class StreetSimulatorScene {
       this.fpsTimerId = 0;
     }
     this.unbindEvents();
+    this.renderer.domElement.removeEventListener(
+      'webglcontextlost',
+      this.handleWebGLContextLost,
+    );
+    this.renderer.domElement.removeEventListener(
+      'webglcontextrestored',
+      this.handleWebGLContextRestored,
+    );
     this.controls.dispose();
     this.parkedCarTimers.clear();
     this.spawnedLotPedestrians = [];
@@ -15932,11 +16571,13 @@ export class StreetSimulatorScene {
 
     this.asphaltTex.dispose();
     this.sidewalkTex.dispose();
+    this.sidewalkMaskTex.dispose();
     this.contactShadowTex.dispose();
     this.sunCoreTex?.dispose();
     this.sunCoronaTex?.dispose();
     this.curbMat.dispose();
     this.sidewalkMat.dispose();
+    this.sidewalkPickerMat.dispose();
     this.selectedSidewalkMat.dispose();
     this.gasStationRoadMat.dispose();
     this.fogMistTex?.dispose();
@@ -16109,14 +16750,14 @@ export class StreetSimulatorScene {
       (this.scene.background as THREE.Color)
         .copy(this.baseSkyColor)
         .lerp(flashTint, flicker * 0.45);
-      const fog = this.scene.fog as THREE.FogExp2;
+      const fog = this.scene.fog as THREE.Fog;
       fog.color.copy(this.baseFogColor).lerp(flashTint, flicker * 0.4);
       this.renderer.toneMappingExposure = this.baseExposure + flicker * 0.25;
     } else {
       if (this.stormLightningLight && this.stormLightningLight.intensity !== 0) {
         this.stormLightningLight.intensity = 0;
         (this.scene.background as THREE.Color).copy(this.baseSkyColor);
-        (this.scene.fog as THREE.FogExp2).color.copy(this.baseFogColor);
+        (this.scene.fog as THREE.Fog).color.copy(this.baseFogColor);
         this.renderer.toneMappingExposure = this.baseExposure;
       }
     }

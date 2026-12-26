@@ -1,10 +1,14 @@
 import * as THREE from 'three';
 import {
   BuilderTool,
+  DEFAULT_JUNCTION_ANGLE,
+  getAdaptiveTurnMetrics,
+  getJunctionGeometryMetrics,
   getStraightRoadWidth,
   isBuildingKind,
   isMultiLaneRoadKind,
   isRoadOrPathKind,
+  normalizeJunctionAngle,
   normalizeRoadLanesPerDirection,
   SHIELD_SECTORS,
   TargetKind,
@@ -820,6 +824,8 @@ export function createVolumetricBeamMaterial(shieldTex: THREE.DataTexture): THRE
       uHasShield: { value: 0.0 },
       uHasCustomAngles: { value: 0.0 },
       uShieldTex: { value: shieldTex },
+      uFogNear: { value: 140.0 },
+      uFogFar: { value: 250.0 },
     },
     vertexShader: `
       attribute float aEdgeFade;
@@ -850,6 +856,8 @@ export function createVolumetricBeamMaterial(shieldTex: THREE.DataTexture): THRE
       uniform vec3 uLightOrigin;
       uniform float uHasShield;
       uniform sampler2D uShieldTex;
+      uniform float uFogNear;
+      uniform float uFogFar;
       varying vec3 vNormalView;
       varying vec3 vViewPos;
       varying vec3 vLocalPos;
@@ -880,7 +888,8 @@ export function createVolumetricBeamMaterial(shieldTex: THREE.DataTexture): THRE
           }
         }
 
-        float alpha = clamp(uIntensity * shapeTerm * shield * vEdgeFade, 0.0, 0.51);
+        float fogFactor = smoothstep(uFogNear, max(uFogNear + 0.01, uFogFar), length(vViewPos));
+        float alpha = clamp(uIntensity * shapeTerm * shield * vEdgeFade * (1.0 - fogFactor), 0.0, 0.51);
         if (alpha <= 0.002) discard;
         gl_FragColor = vec4(uColor * 1.22, alpha);
       }
@@ -1375,6 +1384,7 @@ export function createStreetTargetGroup(
   lanesPerDirection?: number,
   junctionType?: 'cross' | 'tee' | 'corner',
   hasBikeLane?: boolean,
+  junctionAngle?: number,
 ): THREE.Group {
   const group = new THREE.Group();
   group.userData.targetId = id;
@@ -1428,7 +1438,6 @@ export function createStreetTargetGroup(
     'bus-stop': { sx: 4.4, sz: 2.2, ringR: 2.25 },
     'road-2lane': { sx: 8.0, sz: 9.0, ringR: 4.85 },
     'road-intersection': { sx: 9.0, sz: 9.0, ringR: 5.2 },
-    'road-t-junction': { sx: 9.0, sz: 9.0, ringR: 5.2 },
     'road-turn-90': { sx: 12.0, sz: 12.0, ringR: 6.4 },
     'road-curve-45': { sx: 14.0, sz: 10.0, ringR: 6.6 },
     'road-crosswalk': { sx: 6.0, sz: 9.0, ringR: 4.6 },
@@ -6045,90 +6054,256 @@ export function createStreetTargetGroup(
       group.add(curb);
     }
   } else if (kind === 'road-intersection') {
-    const roadMat = getSharedRoadSurfaceMat('road-intersection', maxAnisotropy);
-    const crosswalkApronMat = getSharedRoadSurfaceMat('road-intersection-crosswalk', maxAnisotropy);
+    const angleDeg = normalizeJunctionAngle(junctionAngle);
     const curbMat = getSharedStdMat('road:curb', { color: 0x475569, roughness: 0.78, metalness: 0.06 });
+    const plainAsphalt = getSharedRoadSurfaceMat('asphalt-plain', maxAnisotropy);
+    const crosswalkApronMat = getSharedRoadSurfaceMat('road-intersection-crosswalk', maxAnisotropy);
+    const stubGroups: Record<string, THREE.Object3D> = {};
+    const crosswalkGroups: Record<string, THREE.Object3D> = {};
+    const cornerCurbs: Record<string, THREE.Object3D> = {};
 
-    const deck = new THREE.Mesh(getSharedPlaneGeo(9.0, 9.0), roadMat);
-    deck.rotation.x = -Math.PI / 2;
-    deck.position.y = 0.013;
-    deck.receiveShadow = true;
-    group.add(deck);
+    // Standalone junction base: pure plain asphalt circle (9m diameter)
+    const circleDeck = new THREE.Mesh(
+      sharedGeo('roadIntersectionCircleDeck', () => new THREE.CircleGeometry(4.5, 48)),
+      plainAsphalt,
+    );
+    circleDeck.rotation.x = -Math.PI / 2;
+    circleDeck.position.y = 0.0132;
+    circleDeck.receiveShadow = true;
+    group.add(circleDeck);
 
-    // 4 sidewalk-aligned crosswalk aprons spanning 4.5m..7.9m along each approach leg
-    const apronGeo = getSharedPlaneGeo(8.88, 3.4);
-    for (const yaw of [0, Math.PI, Math.PI / 2, -Math.PI / 2]) {
-      const apron = new THREE.Mesh(apronGeo, crosswalkApronMat);
-      apron.rotation.order = 'YXZ';
-      apron.rotation.x = -Math.PI / 2;
-      apron.rotation.y = yaw;
-      apron.position.set(Math.sin(yaw) * 6.2, 0.0145, Math.cos(yaw) * 6.2);
-      apron.receiveShadow = true;
-      group.add(apron);
-    }
+    if (angleDeg === DEFAULT_JUNCTION_ANGLE) {
+      // Origin-centered pivots: local +Z points outward along the connected road, local +X is right-hand lane facing center.
+      const stubGeo = getSharedPlaneGeo(9.0, 4.5);
+      const apronGeo = getSharedPlaneGeo(8.88, 3.4);
+      const legSpecs: ReadonlyArray<{ dir: 'E' | 'W' | 'S' | 'N'; yaw: number; stubY: number }> = [
+        { dir: 'E', yaw: Math.PI / 2, stubY: 0.0124 },
+        { dir: 'W', yaw: -Math.PI / 2, stubY: 0.0124 },
+        { dir: 'S', yaw: 0, stubY: 0.0128 },
+        { dir: 'N', yaw: Math.PI, stubY: 0.0128 },
+      ];
+      for (const spec of legSpecs) {
+        const stubPivot = new THREE.Group();
+        stubPivot.name = `stubGroup_${spec.dir}`;
+        stubPivot.rotation.y = spec.yaw;
+        stubPivot.visible = false;
+        const stub = new THREE.Mesh(stubGeo, plainAsphalt);
+        stub.rotation.x = -Math.PI / 2;
+        stub.position.set(0, spec.stubY, 2.25);
+        stub.receiveShadow = true;
+        stubPivot.add(stub);
+        stubGroups[spec.dir] = stubPivot;
+        group.add(stubPivot);
 
-    const capGeo = getSharedBoxGeo(0.24, 0.135, 0.24);
-    for (const cx of [-4.62, 4.62]) {
-      for (const cz of [-4.62, 4.62]) {
+        const cwPivot = new THREE.Group();
+        cwPivot.name = `cwGroup_${spec.dir}`;
+        cwPivot.rotation.y = spec.yaw;
+        cwPivot.visible = false;
+        const apron = new THREE.Mesh(apronGeo, crosswalkApronMat);
+        apron.rotation.x = -Math.PI / 2;
+        apron.position.set(0, 0.0145, 6.2);
+        apron.receiveShadow = true;
+        cwPivot.add(apron);
+        crosswalkGroups[spec.dir] = cwPivot;
+        group.add(cwPivot);
+      }
+
+      const capGeo = getSharedBoxGeo(0.24, 0.135, 0.24);
+      const capSpecs: ReadonlyArray<{ key: 'nw' | 'ne' | 'sw' | 'se'; cx: number; cz: number }> = [
+        { key: 'nw', cx: -4.62, cz: -4.62 },
+        { key: 'ne', cx: 4.62, cz: -4.62 },
+        { key: 'sw', cx: -4.62, cz: 4.62 },
+        { key: 'se', cx: 4.62, cz: 4.62 },
+      ];
+      for (const capSpec of capSpecs) {
         const cap = new THREE.Mesh(capGeo, curbMat);
-        cap.position.set(cx, 0.0675, cz);
+        cap.name = `cornerCurb_${capSpec.key}`;
+        cap.position.set(capSpec.cx, 0.0675, capSpec.cz);
         cap.receiveShadow = true;
+        cap.visible = false;
+        cornerCurbs[capSpec.key] = cap;
+        group.add(cap);
+      }
+    } else {
+      const metrics = getJunctionGeometryMetrics(angleDeg, 4.5);
+      const outerCurbM = getJunctionGeometryMetrics(angleDeg, 4.62);
+      const whiteMat = getSharedStdMat('road:whiteLine:v2', {
+        color: 0xf1f5f9,
+        roughness: 0.7,
+        metalness: 0.02,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
+      });
+
+      const branchYaw = -Math.atan2(metrics.uz, metrics.ux);
+      const stubGeo = new THREE.PlaneGeometry(9.0, metrics.armDist);
+
+      // Origin-centered pivots: local +Z points outward along the connected road, local +X is right-hand lane facing center.
+      const stripeDepth = 1.85;
+      const stopBarGap = 0.55;
+      const stopBarDepth = 0.28;
+      const cwStartDist = metrics.armDist + 0.28;
+      const cwEndDist = cwStartDist + stripeDepth;
+      const zebraCenterDist = (cwStartDist + cwEndDist) * 0.5;
+      const barDist = cwEndDist + stopBarGap + stopBarDepth * 0.5;
+      const apronBack = metrics.armDist - 0.04;
+      const apronFront = cwEndDist + stopBarGap + stopBarDepth + 0.24;
+      const apronLen = apronFront - apronBack;
+      const stripeGeo = new THREE.PlaneGeometry(0.38, stripeDepth);
+      const apronGeo = new THREE.PlaneGeometry(8.88, apronLen);
+      const edgeLineGeo = new THREE.PlaneGeometry(0.14, apronLen + 0.04);
+      const legs: Array<{
+        dir: 'E' | 'W' | 'S' | 'N';
+        yaw: number;
+        stubY: number;
+        dx: number;
+        dz: number;
+        corners: Array<[number, number]>;
+      }> = [
+        { dir: 'E', yaw: Math.PI / 2, stubY: 0.0124, dx: 1, dz: 0, corners: [outerCurbM.corners.ne, outerCurbM.corners.se] },
+        { dir: 'W', yaw: -Math.PI / 2, stubY: 0.0124, dx: -1, dz: 0, corners: [outerCurbM.corners.nw, outerCurbM.corners.sw] },
+        { dir: 'S', yaw: Math.atan2(metrics.ux, metrics.uz), stubY: 0.0128, dx: metrics.ux, dz: metrics.uz, corners: [outerCurbM.corners.sw, outerCurbM.corners.se] },
+        { dir: 'N', yaw: Math.atan2(-metrics.ux, -metrics.uz), stubY: 0.0128, dx: -metrics.ux, dz: -metrics.uz, corners: [outerCurbM.corners.nw, outerCurbM.corners.ne] },
+      ];
+      for (const leg of legs) {
+        const stubPivot = new THREE.Group();
+        stubPivot.name = `stubGroup_${leg.dir}`;
+        stubPivot.rotation.y = leg.yaw;
+        stubPivot.visible = false;
+        const stub = new THREE.Mesh(stubGeo, plainAsphalt);
+        stub.rotation.x = -Math.PI / 2;
+        stub.position.set(0, leg.stubY, metrics.armDist * 0.5);
+        stub.receiveShadow = true;
+        stubPivot.add(stub);
+
+        // Exact side curbs bridging any obtuse corner gap out to the trimmed road port
+        for (const [cx, cz] of leg.corners) {
+          const lx = cx * leg.dz - cz * leg.dx;
+          const lz = cx * leg.dx + cz * leg.dz;
+          const gapLen = metrics.armDist - lz;
+          if (gapLen > 0.04) {
+            const sideCurb = new THREE.Mesh(
+              new THREE.BoxGeometry(0.24, 0.135, gapLen),
+              curbMat,
+            );
+            sideCurb.position.set(lx, 0.0675, lz + gapLen * 0.5);
+            sideCurb.receiveShadow = true;
+            stubPivot.add(sideCurb);
+          }
+        }
+
+        stubGroups[leg.dir] = stubPivot;
+        group.add(stubPivot);
+
+        const cwPivot = new THREE.Group();
+        cwPivot.name = `cwGroup_${leg.dir}`;
+        cwPivot.rotation.y = leg.yaw;
+        cwPivot.visible = false;
+        crosswalkGroups[leg.dir] = cwPivot;
+
+        // Clean plain asphalt apron starting flush at armDist so road centerlines stop cleanly behind the stop bar
+        const cwApron = new THREE.Mesh(apronGeo, plainAsphalt);
+        cwApron.rotation.x = -Math.PI / 2;
+        cwApron.position.set(0, 0.0145, apronBack + apronLen * 0.5);
+        cwApron.receiveShadow = true;
+        cwPivot.add(cwApron);
+
+        // Zebra crosswalk stripes (strictly outside the intersection parallelogram)
+        for (let lat = -3.6; lat <= 3.601; lat += 0.8) {
+          const stripe = new THREE.Mesh(stripeGeo, whiteMat);
+          stripe.rotation.x = -Math.PI / 2;
+          stripe.position.set(lat, 0.022, zebraCenterDist);
+          cwPivot.add(stripe);
+        }
+
+        // Approaching right-hand stop bar separated from zebra stripes by stopBarGap
+        const stopBar = new THREE.Mesh(new THREE.PlaneGeometry(3.9, stopBarDepth), whiteMat);
+        stopBar.rotation.x = -Math.PI / 2;
+        stopBar.position.set(2.15, 0.023, barDist);
+        cwPivot.add(stopBar);
+
+        // White outer edge lines on both sides of the leg
+        for (const side of [-4.12, 4.12]) {
+          const eLine = new THREE.Mesh(edgeLineGeo, whiteMat);
+          eLine.rotation.x = -Math.PI / 2;
+          eLine.position.set(side, 0.022, apronBack + apronLen * 0.5);
+          cwPivot.add(eLine);
+        }
+
+        group.add(cwPivot);
+      }
+
+      // Corner curb caps right at the 4 exact mitered curb-center vertices (hidden unless adjacent legs connect)
+      const capGeo = getSharedBoxGeo(0.28, 0.135, 0.28);
+      for (const [key, [cx, cz]] of [
+        ['nw', outerCurbM.corners.nw],
+        ['ne', outerCurbM.corners.ne],
+        ['sw', outerCurbM.corners.sw],
+        ['se', outerCurbM.corners.se],
+      ] as ReadonlyArray<['nw' | 'ne' | 'sw' | 'se', [number, number]]>) {
+        const cap = new THREE.Mesh(capGeo, curbMat);
+        cap.name = `cornerCurb_${key}`;
+        cap.position.set(cx, 0.0675, cz);
+        cap.rotation.y = branchYaw * 0.5;
+        cap.receiveShadow = true;
+        cap.visible = false;
+        cornerCurbs[key] = cap;
         group.add(cap);
       }
     }
-  } else if (kind === 'road-t-junction') {
-    const roadMat = getSharedRoadSurfaceMat('road-t-junction', maxAnisotropy);
-    const curbMat = getSharedStdMat('road:curb', { color: 0x475569, roughness: 0.78, metalness: 0.06 });
-
-    const deck = new THREE.Mesh(getSharedPlaneGeo(9.0, 9.0), roadMat);
-    deck.rotation.x = -Math.PI / 2;
-    deck.position.y = 0.013;
-    deck.receiveShadow = true;
-    group.add(deck);
-
-    // Continuous back curb along North edge
-    const northCurb = new THREE.Mesh(getSharedBoxGeo(9.0, 0.135, 0.24), curbMat);
-    northCurb.position.set(0, 0.0675, -4.62);
-    northCurb.receiveShadow = true;
-    group.add(northCurb);
-
-    // Two South corner curb caps joining intersecting sidewalks
-    const capGeo = getSharedBoxGeo(0.24, 0.135, 0.24);
-    for (const cx of [-4.62, 4.62]) {
-      const cap = new THREE.Mesh(capGeo, curbMat);
-      cap.position.set(cx, 0.0675, 4.62);
-      cap.receiveShadow = true;
-      group.add(cap);
-    }
+    group.userData.intersectionStubGroups = stubGroups;
+    group.userData.intersectionCrosswalkGroups = crosswalkGroups;
+    group.userData.intersectionCornerCurbs = cornerCurbs;
   } else if (kind === 'road-turn-90') {
     const roadMat = getSharedRoadSurfaceMat('road-2lane', maxAnisotropy);
     const curbMat = getSharedStdMat('road:curb', { color: 0x475569, roughness: 0.78, metalness: 0.06 });
+    const tm = getAdaptiveTurnMetrics(junctionAngle);
+    const isDefault90 = tm.bendDeg === 90;
+    const arcSegs = Math.max(12, Math.round(28 * (tm.bendDeg / 90)));
+    const uRepeats = isDefault90 ? 1.18 : (tm.radius * tm.phi) / 8.0;
 
-    const deckGeo = sharedGeo('turn90Deck', () =>
-      createCurvedRoadStripGeometry(-6, 6, 1.5, 10.5, 0, Math.PI / 2, 28, 1.18),
-    );
+    const deckGeo = isDefault90
+      ? sharedGeo('turn90Deck', () =>
+          createCurvedRoadStripGeometry(-6, 6, 1.5, 10.5, 0, Math.PI / 2, 28, 1.18),
+        )
+      : createCurvedRoadStripGeometry(
+          tm.pivotX,
+          tm.pivotZ,
+          tm.rInner,
+          tm.rOuter,
+          tm.startAng,
+          tm.endAng,
+          arcSegs,
+          uRepeats,
+        );
+    if (!isDefault90) deckGeo.userData.disposeWithGroup = true;
     const deck = new THREE.Mesh(deckGeo, roadMat);
     deck.position.y = 0.013;
     deck.receiveShadow = true;
     group.add(deck);
 
-    const innerCurb = new THREE.Mesh(
-      sharedGeo('turn90InnerCurb', () => new THREE.TorusGeometry(1.38, 0.12, 8, 24, Math.PI / 2)),
-      curbMat,
-    );
+    const innerCurbGeo = isDefault90
+      ? sharedGeo('turn90InnerCurb', () => new THREE.TorusGeometry(1.38, 0.12, 8, 24, Math.PI / 2))
+      : new THREE.TorusGeometry(tm.rInner - 0.12, 0.12, 8, Math.max(12, Math.round(24 * (tm.bendDeg / 90))), tm.phi);
+    if (!isDefault90) innerCurbGeo.userData.disposeWithGroup = true;
+    const innerCurb = new THREE.Mesh(innerCurbGeo, curbMat);
     innerCurb.rotation.x = -Math.PI / 2;
+    if (!isDefault90) innerCurb.rotation.z = tm.startAng;
     innerCurb.scale.z = 0.68;
-    innerCurb.position.set(-6, 0.055, 6);
+    innerCurb.position.set(tm.pivotX, 0.055, tm.pivotZ);
     innerCurb.receiveShadow = true;
     group.add(innerCurb);
 
-    const outerCurb = new THREE.Mesh(
-      sharedGeo('turn90OuterCurb', () => new THREE.TorusGeometry(10.62, 0.12, 8, 32, Math.PI / 2)),
-      curbMat,
-    );
+    const outerCurbGeo = isDefault90
+      ? sharedGeo('turn90OuterCurb', () => new THREE.TorusGeometry(10.62, 0.12, 8, 32, Math.PI / 2))
+      : new THREE.TorusGeometry(tm.rOuter + 0.12, 0.12, 8, Math.max(16, Math.round(32 * (tm.bendDeg / 90))), tm.phi);
+    if (!isDefault90) outerCurbGeo.userData.disposeWithGroup = true;
+    const outerCurb = new THREE.Mesh(outerCurbGeo, curbMat);
     outerCurb.rotation.x = -Math.PI / 2;
+    if (!isDefault90) outerCurb.rotation.z = tm.startAng;
     outerCurb.scale.z = 0.68;
-    outerCurb.position.set(-6, 0.055, 6);
+    outerCurb.position.set(tm.pivotX, 0.055, tm.pivotZ);
     outerCurb.receiveShadow = true;
     group.add(outerCurb);
   } else if (kind === 'road-curve-45') {
@@ -7327,7 +7502,6 @@ export function createBuilderGhostGroup(tool: Exclude<BuilderTool, null>): THREE
     'building-rowhouse': 5.4,
     'building-supertall': 5.3,
     'road-intersection': 5.2,
-    'road-t-junction': 5.2,
     'building-skyscraper': 5.2,
     'building-office': 5.1,
     'building-hotel': 5.0,

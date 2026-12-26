@@ -541,10 +541,28 @@ export function parseImportedSceneJson(rawText: string): {
       Math.round(t.lanesPerDirection) > 1
         ? { lanesPerDirection: clamp(Math.round(t.lanesPerDirection), 1, 4) }
         : {}),
+      ...(typeof t.junctionAngle === 'number' &&
+      Number.isFinite(t.junctionAngle) &&
+      Math.round(t.junctionAngle) !== 90
+        ? {
+            junctionAngle: clamp(
+              Math.round(t.junctionAngle),
+              t.kind === 'road-turn-90' ? 15 : 45,
+              135,
+            ),
+          }
+        : {}),
       ...(t.hasBikeLane === true ? { hasBikeLane: true } : {}),
       ...(Array.isArray(t.hiddenSidewalks)
         ? {
             hiddenSidewalks: t.hiddenSidewalks.filter(
+              (s): s is string => typeof s === 'string',
+            ),
+          }
+        : {}),
+      ...(Array.isArray(t.hiddenCrosswalks)
+        ? {
+            hiddenCrosswalks: t.hiddenCrosswalks.filter(
               (s): s is string => typeof s === 'string',
             ),
           }

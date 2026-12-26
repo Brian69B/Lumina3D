@@ -70,7 +70,7 @@ const EXAMPLE_MAP_JSON = `{
     {
       "id": "road-1",
       "kind": "road-2lane",
-      "label": "2-Lane Street",
+      "label": "Road",
       "position": { "x": 0, "z": 0 },
       "rotationY": 0,
       "length": 18,

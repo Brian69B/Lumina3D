@@ -276,7 +276,6 @@ export type RoadPathTextureKind =
   | 'road-2lane'
   | 'road-intersection'
   | 'road-intersection-crosswalk'
-  | 'road-t-junction'
   | 'road-crosswalk'
   | 'road-roundabout'
   | 'road-culdesac'
@@ -444,30 +443,6 @@ export function getRoadPathTexture(
     // White stop bar on approaching right-hand lane (7.52m..7.72m from center)
     ctx.fillStyle = 'rgba(241, 245, 249, 0.88)';
     ctx.fillRect(w / 2 + 13, 227, w / 2 - 41, 15);
-  } else if (kind === 'road-t-junction') {
-    paintAsphaltBase(ctx, w, h, 10500);
-    // Continuous white edge line along top (North) through-border
-    ctx.fillStyle = 'rgba(226, 232, 240, 0.85)';
-    ctx.fillRect(0, 18, w, 7);
-    // Short corner white edge tabs on bottom (South) branch corners
-    ctx.fillRect(0, h - 25, 22, 7);
-    ctx.fillRect(w - 22, h - 25, 22, 7);
-    ctx.fillRect(18, h - 25, 7, 25);
-    ctx.fillRect(w - 25, h - 25, 7, 25);
-
-    // Double dashed amber through-centerline
-    ctx.fillStyle = 'rgba(245, 158, 11, 1)';
-    for (let x = 14; x < w; x += 86) {
-      ctx.fillRect(x, h / 2 - 8, 44, 5);
-      ctx.fillRect(x, h / 2 + 3, 44, 5);
-    }
-
-    // Zebra crosswalk & stop line on South side street stem
-    ctx.fillStyle = 'rgba(235, 240, 248, 0.88)';
-    for (let i = 44; i <= w - 68; i += 34) {
-      ctx.fillRect(i, h - 76, 18, 56);
-    }
-    ctx.fillRect(w / 2 + 12, h - 94, w / 2 - 44, 8);
   } else if (kind === 'road-crosswalk') {
     const roadWidth = getStraightRoadWidth(lanes);
     const pxPerM = h / roadWidth;
